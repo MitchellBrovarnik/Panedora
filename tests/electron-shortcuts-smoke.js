@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { promisify } = require('node:util');
 const { app, BrowserWindow, session, globalShortcut } = require('electron');
 
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-shortcuts-test-')));
@@ -47,6 +48,12 @@ app.whenReady().then(async () => {
     const win = BrowserWindow.getAllWindows()[0];
     const run = script => win.webContents.executeJavaScript(script, true);
     await waitFor(async () => !win.webContents.isLoading() && await run('AppState.isLoggedIn'), 'fixture sign-in');
+    // The main loop must stay free to answer the Windows icon messages.
+    const hwnd = win.getNativeWindowHandle().readBigUInt64LE().toString();
+    const { stdout } = await promisify(execFile)('python', [
+        path.join(__dirname, 'windows-window-icon.py'), hwnd, path.join(__dirname, '..', 'assets', 'icon.ico')
+    ], { timeout: 10000 });
+    console.log(stdout.trim());
     win.focus(); win.webContents.focus();
     await waitFor(() => win.isFocused(), 'main window keyboard focus');
     await run("renderPage('settings'); window.shortcutActions = []; window.api.shortcuts.onAction(action => window.shortcutActions.push(action))");

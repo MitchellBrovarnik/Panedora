@@ -822,6 +822,58 @@ app.whenReady().then(async () => {
         await run("document.getElementById('song-notifications-toggle').click()");
         await waitFor(() => !require('../config').getSongNotificationsEnabled(), 'song notifications disabled');
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference disabled');
+        // Exercise the actual settings IPC and local worklet module (not a fake analyzer).
+        assert.equal(await run('window.api.settings.getNormalizeVolume()'), false);
+        assert.equal(await run("document.getElementById('normalize-volume-toggle').checked"), false);
+        await run("document.getElementById('normalize-volume-toggle').click()");
+        await waitFor(() => require('../config').getNormalizeVolume(), 'normalization preference enabled');
+        await waitFor(() => run("!document.getElementById('normalize-volume-toggle').disabled"), 'normalization preference saved');
+        await run("renderPage('home'); renderPage('settings')");
+        assert.equal(await run("document.getElementById('normalize-volume-toggle').checked"), true);
+        if (await run('!!window.visualizer.source')) {
+            await waitFor(() => run('!!window.visualizer.normalizationMeter || !!window.visualizer.normalizationError'), 'normalization worklet load');
+            assert.equal(await run('window.visualizer.normalizationError'), null);
+            assert.equal(await run('!!window.visualizer.normalizationMeter'), true);
+        }
+        // Real Web Audio offline render: calibrated stereo tone through a silent
+        // sidechain. The worklet must produce a gain report without adding audio.
+        const measured = await run(`(async () => {
+            const rate = 48000;
+            const ctx = new OfflineAudioContext(2, rate * 4, rate);
+            await ctx.audioWorklet.addModule(new URL('loudness-worklet.js', document.baseURI));
+            const meter = new AudioWorkletNode(ctx, 'panedora-loudness-meter', {
+                numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+                channelCount: 2, channelCountMode: 'explicit', processorOptions: { epoch: 42 }
+            });
+            const reports = [];
+            meter.port.onmessage = event => reports.push(event.data);
+            const tone = ctx.createBufferSource();
+            tone.buffer = ctx.createBuffer(2, rate * 4, rate);
+            for (let channel = 0; channel < 2; channel++) {
+                const data = tone.buffer.getChannelData(channel);
+                for (let i = 0; i < data.length; i++) data[i] = 0.5 * Math.sin(2 * Math.PI * 997 * i / rate);
+            }
+            tone.connect(meter); meter.connect(ctx.destination); tone.start();
+            const output = await ctx.startRendering();
+            for (let i = 0; i < 20 && reports.length < 2; i++) await new Promise(resolve => setTimeout(resolve, 25));
+            const peak = Math.max(...[0, 1].map(channel => output.getChannelData(channel).reduce((max, x) => Math.max(max, Math.abs(x)), 0)));
+            meter.port.close();
+            return { peak, opening: reports[0], report: reports.at(-1) };
+        })()`);
+        assert.equal(measured.peak, 0, 'worklet sidechain emits no audible samples');
+        assert.equal(measured.opening?.epoch, 42);
+        assert.equal(measured.opening?.provisional, true);
+        assert.ok(Math.abs(20 * Math.log10(measured.opening.gain) + 6) < 0.05);
+        assert.equal(measured.report?.epoch, 42);
+        assert.ok(Math.abs(measured.report.measured - (-6.0206)) < 0.05);
+        assert.ok(Math.abs(measured.report.measured + 20 * Math.log10(measured.report.gain) - (-16)) < 0.05);
+        await run("document.getElementById('normalize-volume-toggle').scrollIntoView({block:'center'})");
+        await capture('volume-normalization-settings');
+        await run("document.getElementById('normalize-volume-toggle').click()");
+        await waitFor(() => !require('../config').getNormalizeVolume(), 'normalization preference disabled');
+        await waitFor(() => run("!document.getElementById('normalize-volume-toggle').disabled"), 'normalization preference save finished');
+        assert.equal(await run('window.visualizer.normalizationMeter === null'), true);
+        assert.equal(await run("Number(document.getElementById('volume-slider').value)"), initial);
         await run("renderPage('home')");
         console.log('Automatic volume memory passed: no toggle, saved slider changes and mute through real IPC, both sliders synchronized.');
     }
@@ -894,9 +946,11 @@ app.whenReady().then(async () => {
         await run("document.getElementById('now-playing-art').click()");
         await waitFor(() => run("document.getElementById('np-large-art').naturalWidth > 0 && document.getElementById('np-large-art').src === 'https://fixture.invalid/art.svg'"), 'expanded player uses the working supplied image size');
         await waitFor(() => run("AppState.playerState.stationModes.status === 'ready'"), 'station metadata settles');
-        await waitFor(() => run("upcomingArtworkPreloads.get('https://fixture.invalid/next-art.svg')?.complete && upcomingArtworkPreloads.get('https://fixture.invalid/next-art.svg').naturalWidth > 0"), 'next song cover downloads while the first song is still playing');
-        const warmedRequests = artworkRequests.filter(url => url === '/next-art.svg').length;
-        assert.equal(warmedRequests, 1);
+        await waitFor(() => run(`
+            window.preparedQueuedCover = upcomingArtworkPreloads.get('https://fixture.invalid/next-art.svg');
+            window.preparedQueuedCover?.complete && window.preparedQueuedCover.naturalWidth > 0;
+        `), 'next song cover downloads while the first song is still playing');
+        assert.equal(artworkRequests.filter(url => url === '/next-art.svg').length, 1);
 
         let finishStalledCover;
         stalledCoverGate = new Promise(resolve => { finishStalledCover = resolve; });
@@ -916,8 +970,14 @@ app.whenReady().then(async () => {
         const fragmentsBefore = calls.filter(c => c.path.endsWith('/getFragment')).length;
         await run('nextPlayerTrack()');
         await waitFor(() => audioRequests.includes('/slow-audio.wav'), 'second song starts loading');
-        await waitFor(() => run("document.getElementById('now-playing-art').currentSrc === 'https://fixture.invalid/next-art.svg' && document.getElementById('now-playing-art').complete"), 'the prefetched cover displays while the next audio is still buffering');
-        assert.equal(artworkRequests.filter(url => url === '/next-art.svg').length, warmedRequests, 'The cached upcoming cover is reused without downloading it again');
+        await waitFor(() => run(`
+            document.getElementById('now-playing-art').currentSrc === 'https://fixture.invalid/next-art.svg' &&
+                document.getElementById('now-playing-art').complete && document.getElementById('now-playing-art').naturalWidth > 0;
+        `), 'the prefetched cover displays while the next audio is still buffering');
+        // The expanded view and system media controls can also request this URL.
+        assert.equal(await run("document.getElementById('now-playing-art') === window.preparedQueuedCover"), true,
+            'The footer reuses the decoded image that was preloaded for the next song');
+        await run('delete window.preparedQueuedCover');
         await run('Promise.all([nextPlayerTrack(), nextPlayerTrack(), nextPlayerTrack()])');
         await waitFor(() => run("AppState.playerState.trackToken === 'stress-3' && !document.querySelector('audio').paused"), 'rapid skips reach the ready queued song without waiting for the refill');
         assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBefore + 1);
