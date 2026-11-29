@@ -946,9 +946,11 @@ app.whenReady().then(async () => {
         await run("document.getElementById('now-playing-art').click()");
         await waitFor(() => run("document.getElementById('np-large-art').naturalWidth > 0 && document.getElementById('np-large-art').src === 'https://fixture.invalid/art.svg'"), 'expanded player uses the working supplied image size');
         await waitFor(() => run("AppState.playerState.stationModes.status === 'ready'"), 'station metadata settles');
-        await waitFor(() => run("upcomingArtworkPreloads.get('https://fixture.invalid/next-art.svg')?.complete && upcomingArtworkPreloads.get('https://fixture.invalid/next-art.svg').naturalWidth > 0"), 'next song cover downloads while the first song is still playing');
-        const warmedRequests = artworkRequests.filter(url => url === '/next-art.svg').length;
-        assert.equal(warmedRequests, 1);
+        await waitFor(() => run(`
+            window.preparedQueuedCover = upcomingArtworkPreloads.get('https://fixture.invalid/next-art.svg');
+            window.preparedQueuedCover?.complete && window.preparedQueuedCover.naturalWidth > 0;
+        `), 'next song cover downloads while the first song is still playing');
+        assert.equal(artworkRequests.filter(url => url === '/next-art.svg').length, 1);
 
         let finishStalledCover;
         stalledCoverGate = new Promise(resolve => { finishStalledCover = resolve; });
@@ -968,8 +970,14 @@ app.whenReady().then(async () => {
         const fragmentsBefore = calls.filter(c => c.path.endsWith('/getFragment')).length;
         await run('nextPlayerTrack()');
         await waitFor(() => audioRequests.includes('/slow-audio.wav'), 'second song starts loading');
-        await waitFor(() => run("document.getElementById('now-playing-art').currentSrc === 'https://fixture.invalid/next-art.svg' && document.getElementById('now-playing-art').complete"), 'the prefetched cover displays while the next audio is still buffering');
-        assert.equal(artworkRequests.filter(url => url === '/next-art.svg').length, warmedRequests, 'The cached upcoming cover is reused without downloading it again');
+        await waitFor(() => run(`
+            document.getElementById('now-playing-art').currentSrc === 'https://fixture.invalid/next-art.svg' &&
+                document.getElementById('now-playing-art').complete && document.getElementById('now-playing-art').naturalWidth > 0;
+        `), 'the prefetched cover displays while the next audio is still buffering');
+        // The expanded view and system media controls can also request this URL.
+        assert.equal(await run("document.getElementById('now-playing-art') === window.preparedQueuedCover"), true,
+            'The footer reuses the decoded image that was preloaded for the next song');
+        await run('delete window.preparedQueuedCover');
         await run('Promise.all([nextPlayerTrack(), nextPlayerTrack(), nextPlayerTrack()])');
         await waitFor(() => run("AppState.playerState.trackToken === 'stress-3' && !document.querySelector('audio').paused"), 'rapid skips reach the ready queued song without waiting for the refill');
         assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBefore + 1);
