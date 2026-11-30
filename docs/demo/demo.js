@@ -220,6 +220,9 @@
         }
     };
     visualizer.init = () => {};
+    const nativeRateLimit = rateLimitOk;
+    // Demo ratings are local, so visitors can switch their vote immediately.
+    rateLimitOk = action => action === 'thumb' || nativeRateLimit(action);
     const applyEffect = applyBgEffect;
     applyBgEffect = id => { applyEffect(id); updateMotion(); };
     const nativePage = renderPage;

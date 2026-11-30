@@ -123,6 +123,21 @@ test('each search result starts that exact sample song once, with mouse or keybo
     assert.equal(s.forbidden(), 0);
 });
 
+test('Now Playing switches or clears thumb feedback on each click', async t => {
+    const s = await setup(t), d = s.document;
+    s.w.Date.now = () => 10000;
+    s.api.renderPage('nowplaying');
+    const up = d.getElementById('np-thumbup');
+    const down = d.getElementById('np-thumbdown');
+    for (const [button, expected] of [[up, 'thumbUp'], [down, 'thumbDown'], [up, 'thumbUp'], [up, null]]) {
+        button.click();
+        await tick();
+        assert.equal(s.state.feedback, expected);
+        assert.equal(up.classList.contains('liked'), expected === 'thumbUp');
+        assert.equal(down.classList.contains('disliked'), expected === 'thumbDown');
+    }
+});
+
 test('Recently Played shows the newest songs first after skips, station switches and reopening', async t => {
     const s = await setup(t), d = s.document;
     const titles = () => Array.from(d.querySelectorAll('.np-history .history-title'), node => node.textContent);
