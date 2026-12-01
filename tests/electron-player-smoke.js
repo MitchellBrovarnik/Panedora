@@ -1663,12 +1663,27 @@ app.whenReady().then(async () => {
     await demoRun("document.querySelector('[data-page=\"settings\"]').click()");
     assert.deepEqual(await demoRun('Object.keys(THEMES)'), await run('Object.keys(THEMES)'), 'The demo includes all app themes');
     assert.deepEqual(await demoRun('Object.keys(BG_EFFECTS)'), await run('Object.keys(BG_EFFECTS)'), 'The demo includes all app backgrounds');
+    const readThemeSurfaces = async () => {
+        await waitFor(() => demoRun("document.querySelector('.nav-item.active').getAnimations().length === 0"),
+            'active navigation tint settles');
+        return demoRun(`({
+            panel: getComputedStyle(document.querySelector('.main-content')).backgroundImage,
+            nav: getComputedStyle(document.querySelector('.nav-item.active')).backgroundColor
+        })`);
+    };
+    const fixedThemeSurfaces = {};
     for (const theme of await demoRun('Object.keys(THEMES)')) {
         await demoRun(`document.querySelector('[data-theme="${theme}"]').click()`);
         assert.equal(await demoRun('AppState.currentTheme'), theme);
         if (theme === 'adaptive') await waitFor(() => demoRun('window._lastExtractedArt === AppState.playerState.coverArt'), 'demo Adaptive color');
         else assert.equal(await demoRun("document.documentElement.style.getPropertyValue('--accent')"), await demoRun(`THEMES['${theme}'].vars['--accent']`));
+        if (theme === 'midnight' || theme === 'ocean') fixedThemeSurfaces[theme] = await readThemeSurfaces();
     }
+    assert.match(fixedThemeSurfaces.midnight.panel, /^radial-gradient\(/);
+    assert.notEqual(fixedThemeSurfaces.midnight.panel, fixedThemeSurfaces.ocean.panel, 'The main glow follows fixed theme accents');
+    assert.notEqual(fixedThemeSurfaces.midnight.nav, fixedThemeSurfaces.ocean.nav, 'The active sidebar button follows fixed theme accents');
+    await demoRun("applyBgEffect('static')");
+    const initialAdaptiveSurfaces = await readThemeSurfaces();
     const sidebarTitleStyle = "getComputedStyle(document.querySelector('.sidebar-logo h1'))";
     const titleColor = await demoRun(`${sidebarTitleStyle}.color`);
     assert.equal(await demoRun(`${sidebarTitleStyle}.webkitTextFillColor`), titleColor, 'The sidebar title uses its solid text color');
@@ -1676,6 +1691,9 @@ app.whenReady().then(async () => {
     await demoRun("window.api.content.playItem({ type: 'station', id: 'evening-mix' })");
     await waitFor(() => demoRun(`document.documentElement.style.getPropertyValue('--accent').startsWith('rgb(') && ${sidebarTitleStyle}.color !== ${JSON.stringify(titleColor)}`),
         'the sidebar title follows the next station artwork');
+    const nextAdaptiveSurfaces = await readThemeSurfaces();
+    assert.notEqual(nextAdaptiveSurfaces.panel, initialAdaptiveSurfaces.panel, 'The main glow follows Adaptive artwork with Static selected');
+    assert.notEqual(nextAdaptiveSurfaces.nav, initialAdaptiveSurfaces.nav, 'The active sidebar button follows Adaptive artwork');
     await captureDemo('website-demo-settings');
     for (const effect of await demoRun('Object.keys(BG_EFFECTS)')) {
         await demoRun(`renderPage('settings'); document.querySelector('[data-effect="${effect}"]').click()`);
