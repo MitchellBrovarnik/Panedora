@@ -1094,7 +1094,7 @@ body::before {
     font-weight: 700;
     letter-spacing: -0.02em;
     color: var(--text-1);
-    color: color-mix(in srgb, var(--accent) 40%, white);
+    color: color-mix(in srgb, var(--accent) 65%, white);
     white-space: nowrap;
     opacity: 0;
     transition: opacity 200ms 100ms var(--ease);
