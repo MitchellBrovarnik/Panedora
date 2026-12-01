@@ -1045,6 +1045,8 @@ body::before {
 
 .main-content {
     background: rgba(255, 255, 255, 0.02);
+    background-image: radial-gradient(ellipse 62% 55% at top left,
+        color-mix(in srgb, var(--accent) 14%, transparent), transparent);
     backdrop-filter: blur(4px);
     -webkit-backdrop-filter: blur(4px);
     border: 1px solid var(--glass-border);
@@ -1152,6 +1154,7 @@ body::before {
 .nav-item.active {
     color: var(--text-1);
     background: var(--glass-active);
+    background: color-mix(in srgb, var(--accent) 18%, var(--glass-active));
 }
 
 .nav-item.active::before {
