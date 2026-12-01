@@ -589,7 +589,7 @@ function renderSearchPage() {
                 song.id, onDemand
             )).join('')}</div></section>`;
     }
-    for (const [items, key, label] of [[albums, 'albums', 'Albums'], [artists, 'artists', 'Artists'], [stations, 'stations', 'Stations']]) {
+    for (const [items, key, label] of [[artists, 'artists', 'Artists'], [albums, 'albums', 'Albums'], [stations, 'stations', 'Stations']]) {
         if (!items.length) continue;
         html += `<section class="search-section"><h2 class="section-title">${label}</h2>
             <div class="card-grid" id="search-${key}">${items.map(item => createCard(item.image, item.name,
