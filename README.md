@@ -2,11 +2,11 @@
 
 [![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc-nd/4.0/)
 
-## New: Discord Rich Presence and Tune Your Station
+## Discord Rich Presence and Tune Your Station
 
-**Discord Rich Presence is now available.** Show your song, artist, album artwork, and playback progress on your Discord profile. Enable **Settings → Discord → Share what I'm listening to** in Panedora; sharing is off by default. The Discord desktop app must be running with activity sharing enabled.
+**Discord Rich Presence.** Show your song, artist, album artwork, and playback progress on your Discord profile. Enable **Settings → Discord → Share what I'm listening to** in Panedora; sharing is off by default. The Discord desktop app must be running with activity sharing enabled.
 
-**Station modes now work directly in Panedora.** Click the artwork in the play bar to open Now Playing, then choose a mode from **Tune your station** above Recently Played.
+**Tune your station.** Click the artwork in the play bar to open Now Playing, then choose a mode from **Tune your station** above Recently Played.
 
 The themed menu shows the modes Pandora makes available for your station and account, such as Discovery, Deep Cuts, or Artist Only. Artist Only requires verified Pandora Premium access and an eligible station.
 
@@ -19,24 +19,14 @@ Panedora is a personal, educational, and experimental project created purely for
 A premium, immersive Pandora desktop client built with Electron. Panedora features a fully theme-driven Glassmorphism design system, persistent session management, and an enhanced playback experience that goes far beyond the standard Pandora web player.
 
 > [!IMPORTANT]
-> **Pandora Plus or Premium subscription required.** This application only works with an active Pandora Plus or Premium account. Free Pandora accounts cannot log in yet — free account support may be added in a future release. A paid subscription is required to access the API endpoints that Panedora currently relies on.
+> **Pandora Plus or Premium subscription required.** Sign in with an active paid Pandora account.
 
 > ### A Note to Developers
 > This project is source-available and intended for educational purposes. You are free to explore and learn from the code. However, under the CC BY-NC-ND 4.0 license, you may not distribute modified versions of this software. Additionally, to prevent abuse of the legacy Pandora API, please do not modify or tamper with any of the application's backend logic.
 
 ## Recent Updates
 
-*   **Tune Your Station:** Choose and apply Pandora's available station modes directly in the expanded Now Playing view, with immediate playback of the new mix.
-*   **Device Takeover:** If Pandora is playing on another device, choose **Let me listen** in Panedora's themed prompt to switch playback here, or **Let them listen** to keep Panedora paused.
-*   **Themed Station Removal & Station Highlighting:** Station removal uses a confirmation that matches the app's theme. The sidebar follows the actual playing station or Shuffle.
-*   **Mini Player Transparency & Contrast:** Rewrote the Mini Player window logic to achieve true OS-level transparency. Introduced localized frosted glass "pill" containers and soft radial gradients to ensure readability at any size.
-*   **Always-on-Top Mini Player:** Built a compact, floating Mini Player mode that stays on top of other windows (even borderless fullscreen games), providing instant access to playback controls, thumbnail art, and feedback buttons without leaving your current application.
-*   **Live Lyrics:** Added a comprehensive lyrics fetching system that seamlessly presents synchronized, time-coded lyrics overlaid on the Now Playing screen, complete with auto-scrolling and a highlighted active line.
-*   **Visualizer Overhaul:** Completely reprogrammed the CSS and Canvas audio visualizers (specifically the Reactive Wave and Reactive Circle). Applied heavy math smoothing (25-point rolling averages) and lerp interpolation for fluid, non-jittery motion.
-*   **State & Feedback Fixes:** Fixed complex UI bugs where the "Thumb Up" button would randomly clear its state during volume changes, and where the Adaptive Theme color extractor would aggressively re-run on every track update.
-*   **Persistent Preferences:** The application now actively saves and restores your preferred Color Theme, Background Effect, and Lyrics Highlight Style across launches.
-*   **Startup Stability:** Resolved deep Electron "Access is denied" GPU cache disk errors by configuring specific Chromium command-line switches on boot.
-*   **UI Polish:** Hardened CSS layout dimensions for Lyrics Settings previews, rebuilt DOM inheritance to fix width overflowing, tightened highlight box borders, and resolved a global scrolling bug by locking overflow on the body.
+See the [release notes](https://github.com/MitchellBrovarnik/Panedora/releases) for changes by version.
 
 ## Overview
 
@@ -46,8 +36,8 @@ Panedora is designed to provide the absolute best desktop listening experience f
 
 ### Immersive Glassmorphism Design
 *   **Theme-Driven Aesthetic:** The entire app background, accent colors, glows, and gradients are controlled by CSS custom properties that update at runtime. The look of the app is completely determined by whichever theme you have selected — there is no single fixed color scheme.
-*   **9 Built-In Themes:** Choose from Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, and Adaptive (Dynamic). Each theme instantly transforms every color, gradient, and glow in the UI.
-*   **Adaptive (Dynamic) Theme:** When selected, the app samples the current track's album artwork using an HTML5 Canvas pixel-extraction algorithm and automatically derives a dominant accent color, updating the entire UI palette in real time as songs change.
+*   **9 Built-In Themes:** Choose from Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, and Adaptive (Dynamic). Themes set the app’s background and accent palette.
+*   **Adaptive (Dynamic) Theme.** Panedora samples the current track’s artwork and uses it to update the interface accent as songs change.
 *   **Frosted Glass Panels:** The side navigation and footer player bar render as floating, translucent islands using `backdrop-filter: blur()` on a fully transparent Electron window.
 *   **Detached Navigation & Player:** The sidebar and footer player render as separate floating panels with gap spacing between them, giving the interface a premium, native-app feel.
 *   **Collapsible Sidebar:** The sidebar collapses into a sleek icon-only view (62px wide) and expands smoothly on hover (250px) to reveal labels, station names, and the sign-out button — maximizing content space at all times.
@@ -72,23 +62,28 @@ Your selected effect is saved and restored automatically on next launch.
 ### Enhanced Player Experience
 *   **High-Quality Audio:** The client requests the `aacplus` (HE-AAC) streaming format, ensuring a clear and consistent listening experience.
 *   **Seamless Playback Controls:** Standard controls (Play, Pause, Skip, Previous) integrated cleanly into a floating player footer. The previous button intelligently restarts the current track if you are more than a few seconds in, mirroring natural playback behavior.
-*   **Mini Player Mode:** Collapse the app into a compact 540×100 bar that floats above all other windows using the `screen-saver` always-on-top level — including borderless fullscreen games. The mini player includes playback controls and quick-access feedback buttons.
+*   **Mini Player.** Keep playback controls, artwork, and feedback within reach in a floating bar that stays on top of other windows. Enable **Settings → Panedora Settings → Use legacy miniplayer** for a taller, artwork-first layout the next time you open it.
+*   **Volume normalization.** Enable **Settings → Playback → Normalize volume (Experimental)** to turn down louder tracks as they play. It’s off by default, and the level can take a few seconds to settle after a track change.
+*   **Keyboard shortcuts.** Built-in media keys control play/pause and previous/next track. In **Settings → Keyboard Shortcuts**, you can add custom bindings for those controls and for thumbs up and thumbs down. **Work in background** is on by default and lets custom shortcuts work while another app has focus.
+*   **Song change notifications.** Turn on **Settings → Notifications → Song change notifications** for silent desktop notifications when a new track starts while the app is in the background. A visible always-on-top mini player suppresses these notifications.
 *   **Lyrics Button:** A dedicated lyrics toggle in the player footer fetches and displays time-coded, auto-scrolling lyrics overlaid on the Now Playing page.
 *   **Lyrics Highlight Styles:** Choose how the active lyric line is highlighted — Text Glow (scaled, glowing text), Pill Box (a tightly padded container border), or Full Line (a full-width background block).
 
 ### Intelligent Feedback & History System
 *   **Reactive Feedback:** Large, interactive Like (Thumbs Up) and Dislike (Thumbs Down) buttons on the Now Playing page feature dynamic visual states and synchronize directly with the Pandora API.
 *   **Smart Toggling:** Clicking an already-active feedback button calls the Pandora API to delete the feedback preference, rather than just toggling a local UI state.
-*   **Persistent Song History:** A dedicated "Recently Played" panel on the Now Playing page tracks and displays the last 20 songs you have listened to, complete with album art and your feedback status for each track.
+*   **Colorblind mode.** Choose **Settings → Accessibility → Colorblind mode** to adjust the thumbs-up and thumbs-down indicators independently of the selected theme.
+*   **Recently Played.** The Now Playing panel shows up to 20 tracks from the current session, with artwork and feedback status.
 *   **Undo Dislike:** If you dislike a song (which automatically skips it), you can find it in your history panel and click the "Undo" button to instantly remove the negative feedback via the Pandora API, returning the track to your rotation.
 *   **Live Synchronization:** The history list updates in real time as songs change or feedback is toggled, with no manual page refresh required.
 
 ### Station Library
 *   **Home Screen:** Displays a time-aware greeting ("Good Morning", "Good Afternoon", "Good Evening") and organizes your stations into two grids: "Jump Back In" (your 6 most recently played) and "More from Your Collection" (the next 6 by recency).
 *   **Full Library View:** The Library page shows all your stations sorted alphabetically with a live filter input — type to narrow down results instantly as you type, with a debounced update and preserved cursor position.
-*   **Search.** On Pandora Premium, select a song to play that recording, an album to play its tracks in order, or an artist to browse their top songs and albums. Choose **Start radio** to build a station from a song. Plus accounts can start song and artist stations.
+*   **Search.** On Pandora Premium, select a song to play that recording or an album to play its tracks in order. Select an artist to browse their top songs and albums, then choose **Start artist radio** to start their station. On Pandora Plus, selecting an artist starts their station directly. Use **Start radio** on a song result to create a station based on that song.
 
 ### Robust Session Management
+*   **Device takeover.** If Pandora is playing on another device, choose **Let me listen** to switch playback here or **Let them listen** to keep Panedora paused.
 *   **Secure Authentication:** Signs in directly with Pandora, generating and managing the required auth tokens and CSRF tokens for all subsequent requests.
 *   **Pandora Verification (Experimental):** Human-check support is implemented for sign-in, with a separate CAPTCHA window and automatic retry after completion. It has been tested with simulated challenges; verification against a live Pandora CAPTCHA still needs confirmation.
 *   **Clean Sign Out:** A dedicated sign-out process permanently wipes session tokens, pauses active streams, and safely tears down the player state to prevent ghost playback or infinite reload loops.
@@ -126,6 +121,10 @@ You do **not** need to compile the application locally. Simply navigate to the R
 >
 > This project is source-available — you can review the full source code right here to verify it's safe.
 
+### Uninstalling on Windows
+
+The uninstaller keeps your local data by default so your settings and saved sign-in are available if you reinstall. Select **Also remove local Panedora data** to remove settings, saved sign-in, and diagnostic logs for your Windows profile.
+
 ### macOS Gatekeeper Notice
 > **Note:** macOS may block the app with a message saying **"Panedora is damaged and can't be opened"**, **"Panedora can't be opened because it is from an unidentified developer"**, or **"Apple could not verify"**. This is normal for apps that aren't distributed through the Mac App Store or signed with an Apple Developer certificate.
 >
@@ -143,7 +142,7 @@ You do **not** need to compile the application locally. Simply navigate to the R
 
 ## Usage
 
-1. **Sign In:** Launch the application and sign in using your Pandora credentials. A Pandora Plus or Premium subscription is required — free accounts are not yet supported. An active internet connection is required.
+1. **Sign in.** Launch Panedora and sign in with an active Pandora Plus or Premium account. An internet connection is required.
 2. **Library Navigation:** Your stations populate the Home screen in two grids. Click any station card to begin playback. Use the Library page to browse and filter your full collection alphabetically.
 3. **Now Playing:** Click the album artwork in the footer player bar to open the full Now Playing view, which includes large artwork, track metadata, feedback buttons, and your Recently Played history.
 4. **Curating & History:**
@@ -151,9 +150,13 @@ You do **not** need to compile the application locally. Simply navigate to the R
    *   Review your recently played tracks in the panel on the right side of the Now Playing page. Click **Undo** on any disliked track to remove the negative feedback from your Pandora account.
    *   Click the artwork in the play bar to open the expanded song/history view. Use **Tune your station** above Recently Played to choose from Pandora's available modes. Once the new mode and its songs are confirmed, playback switches to the first new song and resumes even if it was paused. Failed changes keep the current song and its playback state. Pause works normally once the new song starts.
 5. **Lyrics:** Click the **Lyrics** button in the player footer to display synchronized, scrolling lyrics over the Now Playing page.
-6. **Mini Player:** Click the **Mini Player** button to collapse the app into a compact floating bar that stays on top of all other windows, including fullscreen games.
+6. **Mini Player.** Click the **Mini Player** button to open the floating player. You can choose the legacy layout in Settings.
 7. **Themes, Effects & Settings:** Click the **Settings** gear in the sidebar to choose a Color Theme, Background Effect, and Lyrics Highlight Style.
 8. **Sign Out:** Hover over the left sidebar to expand it, then click the **Sign Out** button at the bottom to safely end your session.
+
+## Diagnostics and Support
+
+Open **Settings → Support → Submit diagnostic log** to review recent app events. Select **Copy log** to share them in a GitHub issue. The log is stored locally and shared manually. After an interrupted session, Panedora may offer a **Review log** button the next time it opens. [GitHub Issues](https://github.com/MitchellBrovarnik/Panedora/issues)
 
 ## Current Limitations
 
@@ -178,4 +181,4 @@ Bundled third-party assets retain their own licenses: [Inter](assets/Inter-OFL.t
 This application is an unofficial, third-party client created for personal, non-commercial use and educational purposes. It is not affiliated with, endorsed by, or sponsored by Pandora Media, LLC, or its parent company, Sirius XM Holdings Inc. 'Pandora' is a registered trademark of Pandora Media, LLC. No proprietary Pandora assets or code are included in this repository.
 
 > [!TIP]
-> This application currently requires an active Pandora Plus or Premium subscription. A paid account does not guarantee support for every feature in Pandora's official apps; see the current limitations above.
+> An active Pandora Plus or Premium subscription is required. See [Current Limitations](#current-limitations) for playback availability.
