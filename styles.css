@@ -2699,7 +2699,24 @@ body.mini-mode:not(.classic-mini) .volume-popover {
     background: var(--glass);
     color: var(--text-1);
     font: 12px/1.5 monospace;
+    cursor: default;
     resize: vertical;
+}
+.diagnostics-dialog textarea::-webkit-scrollbar {
+    width: 16px;
+}
+.diagnostics-dialog textarea::-webkit-scrollbar-track {
+    background: var(--glass-hover);
+}
+.diagnostics-dialog textarea::-webkit-scrollbar-thumb {
+    min-height: 32px;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    background: var(--text-2) padding-box;
+}
+.diagnostics-dialog textarea::-webkit-scrollbar-thumb:hover,
+.diagnostics-dialog textarea::-webkit-scrollbar-thumb:active {
+    background-color: var(--text-1);
 }
 .diagnostics-dialog .stream-dialog-actions { flex-wrap: wrap; }
 
