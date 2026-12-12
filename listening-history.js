@@ -188,7 +188,8 @@ function showArchive(history, root) {
         }
         if (!results.length) rows.textContent = history.days === 'off' ? 'Choose how long to save your plays to start recording.' : 'No plays found.';
     };
-    const reload = () => refresh().catch(history.error);
+    const updateInsights = archiveInsights(history, root, find, valid);
+    const reload = () => { updateInsights(); refresh().catch(history.error); };
     history.changed = reload;
     more.onclick = () => { limit += 50; reload(); };
     for (const input of [search, station, date]) input.oninput = () => { limit = 50; reload(); };
@@ -216,4 +217,154 @@ function showArchive(history, root) {
         } catch { history.error(); }
     };
     reload();
+}
+
+// One pass over the archive. The aggregate retains counts, not individual plays.
+function recap(year) {
+    const artists = new Map(), tracks = new Map(), stations = new Map(), first = new Map();
+    const hours = Array(24).fill(0);
+    let plays = 0, seconds = 0, previous = 0;
+    const add = (map, key) => { if (key) map.set(key, (map.get(key) || 0) + 1); };
+    const rank = map => [...map].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0,5);
+    return {
+        visit(row) {
+            const date = new Date(row.started), y = date.getFullYear();
+            if (year && y === year - 1) previous += row.seconds;
+            if (row.artist && row.seconds >= 10) first.set(row.artist, Math.min(first.get(row.artist) ?? y, y));
+            if (year && y !== year) return;
+            seconds += row.seconds;
+            hours[date.getHours()] += row.seconds;
+            if (row.seconds < 10) return;
+            plays++;
+            add(artists, row.artist);
+            add(tracks, row.title + ' — ' + row.artist);
+            add(stations, row.station);
+        },
+        result() {
+            const peak = hours.indexOf(Math.max(...hours));
+            const debut = new Map([...artists].filter(([artist]) => first.get(artist) === year));
+            return { plays, minutes: Math.round(seconds / 60), previous: Math.round(previous / 60),
+                artists: rank(artists), songs: rank(tracks), stations: rank(stations), discovery: rank(debut)[0]?.[0],
+                unique: tracks.size, hours, peak, personality: peak < 5 || peak >= 22 ? 'Night owl' :
+                    peak < 10 ? 'Early bird' : peak < 17 ? 'Daytime listener' : 'Evening listener' };
+        }
+    };
+}
+
+function downloadRecap(year, stats) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1080;
+    canvas.height = 1350;
+    const ctx = canvas.getContext('2d');
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#9077ff';
+    ctx.fillStyle = '#10101b';
+    ctx.fillRect(0, 0, 1080, 1350);
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 18;
+    for (let i = 0; i < 14; i++) {
+        ctx.beginPath();
+        ctx.arc(970, 140, 50 + i * 34, 0, Math.PI * 2);
+        ctx.globalAlpha = .56 - i * .035;
+        ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = '#fff';
+    function line(text, y, size, weight = 700) {
+        ctx.font = weight + ' ' + size + 'px Inter, sans-serif';
+        ctx.fillText(text, 74, y, 925);
+    }
+    line('Panedora    /    Wrapped    ' + year, 116, 38);
+    line(stats.minutes.toLocaleString(), 370, 170);
+    line('minutes listened', 431, 48, 400);
+    line(stats.personality + '    ·    ' + stats.unique + ' different songs', 536, 38);
+    let y = 670;
+    for (const [label, value] of [['TOP ARTIST', stats.artists[0]?.[0]], ['TOP SONG', stats.songs[0]?.[0]],
+        ['MOST PLAYED SOURCE', stats.stations[0]?.[0]], ['FIRST HEARD THIS YEAR', stats.discovery]]) {
+        if (!value) continue;
+        ctx.globalAlpha = .68;
+        line(label, y, 26);
+        ctx.globalAlpha = 1;
+        line(value, y + 66, 52);
+        y += 156;
+    }
+    const link = document.createElement('a');
+    link.download = 'Panedora-Wrapped-' + year + '.png';
+    link.href = canvas.toDataURL('image/png');
+    link.click();
+}
+
+function archiveInsights(history, root, find, valid) {
+    const tabs = find('tabs');
+    const panel = document.createElement('section');
+    panel.id = 'archive-recap';
+    root.append(panel);
+    tabs.innerHTML = `<button class="shortcut-button" data-view="list">History</button>
+        <button class="shortcut-button" data-view="stats">Statistics</button>
+        <button class="shortcut-button" data-view="wrapped">Wrapped</button>
+        <select aria-label="Recap year" hidden></select>`;
+    const select = tabs.querySelector('select');
+    const year = new Date().getFullYear();
+    for (let y = year; y >= 2026; --y) select.add(new Option(y,y));
+    let active, revision = 0;
+    async function display(view) {
+        const run = ++revision;
+        active = view;
+        for (const btn of tabs.querySelectorAll('button')) btn.setAttribute('aria-pressed', btn.dataset.view === view);
+        find('list').hidden = view !== 'list';
+        panel.hidden = view === 'list';
+        select.hidden = view !== 'wrapped';
+        if (panel.hidden) return;
+        panel.textContent = 'Counting local plays…';
+        const target = view === 'wrapped' ? Number(select.value) : 0;
+        const tally = recap(target);
+        await history.scan(row => {
+            if (!valid() || revision !== run) return false;
+            tally.visit(row);
+        });
+        if (!valid() || revision !== run) return;
+        const data = tally.result();
+        if (!data.plays) {
+            panel.textContent = 'No saved plays of at least ten seconds for this period.';
+            return;
+        }
+        const peak = String(data.peak).padStart(2,'0') + ':00';
+        panel.innerHTML = `<div class="recap-hero">
+          <p>${target ? 'PANEDORA WRAPPED　/　' + target : 'ALL SAVED HISTORY'}</p>
+          <h2>${data.minutes.toLocaleString()} minutes</h2>
+          <p>${data.plays.toLocaleString()} plays · ${data.unique.toLocaleString()} songs · ${data.personality}</p>
+          ${data.previous ? '<p>' + data.previous.toLocaleString() + ' minutes recorded the previous year</p>' : ''}
+          ${target ? '<button class="shortcut-button">Save recap as PNG</button>' : ''}</div>
+          <h3>Listening by hour · busiest at ${peak}</h3>
+          <div class="recap-hours"></div><div class="recap-lists"></div>
+          <p class="settings-description">Based only on saved history. Rankings count plays of at least 10 seconds. Times are grouped by the hour playback began. Partial years may have fewer plays.</p>`;
+        panel.querySelector('button')?.addEventListener('click', () => downloadRecap(target,data));
+        for (const [hour, value] of data.hours.entries()) {
+            const bar = document.createElement('span');
+            bar.title = hour + ':00 · ' + Math.round(value / 60) + ' min';
+            bar.style.height = Math.max(3, 100 * value / Math.max(...data.hours)) + '%';
+            panel.querySelector('.recap-hours').append(bar);
+        }
+        for (const [title, list] of [['Artists',data.artists],['Songs',data.songs],['Sources',data.stations]]) {
+            const column = document.createElement('section');
+            const header = document.createElement('h3');
+            header.textContent = title;
+            column.append(header);
+            for (const [name,count] of list) {
+                const line = document.createElement('p');
+                line.textContent = count + ' ×　' + name;
+                column.append(line);
+            }
+            panel.querySelector('.recap-lists').append(column);
+        }
+        if (target && data.discovery) {
+            const note = document.createElement('p');
+            note.textContent = 'Top artist first recorded in ' + target + ' · ' + data.discovery;
+            panel.querySelector('.recap-hero').append(note);
+        }
+    }
+    const open = view => display(view).catch(history.error);
+    for (const btn of tabs.querySelectorAll('button')) btn.onclick = () => open(btn.dataset.view);
+    select.onchange = () => open(active);
+    open('list');
+    return () => { if (valid() && active !== 'list') open(active); };
 }

@@ -27,3 +27,17 @@ test('record only opt-in metadata, isolate plays and exclude pauses and jumps', 
     assert.ok(!historyMatches(saved[0], 'peggy', '', 'shuffle'));
     assert.ok(!JSON.stringify(saved).includes('private'));
 });
+
+test('Wrapped separates years, ignores short skips in charts, and finds new artists', () => {
+    const totals = vm.runInNewContext(fs.readFileSync('listening-history.js', 'utf8') + '\nrecap(2027)');
+    for (const [year, artist, seconds] of [[2027,'A',60],[2027,'B',180],[2027,'C',5],[2026,'B',90]]) {
+        totals.visit({started:new Date(year,4,22,23).getTime(), artist, title:'Single', station:'Radio', seconds});
+    }
+    const summary = totals.result();
+    assert.equal(summary.previous,2);
+    assert.equal(summary.plays,2);
+    assert.equal(summary.unique,2);
+    assert.equal(summary.minutes,4);
+    assert.equal(summary.personality,'Night owl');
+    assert.equal(summary.discovery,'A');
+});
