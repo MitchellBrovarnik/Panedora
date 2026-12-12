@@ -632,6 +632,103 @@ function renderSearchPage() {
         id: station.stationId || station.stationFactoryPandoraId || station.pandoraId || station.id }));
 }
 
+async function editLocalMix() {
+    if (document.getElementById('mix-editor')) return;
+    const settings = await window.api.content.getMix();
+    if (!settings || !AppState.isLoggedIn || document.getElementById('mix-editor')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'mix-editor';
+    dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
+    dialog.innerHTML = `<h2>Shuffle Stations</h2>
+        <p>Pandora uses your account mix. Local mixes switch stations after each song on this device only.</p>
+        <select aria-label="Shuffle source">
+          <option value="pandora">Pandora Shuffle</option>
+          <option value="all">Shuffle all · Local</option>
+          <option value="custom">Custom · Local</option>
+        </select>
+        <section><div class="mix-presets"><select aria-label="Saved mixes"><option value="">New mix</option></select>
+          <input placeholder="Optional mix name" aria-label="Mix name" maxlength="40">
+          <button id="mix-delete">Remove</button></div>
+          <div><button id="mix-all">Select all</button><button id="mix-none">Clear</button>
+          <button id="mix-import">Copy from Pandora</button></div>
+          <div class="mix-options"></div></section>
+        <p role="status"></p>
+        <div><button id="mix-cancel">Cancel</button><button id="mix-save">Save</button>
+          <button id="mix-play">Save and play</button></div>`;
+    document.body.append(dialog);
+    const find = selector => dialog.querySelector(selector);
+    const select = find('select'), status = find('[role=status]');
+    const boxes = [];
+    for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
+        .sort((a,b) => a.name.localeCompare(b.name))) {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = station.stationId;
+        box.checked = settings.ids.includes(box.value);
+        boxes.push(box);
+        label.append(box, station.name);
+        find('.mix-options').append(label);
+    }
+    const presets = settings.presets || [];
+    const picker = find('.mix-presets select'), name = find('.mix-presets input');
+    const listPresets = () => {
+        picker.length = 1;
+        for (const preset of presets) picker.add(new Option(preset.name, preset.name));
+    };
+    listPresets();
+    picker.onchange = () => {
+        const preset = presets.find(item => item.name === picker.value);
+        name.value = preset?.name || '';
+        for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
+        update();
+    };
+    find('#mix-delete').onclick = () => {
+        const index = presets.findIndex(item => item.name === picker.value);
+        if (index < 0) return;
+        presets.splice(index, 1);
+        name.value = '';
+        listPresets();
+        status.textContent = 'Save to confirm removal.';
+    };
+    select.value = settings.mode;
+    function update() {
+        const custom = select.value === 'custom';
+        find('section').hidden = !custom;
+        const count = boxes.filter(box => box.checked).length;
+        status.textContent = custom ? count + ' selected · Applies next time you start Shuffle' : 'Applies next time you start Shuffle';
+        find('#mix-play').disabled = find('#mix-save').disabled = custom && !count;
+    }
+    dialog.onchange = update;
+    update();
+    for (const id of ['#mix-all','#mix-none']) find(id).onclick = () => {
+        for (const box of boxes) box.checked = id === '#mix-all';
+        update();
+    };
+    find('#mix-import').onclick = async () => {
+        const ids = await window.api.content.importMix().catch(() => null);
+        if (!ids?.length) { status.textContent = 'Pandora did not return a selection. Your choices are unchanged.'; return; }
+        for (const box of boxes) box.checked = ids.includes(box.value);
+        update();
+    };
+    find('#mix-cancel').onclick = () => dialog.close();
+    for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
+        const ids = boxes.filter(box => box.checked).map(box => box.value);
+        const saved = presets.filter(item => item.name !== name.value.trim() || select.value !== 'custom');
+        if (select.value === 'custom' && name.value.trim()) saved.push({ name:name.value.trim(), ids });
+        const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved }).catch(() => false);
+        if (!ok) { status.textContent = 'Could not save your mix. Check the selected stations.'; return; }
+        if (!dialog.open) return;
+        dialog.close();
+        if (id === '#mix-play') {
+            const result = await window.api.content.playShuffle();
+            if (result?.error) showErrorToast(result.error);
+        }
+    };
+    dialog.onclose = () => dialog.remove();
+    dialog.showModal();
+}
+
 function renderLibraryPage() {
     const filterQuery = AppState.libraryFilter || '';
 
@@ -659,7 +756,7 @@ function renderLibraryPage() {
               </div>
               <div class="card-content">
                 <h3 class="card-title">Shuffle Stations</h3>
-                <p class="card-subtitle">Mix of your stations</p>
+                ${window.api.content.getMix ? '<button class="mix-edit" aria-label="Edit Shuffle Stations">✎　Edit mix</button>' : '<p class="card-subtitle">Mix of your stations</p>'}
               </div>
             </div>`;
     }
@@ -717,6 +814,10 @@ function renderLibraryPage() {
     // Attach click handlers
     const shuffleCard = document.getElementById('library-shuffle-card');
     if (shuffleCard) {
+        shuffleCard.querySelector('.mix-edit')?.addEventListener('click', event => {
+            event.stopPropagation();
+            void editLocalMix();
+        });
         shuffleCard.addEventListener('click', async () => {
             const result = await window.api.content.playShuffle();
             if (result && result.error) {
@@ -3650,6 +3751,7 @@ function initAPIListeners() {
             AppState.isLoading = false;
             renderPage('home');
         } else {
+            document.getElementById('mix-editor')?.close();
             // Logged out — clear data, pause audio, and show login form
             closeStationRemoval(true);
             AppState.isLoading = false;

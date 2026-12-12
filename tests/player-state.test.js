@@ -1653,3 +1653,30 @@ test('refreshing expired catalog audio reloads the same track and honors a pause
     assert.equal(s.getCurrentState().trackToken, 'renewed');
     assert.equal(s.messages.at(-1).data.resumeAt, 12);
 });
+
+test('local shuffle cycles eligible stations without changing Pandora Shuffle, and manual selection ends it', async () => {
+    const s = setup({getLocalMix: () => ({mode:'custom',ids:['station-1','station-2','missing']})});
+    s.api.getPlaylist = async id => ({ tracks:[track(0,id),track(0,id+'-next')] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')({});
+    const first = s.getCurrentState().stationId;
+    assert.equal(s.getCurrentState().isShuffle,true);
+    await s.skipTrack();
+    assert.notEqual(s.getCurrentState().stationId,first);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().stationId,first);
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().isShuffle,false);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken,'station-1-next');
+});
+
+test('mix editing rejects invalid station selections and imports only known ids', async () => {
+    const s = setup({setLocalMix: () => true});
+    const event = {sender:s.window.webContents};
+    const save = s.handlers.get('MIX:SAVE');
+    assert.equal(save(event,{mode:'custom',ids:['bad'],presets:[]}),false);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets:[]}),true);
+    assert.equal(save({},{mode:'custom',ids:['station-1'],presets:[]}),false);
+    s.api.getShuffleStation = async () => ({shuffleStationIds:['station-1','absent']});
+    assert.deepEqual(Array.from(await s.handlers.get('MIX:IMPORT')(event)),['station-1']);
+});

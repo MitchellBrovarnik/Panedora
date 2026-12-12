@@ -294,6 +294,21 @@ module.exports = {
 
     // Shuffle is not always returned in Pandora's regular station collection.
     // Keep only its display/identity data, scoped to the saved account.
+    getLocalMix: () => {
+        const stored = getConfig();
+        const account = stored.credentials?.email?.trim().toLowerCase();
+        const mix = stored.localMix;
+        if (!account || account !== mix?.account || !Array.isArray(mix.ids)) return { mode:'pandora', ids:[] };
+        return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [] };
+    },
+    setLocalMix: ({ mode, ids, presets }) => {
+        const stored = getConfig();
+        const account = stored.credentials?.email?.trim().toLowerCase();
+        const next = { ...stored, localMix:{ account, mode, ids, presets } };
+        if (!account || !writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
     getRememberedShuffle: () => {
         const stored = getConfig();
         const account = stored.credentials?.email?.trim().toLowerCase();
@@ -353,6 +368,7 @@ module.exports = {
         setConfig('csrfToken', null);
         setConfig('listenerId', null);
         setConfig('shuffleStation', null);
+        setConfig('localMix', null);
         setConfig('stationRecency', null);
     }
 };

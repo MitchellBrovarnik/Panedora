@@ -91,3 +91,13 @@ test('station recency survives restart, stays account-specific and forgets remov
     restarted.setCredentials('other@example.invalid', 'fixture-password');
     assert.equal(Object.keys(reopen().getStationRecency()).length, 0);
 });
+
+test('saved mixes stay with the current account', t => {
+    const reopen = setup(t);
+    const cfg = reopen();
+    cfg.setCredentials('one@example.invalid','fixture');
+    assert.ok(cfg.setLocalMix({mode:'custom',ids:['A'],presets:[{name:'Study',ids:['A']}]}));
+    assert.equal(reopen().getLocalMix().presets[0].name,'Study');
+    cfg.clearAll();
+    assert.equal(reopen().getLocalMix().mode,'pandora');
+});

@@ -44,6 +44,7 @@ const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 
 // Current state
 let currentStations = [];
 let currentStation = null;
+let activeMix = null;
 let catalogSession = null;
 let selectionRevision = 0;
 let searchRevision = 0;
@@ -340,6 +341,7 @@ function sendStations(stations) {
         stationId: s.stationId,
         name: s.name,
         isShuffle: isShuffleStation(s),
+        canShuffleStation: s.canShuffleStation !== false,
         type: 'station',
         image: PandoraAPI.getHighResArt(s.art),
         lastUpdated: s.lastPlayed || s.lastUpdated || s.dateCreated
@@ -362,7 +364,7 @@ function getCurrentState() {
         catalogCanSeek: !!track?.interactions?.includes('SEEK'),
         catalogCanSkip: !!catalogSession && catalogSession.position + 1 < catalogSession.selection.ids.length &&
             !!track?.interactions?.includes('SKIP'),
-        isShuffle: isShuffleStation(currentStation),
+        isShuffle: !!activeMix || isShuffleStation(currentStation),
         stationLoading,
         audioRecovery: audioRecovery?.generation === playbackGeneration,
         stationModes: { ...stationModes, changing: stationModeChange?.generation === playbackGeneration },
@@ -507,7 +509,7 @@ async function resumePlayer() {
         return { success: !streamReclaimed && !isPaused };
     }
     if (!currentPlaylist[currentTrackIndex]?.audioURL) {
-        await playStation(currentStation.stationId);
+        await playStation(currentStation.stationId, null, activeMix);
         return { success: !isPaused && !streamReclaimed };
     }
     if (!isPaused) return { success: true };
@@ -705,6 +707,7 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
         }
         if (!isCurrent()) return { success: false };
         catalogSession = { selection, position, elapsed: resumeAt, finished: false };
+        activeMix = null;
         currentStation = null;
         currentPlaylist = [track];
         currentTrackIndex = 0;
@@ -730,10 +733,12 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
     }
 }
 
-async function playStation(stationId, startingAtTrackId = null) {
+async function playStation(stationId, startingAtTrackId = null, mix = null) {
+    activeMix = mix;
+    const pausedAt = pauseRevision;
     const generation = ++playbackGeneration;
     const selected = currentStations.find(station => station.stationId === stationId);
-    if (selected && !isShuffleStation(selected)) {
+    if (!mix && selected && !isShuffleStation(selected)) {
         // Save at selection time, before a slow pause/playlist request can yield
         // or Ctrl+R can replace the renderer that initiated it.
         selected.lastPlayed = new Date().toISOString();
@@ -766,11 +771,11 @@ async function playStation(stationId, startingAtTrackId = null) {
         return getCurrentState();
     }
     currentPlaylist = result.tracks || [];
-    isPaused = currentPlaylist.length === 0;
+    isPaused = currentPlaylist.length === 0 || (!!mix && pausedAt !== pauseRevision);
     if (result.error) sendToUI('UI:ERROR', { message: result.error });
     if (currentPlaylist.length) {
         rememberTrack(currentPlaylist[0]);
-        api.trackStarted(stationId, currentPlaylist[0].trackToken);
+        if (!isPaused) api.trackStarted(stationId, currentPlaylist[0].trackToken);
     }
     sendPlayerState(getCurrentState());
     return getCurrentState();
@@ -790,6 +795,14 @@ function skipTrack() {
         }
         if (operation.generation !== playbackGeneration || streamReclaimed ||
             currentPlaylist[currentTrackIndex] !== operation.track) return getCurrentState();
+        if (activeMix) {
+            const next = nextMixStation(activeMix);
+            if (!next) {
+                sendToUI('UI:ERROR', { message:'No stations left in your local mix. Edit Shuffle Stations.' });
+                return pausePlayer();
+            }
+            if (next !== currentStation?.stationId) return playStation(next, null, activeMix);
+        }
         return advanceTrack(operation.generation, operation.pauseRevision);
     })().finally(() => {
         if (skipOperation === operation) skipOperation = null;
@@ -913,7 +926,7 @@ async function advanceTrack(generation, requestedPauseRevision) {
 
 // Modes are loaded only when the expanded song/history view requests them.
 async function loadStationModes(stationId) {
-    if (!currentStation || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed) {
+    if (!currentStation || activeMix || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed) {
         return { success: false };
     }
     if (stationModeChange?.generation === playbackGeneration) return { success: false };
@@ -949,7 +962,7 @@ async function loadStationModes(stationId) {
 }
 
 function changeStationMode(stationId, modeId) {
-    if (!currentStation || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed ||
+    if (!currentStation || activeMix || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed ||
         stationModeChange?.generation === playbackGeneration || stationModes.status !== 'ready') {
         return Promise.resolve({ success: false, error: 'Wait for the station to be ready, then try again.' });
     }
@@ -1294,6 +1307,7 @@ ipcMain.handle('AUTH:LOGOUT', async () => {
 
     // Clear playback state
     catalogSession = null;
+    activeMix = null;
     currentPlaylist = [];
     currentStation = null;
     streamReclaimed = false;
@@ -1470,7 +1484,63 @@ ipcMain.handle('NAV:PLAY_URI', async (event, payload) => {
     return { error: 'Unknown URI type' };
 });
 
+// A local mix owns no synthetic tracks. Start one eligible station at a time
+// through the normal session, pause, takeover and feedback paths.
+function mixCandidates(ids) {
+    return currentStations.filter(s => !isShuffleStation(s) && s.canShuffleStation !== false &&
+        (!ids || ids.includes(s.stationId))).map(s => s.stationId);
+}
+
+function nextMixStation(mix) {
+    const candidates = mixCandidates(mix.all ? null : mix.ids);
+    mix.bag = mix.bag.filter(id => candidates.includes(id));
+    if (!mix.bag.length) {
+        mix.bag = [...candidates];
+        for (let i = mix.bag.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [mix.bag[i], mix.bag[j]] = [mix.bag[j], mix.bag[i]];
+        }
+        const last = mix.bag.length - 1;
+        if (last > 0 && mix.bag[last] === currentStation?.stationId) {
+            [mix.bag[0], mix.bag[last]] = [mix.bag[last], mix.bag[0]];
+        }
+    }
+    return mix.bag.pop();
+}
+
+ipcMain.handle('MIX:GET', event => isAppRenderer(event) ? config.getLocalMix() : null);
+ipcMain.handle('MIX:IMPORT', async event => {
+    if (!isAppRenderer(event)) return null;
+    const revision = selectionRevision;
+    const shuffle = await api.getShuffleStation();
+    if (revision !== selectionRevision || !Array.isArray(shuffle?.shuffleStationIds)) return null;
+    return mixCandidates(shuffle.shuffleStationIds);
+});
+ipcMain.handle('MIX:SAVE', (event, options) => {
+    if (!isAppRenderer(event) || !['pandora','all','custom'].includes(options?.mode) ||
+        !Array.isArray(options.ids) || options.ids.length > currentStations.length) return false;
+    const ids = mixCandidates(options.ids);
+    if (options.mode === 'custom' && !ids.length) return false;
+    if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
+    const presets = [];
+    for (const item of options.presets) {
+        if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
+            !Array.isArray(item.ids) || item.ids.length > 250) return false;
+        presets.push({ name:item.name.trim(), ids:mixCandidates(item.ids) });
+    }
+    return config.setLocalMix({ mode:options.mode, ids, presets });
+});
+
 async function playShuffle() {
+    const saved = config.getLocalMix?.();
+    if (saved && ['all','custom'].includes(saved.mode)) {
+        ++selectionRevision;
+        sendToUI('UI:LOADING', { isLoading:false });
+        const mix = { ids:saved.ids, all:saved.mode === 'all', bag:[] };
+        const id = nextMixStation(mix);
+        if (!id) return { error:'No eligible stations. Edit Shuffle Stations in your Library.' };
+        return playStation(id, null, mix);
+    }
     const selection = ++selectionRevision;
     const generation = playbackGeneration;
     sendToUI('UI:LOADING', { isLoading: true });

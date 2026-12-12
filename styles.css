@@ -3698,3 +3698,20 @@ body.catalog-playing #mini-thumbs,
 .catalog-radio:hover, .catalog-radio:focus-visible { color: var(--text-1); border-color: currentColor; }
 .track-row:has(.catalog-radio) { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
 .catalog-artist-heading { display: flex; align-items: center; gap: 16px; margin: 12px 0 22px; }
+
+.mix-edit { background:none; color:var(--text-2); padding:4px 0; font-size:12px; }
+.mix-edit:hover { color:white; }
+#mix-editor { margin:auto; padding:26px; width:min(460px,92vw); border:1px solid var(--glass-border);
+    border-radius:20px; background:linear-gradient(var(--accent-soft),transparent),#121218; color:white; }
+#mix-editor::backdrop { background:#0009; backdrop-filter:blur(8px); }
+#mix-editor :is(p,section) { color:var(--text-2); margin:14px 0; }
+#mix-editor :is(select,button) { color:white; border-radius:10px; background:var(--glass); border:1px solid var(--glass-border); font:inherit; padding:8px 14px; }
+#mix-editor select { width:100%; background:#20202a; }
+#mix-editor button:disabled { opacity:.45; }
+#mix-editor button:hover,#mix-editor #mix-play { background:var(--accent-soft); border-color:var(--accent); }
+#mix-editor .mix-options { max-height:36vh; overflow:auto; margin:12px 0; }
+#mix-editor label { display:flex; gap:12px; align-items:center; padding:8px 2px; color:white; cursor:pointer; }
+#mix-editor input { accent-color:var(--accent); width:17px; height:17px; }
+#mix-editor .mix-presets { display:flex; gap:6px; margin:10px 0; }
+#mix-editor .mix-presets :is(input,select) { min-width:0; width:auto; flex:1; }
+#mix-editor .mix-presets input { border:1px solid var(--glass-border); background:var(--glass); color:white; padding:6px; border-radius:8px; }

@@ -78,6 +78,7 @@ Your selected effect is saved and restored automatically on next launch.
 *   **Live Synchronization:** The history list updates in real time as songs change or feedback is toggled, with no manual page refresh required.
 
 ### Station Library
+*   **Shuffle Stations.** Open Library → Shuffle Stations → Edit mix. Pandora Shuffle remains the default. Local All and Custom rotate through eligible stations one song at a time. Save named selections or copy station IDs from Pandora when available. Local modes start a normal station on each change, can add loading time and do not modify your Pandora account mix. Sign-out removes local presets.
 *   **Home Screen:** Displays a time-aware greeting ("Good Morning", "Good Afternoon", "Good Evening") and organizes your stations into two grids: "Jump Back In" (your 6 most recently played) and "More from Your Collection" (the next 6 by recency).
 *   **Full Library View:** The Library page shows all your stations sorted alphabetically with a live filter input — type to narrow down results instantly as you type, with a debounced update and preserved cursor position.
 *   **Search.** On Pandora Premium, select a song to play that recording or an album to play its tracks in order. Select an artist to browse their top songs and albums, then choose **Start artist radio** to start their station. On Pandora Plus, selecting an artist starts their station directly. Use **Start radio** on a song result to create a station based on that song.
