@@ -140,6 +140,7 @@ function createUIWindow() {
     }
 
     uiWindow.on('closed', () => {
+        closeLyricsWindow();
         keyboardShortcuts?.dispose();
         keyboardShortcuts = null;
         isMiniPlayer = false;
@@ -157,6 +158,7 @@ function createUIWindow() {
     });
     for (const event of ['did-start-loading', 'render-process-gone']) {
         uiWindow.webContents.on(event, () => {
+            closeLyricsWindow();
             keyboardShortcuts?.record(null);
             cancelStreamPrompt();
             discordPresence?.invalidatePlayback();
@@ -316,6 +318,7 @@ function sendToUI(channel, data) {
 
 function sendLoginStatus(isLoggedIn) {
     if (!isLoggedIn) {
+        closeLyricsWindow();
         discordPresence?.setPlayerState(null);
         songNotifications?.dispose();
     }
@@ -1136,6 +1139,61 @@ function isAppRenderer(event) {
     return event.sender === uiWindow?.webContents &&
         (!event.senderFrame || event.senderFrame === uiWindow.webContents.mainFrame);
 }
+
+let lyricsWindow = null;
+let lyricsLocked = false;
+function closeLyricsWindow() {
+    if (lyricsWindow && !lyricsWindow.isDestroyed()) lyricsWindow.close();
+}
+
+ipcMain.handle('LYRICS:OPEN', async event => {
+    if (!isAppRenderer(event) || lyricsWindow) return false;
+    const bounds = config.getLyricsBounds();
+    const win = lyricsWindow = new BrowserWindow({
+        ...(bounds ? fitBoundsToScreen(bounds) : { width:650, height:170 }),
+        minWidth:460, minHeight:140, show:false, transparent:true, alwaysOnTop:true, skipTaskbar:true,
+        frame:false, webPreferences:{ sandbox:true, contextIsolation:true, nodeIntegration:false,
+            preload:path.join(__dirname,'preload-lyrics.js') }
+    });
+    lyricsLocked = false;
+    win.webContents.setWindowOpenHandler(() => ({ action:'deny' }));
+    win.webContents.on('will-navigate', event => event.preventDefault());
+    win.webContents.on('render-process-gone', () => win.destroy());
+    win.on('close', () => config.setLyricsBounds(win.getBounds()));
+    win.on('closed', () => {
+        lyricsWindow = null;
+        sendToUI('LYRICS:STATUS', { open:false });
+    });
+    try {
+        await win.loadFile(path.join(__dirname, 'floating-lyrics.html'));
+        if (win !== lyricsWindow || win.isDestroyed()) return false;
+        win.showInactive();
+        sendToUI('LYRICS:STATUS', { open:true, locked:false });
+        return true;
+    } catch {
+        if (!win.isDestroyed()) win.destroy();
+        return false;
+    }
+});
+
+ipcMain.handle('LYRICS:CLOSE', event => {
+    if (isAppRenderer(event) || event.sender === lyricsWindow?.webContents) closeLyricsWindow();
+});
+ipcMain.handle('LYRICS:LOCK', (event, locked) => {
+    if (!lyricsWindow || typeof locked !== 'boolean' ||
+        !(isAppRenderer(event) || event.sender === lyricsWindow.webContents)) return;
+    lyricsWindow.setIgnoreMouseEvents(locked);
+    lyricsLocked = locked;
+    lyricsWindow.webContents.send('LYRICS:LOCKED', lyricsLocked);
+    sendToUI('LYRICS:STATUS', { open:true, locked:lyricsLocked });
+});
+ipcMain.handle('LYRICS:TEXT', (event, data) => {
+    if (!isAppRenderer(event) || !lyricsWindow || lyricsWindow.isDestroyed()) return;
+    const { line, next, accent } = data || {};
+    if ([line,next,accent].every(value => typeof value === 'string' && value.length <= 512)) {
+        lyricsWindow.webContents.send('LYRICS:TEXT', { line, next, accent });
+    }
+});
 
 ipcMain.handle('DIAGNOSTICS:REPORT', event => isAppRenderer(event) ? diagnostics?.report() : null);
 ipcMain.handle('DIAGNOSTICS:STARTUP_NOTICE', event =>

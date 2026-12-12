@@ -270,6 +270,8 @@ module.exports = {
     setLegacyMiniplayer: enabled => setConfig('legacyMiniplayer', enabled === true),
 
     // Where the classic mini player was last left (position and size). Null until it is moved.
+    getLyricsBounds: () => validBounds(getConfig().lyricsBounds),
+    setLyricsBounds: bounds => setConfig('lyricsBounds', validBounds(bounds)),
     getClassicMiniBounds: () => validBounds(getConfig().classicMiniBounds),
     setClassicMiniBounds: bounds => setConfig('classicMiniBounds', validBounds(bounds)),
 

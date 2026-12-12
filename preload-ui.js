@@ -32,6 +32,13 @@ contextBridge.exposeInMainWorld('api', {
         openIssues: () => ipcRenderer.invoke('DIAGNOSTICS:OPEN_ISSUES'),
         reportAppearance: report => { void ipcRenderer.invoke('DIAGNOSTICS:APPEARANCE', report).catch(() => {}); }
     },
+    floatingLyrics: {
+        open: () => ipcRenderer.invoke('LYRICS:OPEN'),
+        close: () => ipcRenderer.invoke('LYRICS:CLOSE'),
+        unlock: () => ipcRenderer.invoke('LYRICS:LOCK', false),
+        text: data => ipcRenderer.invoke('LYRICS:TEXT', data),
+        onStatus: fn => ipcRenderer.on('LYRICS:STATUS', (_,status) => fn(status))
+    },
     updates: {
         check: () => ipcRenderer.invoke('APP:CHECK_UPDATES'),
         respond: (version, action) => ipcRenderer.invoke('APP:UPDATE_RESPONSE', { version, action })

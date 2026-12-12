@@ -67,6 +67,7 @@ Your selected effect is saved and restored automatically on next launch.
 *   **Keyboard shortcuts.** Built-in media keys control play/pause and previous/next track. In **Settings → Keyboard Shortcuts**, you can add custom bindings for those controls and for thumbs up and thumbs down. **Work in background** is on by default and lets custom shortcuts work while another app has focus.
 *   **Song change notifications.** Turn on **Settings → Notifications → Song change notifications** for silent desktop notifications when a new track starts while the app is in the background. A visible always-on-top mini player suppresses these notifications.
 *   **Lyrics Button:** A dedicated lyrics toggle in the player footer fetches and displays time-coded, auto-scrolling lyrics overlaid on the Now Playing page.
+*   **Floating lyrics.** In Lyrics, choose Pop out lyrics for an always-on-top window. Drag the text, resize the window or adjust type size and glass opacity. After enabling click-through, reopen Lyrics in Panedora to unlock or close the overlay. Only timed lyrics follow playback.
 *   **Lyrics Highlight Styles:** Choose how the active lyric line is highlighted — Text Glow (scaled, glowing text), Pill Box (a tightly padded container border), or Full Line (a full-width background block).
 
 ### Intelligent Feedback & History System

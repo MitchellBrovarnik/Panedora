@@ -79,7 +79,7 @@ function setup(t, { keyboard = false } = {}) {
     window.eval(fs.readFileSync(path.join(root, 'components.js'), 'utf8') + '\n' +
         fs.readFileSync(path.join(root, 'renderer.js'), 'utf8') + `
         document.removeEventListener('DOMContentLoaded', init);
-        window.testUI = { state: AppState, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
+        window.testUI = { bindFloatingLyrics, publishLyrics, state: AppState, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
             checkUpdates: checkForUpdateNotice, openRemoval: openStationRemoval, closeRemoval: closeStationRemoval };
         initEventListeners();
         initAPIListeners();
@@ -1232,4 +1232,24 @@ test('history thumbs escape track tokens and the list keeps its scroll position 
     s.window.document.querySelector('.history-list').scrollTop = 120;
     s.ui.update({ history: [...history, { trackToken: 'current' }] });
     assert.equal(s.window.document.querySelector('.history-list').scrollTop, 120);
+});
+
+test('pop-out lyrics follow seeks, send only visible lines and expose an unlock control', t => {
+    const { window:w, ui, node } = setup(t);
+    const messages = [];
+    let status;
+    w.api.floatingLyrics = { onStatus(fn) { status = fn; }, text(data) { messages.push(data); } };
+    ui.bindFloatingLyrics();
+    node('lyrics-content').innerHTML = '<p class="lyrics-line" data-time="0">One</p><p class="lyrics-line" data-time="3">Two</p>';
+    status({open:true,locked:true});
+    assert.equal(node('lyrics-tools').lastChild.hidden,false);
+    ui.publishLyrics(0);
+    assert.equal(messages.length,1);
+    assert.equal(messages[0].next,'Two');
+    ui.publishLyrics(5);
+    assert.equal(messages.at(-1).line,'Two');
+    assert.deepEqual(Object.keys(messages[0]).sort(), ['accent','line','next']);
+    status({open:false});
+    ui.publishLyrics(0);
+    assert.equal(messages.length,2);
 });

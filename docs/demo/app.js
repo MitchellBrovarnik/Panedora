@@ -2553,6 +2553,44 @@ function closeStationModeMenu(restoreFocus = false) {
 }
 
 // Variables for lyrics state
+let lyricsPopped = false, lastOverlayText = '', lyricsRequest = 0;
+function publishLyrics(time) {
+    if (!lyricsPopped) return;
+    const content = document.getElementById('lyrics-content');
+    const lines = Array.from(content.querySelectorAll('.lyrics-line[data-time]'));
+    const index = lines.findLastIndex(line => Number(line.dataset.time) <= time + .5);
+    const line = lines[index]?.textContent || content.querySelector('.lyrics-loading,.lyrics-error')?.textContent ||
+        (lines.length ? '♪' : 'No timed lyrics for this song');
+    const next = lines[index + 1]?.textContent || '';
+    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim();
+    const key = JSON.stringify([line,next,accent]);
+    if (key === lastOverlayText) return;
+    lastOverlayText = key;
+    window.api.floatingLyrics.text({ line:line.slice(0,512), next:next.slice(0,512), accent });
+}
+
+function bindFloatingLyrics() {
+    const api = window.api.floatingLyrics;
+    if (!api) return;
+    const toolbar = document.createElement('div');
+    toolbar.id = 'lyrics-tools';
+    toolbar.innerHTML = '<button class="shortcut-button">Pop out lyrics</button><button class="shortcut-button" hidden>Unlock overlay</button>';
+    document.getElementById('lyrics-overlay').prepend(toolbar);
+    const [toggle, unlock] = toolbar.children;
+    toggle.onclick = async () => {
+        if (lyricsPopped) return api.close();
+        if (!await api.open().catch(() => false)) showErrorToast('Could not open floating lyrics.');
+    };
+    unlock.onclick = () => api.unlock();
+    api.onStatus(({ open, locked }) => {
+        lyricsPopped = open;
+        lastOverlayText = '';
+        toggle.textContent = open ? 'Close floating lyrics' : 'Pop out lyrics';
+        unlock.hidden = !locked;
+        if (open) publishLyrics(document.querySelector('audio')?.currentTime || 0);
+    });
+}
+
 let isLyricsMode = false;
 
 async function fetchLyrics(artist, title) {
@@ -2605,8 +2643,11 @@ async function toggleLyricsLogic() {
         overlay.classList.add('visible');
         content.innerHTML = '<div class="lyrics-loading">Loading lyrics...</div>';
 
+        window._lyricsTrack = AppState.playerState.trackToken;
+        const request = ++lyricsRequest;
         const lyricsText = await fetchLyrics(AppState.playerState.artist, AppState.playerState.track);
 
+        if (request !== lyricsRequest) return;
         if (lyricsText && !lyricsText.startsWith('Lyrics not')) {
             renderLyricsHTML(content, lyricsText);
         } else {
@@ -2658,6 +2699,7 @@ function renderLyricsHTML(contentElement, lyricsText) {
 }
 
 function syncLyrics(currentTime) {
+    publishLyrics(currentTime);
     if (!isLyricsMode) return;
     const overlay = document.getElementById('lyrics-overlay');
     const content = document.getElementById('lyrics-content');
@@ -3567,6 +3609,7 @@ function updateMiniPlayerLayout() {
 }
 
 function initEventListeners() {
+    bindFloatingLyrics();
     document.getElementById('update-download')?.addEventListener('click', () => answerUpdateNotice('download'));
     document.getElementById('update-later')?.addEventListener('click', () => answerUpdateNotice('later'));
     document.getElementById('station-remove-confirm')?.addEventListener('click', () => removeSelectedStation());
@@ -4166,23 +4209,20 @@ function initAPIListeners() {
         const largeAlbum = document.getElementById('np-large-album');
         if (largeAlbum && state.album) largeAlbum.textContent = state.album;
 
-        // Auto-refresh lyrics if overlay is open and track changes
-        if (isLyricsMode && state.track && state.artist) {
-            // we debounce this slightly to avoid double-firing during rapid track skips
+        if ((isLyricsMode || lyricsPopped) && state.trackToken !== window._lyricsTrack) {
+            window._lyricsTrack = state.trackToken;
             clearTimeout(window._lyricsFetchTimer);
+            const request = ++lyricsRequest;
+            const content = document.getElementById('lyrics-content');
+            content.innerHTML = '<div class="lyrics-loading">Loading lyrics…</div>';
+            publishLyrics(0);
             window._lyricsFetchTimer = setTimeout(async () => {
-                const overlay = document.getElementById('lyrics-overlay');
-                const content = document.getElementById('lyrics-content');
-                if (overlay && content && overlay.classList.contains('visible')) {
-                    content.innerHTML = '<div class="lyrics-loading">Loading new lyrics...</div>';
-                    const text = await fetchLyrics(state.artist, state.track);
-                    if (text && !text.startsWith('Lyrics not')) {
-                        renderLyricsHTML(content, text);
-                    } else {
-                        content.innerHTML = `<div class="lyrics-error">${escapeHtml(text)}</div>`;
-                    }
-                }
-            }, 800);
+                if ((!isLyricsMode && !lyricsPopped) || request !== lyricsRequest) return;
+                const text = await fetchLyrics(state.artist, state.track);
+                if ((!isLyricsMode && !lyricsPopped) || request !== lyricsRequest) return;
+                renderLyricsHTML(content, text);
+                publishLyrics(currentAudio?.currentTime || 0);
+            }, 350);
         }
     });
 
