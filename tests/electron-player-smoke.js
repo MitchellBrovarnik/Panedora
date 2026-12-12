@@ -1675,7 +1675,7 @@ app.whenReady().then(async () => {
     for (const theme of await demoRun('Object.keys(THEMES)')) {
         await demoRun(`document.querySelector('[data-theme="${theme}"]').click()`);
         assert.equal(await demoRun('AppState.currentTheme'), theme);
-        if (theme === 'adaptive') await waitFor(() => demoRun('window._lastExtractedArt === AppState.playerState.coverArt'), 'demo Adaptive color');
+        if (theme.startsWith('adaptive')) await waitFor(() => demoRun('window._lastExtractedArt === AppState.playerState.coverArt'), 'demo Adaptive color');
         else assert.equal(await demoRun("document.documentElement.style.getPropertyValue('--accent')"), await demoRun(`THEMES['${theme}'].vars['--accent']`));
         if (theme === 'midnight' || theme === 'ocean') fixedThemeSurfaces[theme] = await readThemeSurfaces();
     }

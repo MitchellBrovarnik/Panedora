@@ -3699,3 +3699,14 @@ body.catalog-playing #mini-thumbs,
 .catalog-radio:hover, .catalog-radio:focus-visible { color: var(--text-1); border-color: currentColor; }
 .track-row:has(.catalog-radio) { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
 .catalog-artist-heading { display: flex; align-items: center; gap: 16px; margin: 12px 0 22px; }
+
+@property --palette-a { syntax: '<color>'; inherits: true; initial-value: #bca4ff; }
+@property --palette-b { syntax: '<color>'; inherits: true; initial-value: #fd9aab; }
+@media (prefers-reduced-motion: no-preference) {
+    :root.adaptive-plus { transition: --palette-a 800ms ease, --palette-b 800ms ease; }
+}
+.adaptive-plus .play-pause-btn { color: #11111b; }
+.adaptive-plus .sidebar { background-color: color-mix(in srgb, var(--palette-b) 10%, #101018aa); }
+.adaptive-plus .player-footer { background-image: linear-gradient(105deg,
+    color-mix(in srgb, var(--palette-a) 16%, transparent),
+    color-mix(in srgb, var(--palette-b) 10%, transparent)); }

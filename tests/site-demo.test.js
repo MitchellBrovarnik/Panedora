@@ -209,7 +209,7 @@ test('confirmed station removal immediately updates Library, Home, Search and th
 test('every app theme and effect is available, with silent simulated reactive movement', async t => {
     const s = await setup(t), d = s.document;
     s.api.renderPage('settings');
-    assert.equal(d.querySelectorAll('[data-theme]').length, 9);
+    assert.equal(d.querySelectorAll('[data-theme]').length, 10);
     assert.equal(d.querySelectorAll('[data-effect]').length, 10);
     for (const theme of Object.keys(s.api.THEMES)) {
         d.querySelector(`[data-theme="${theme}"]`).click(); await tick();
@@ -294,4 +294,21 @@ test('motion controls, hidden embeds and reduced-motion preferences stop animati
     assert.equal(r.document.getElementById('demo-motion').textContent, 'Play motion');
     r.document.getElementById('demo-motion').click();
     assert.equal(r.w.visualizer.isVisualizing, true, 'Visitors can explicitly opt in');
+});
+
+test('Adaptive+ samples separate colors and leaves fixed themes untouched', async t => {
+    const { w, document: d, api } = await setup(t);
+    api.renderPage('settings');
+    d.querySelector('[data-theme="adaptivePlus"]').click();
+    await tick();
+    const root = d.documentElement;
+    assert.ok(root.classList.contains('adaptive-plus'));
+    assert.match(root.style.getPropertyValue('--palette-a'), /^rgb/);
+    assert.notEqual(root.style.getPropertyValue('--palette-a'), root.style.getPropertyValue('--palette-b'));
+    d.querySelector('[data-theme="adaptive"]').click();
+    d.querySelector('[data-theme="ocean"]').click();
+    await tick();
+    assert.equal(w.localStorage.getItem('panedora-theme'), 'ocean');
+    assert.equal(root.style.getPropertyValue('--accent'), api.THEMES.ocean.vars['--accent']);
+    assert.ok(!root.classList.contains('adaptive-plus'));
 });

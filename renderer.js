@@ -865,6 +865,20 @@ const THEMES = {
             '--glass': 'rgba(255, 255, 255, 0.07)'
         }
     },
+    adaptivePlus: {
+        name: 'Adaptive+ (Experimental)',
+        preview: ['#151530', 'linear-gradient(120deg, #9775ef, #fb8e9b)', '#f7c294'],
+        vars: {
+            '--palette-a': '#bca4ff', '--palette-b': '#fd9aab',
+            '--accent': '#bca4ff', '--bg-base': '#0a0a10',
+            '--grad-1': 'color-mix(in srgb, var(--palette-a) 26%, #090910)',
+            '--grad-2': 'color-mix(in srgb, var(--palette-b) 28%, #090910)',
+            '--grad-3': 'color-mix(in srgb, var(--palette-a) 11%, #090910)',
+            '--accent-grad': 'linear-gradient(125deg, var(--palette-a), var(--palette-b))',
+            '--accent-soft': 'rgba(188,164,255,.15)', '--accent-glow': 'rgba(188,164,255,.5)',
+            '--glass': 'rgba(255,255,255,.06)'
+        }
+    },
     adaptive: {
         name: 'Adaptive (Dynamic)',
         preview: ['#1e1e24', 'linear-gradient(to right, #ff0000, #00ff00, #0000ff)', '#ffffff'],
@@ -908,23 +922,10 @@ function applyTheme(themeId) {
     localStorage.setItem('panedora-theme', themeId);
     AppState.currentTheme = themeId;
 
-    // If switching to adaptive while a song is already playing, extract color now
-    if (themeId === 'adaptive' && AppState.playerState?.coverArt) {
-        window._lastExtractedArt = null; // reset so extraction runs
-        let highResArt = AppState.playerState.coverArt;
-        if (highResArt.includes('W_500')) {
-            highResArt = highResArt.replace('W_500', 'W_1080').replace('H_500', 'H_1080');
-        }
-        extractDominantColor(highResArt).then(domColor => {
-            window._lastExtractedArt = AppState.playerState.coverArt;
-            const r = document.documentElement;
-            r.style.setProperty('--accent', domColor);
-            const rawRgb = domColor.replace('rgb(', '').replace(')', '');
-            r.style.setProperty('--accent-glow', `rgba(${rawRgb}, 0.5)`);
-            r.style.setProperty('--accent-soft', `rgba(${rawRgb}, 0.15)`);
-            r.style.setProperty('--accent-grad', `linear-gradient(135deg, ${domColor}, #000000)`);
-        });
-    }
+    root.classList.toggle('adaptive-plus', themeId === 'adaptivePlus');
+    ++paletteRevision;
+    window._lastExtractedArt = null;
+    void refreshArtworkTheme(AppState.playerState?.coverArt);
 }
 
 // Feedback accessibility is independent of the selected appearance theme.
@@ -1016,7 +1017,55 @@ function loadSavedLyricsStyle() {
 }
 
 // Helper: Extract dominant color from image URL
-async function extractDominantColor(imgSrc) {
+// Pick two distinct hues from the same tiny artwork sample. Saturated colors
+// get priority over a large patch of grey. Monochrome art keeps a cool tint.
+function artworkPalette(pixels) {
+    const bins = Array(24).fill(0);
+    for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i + 3] < 128) continue;
+        const [h, s, l] = rgbToHsl(pixels[i], pixels[i + 1], pixels[i + 2]);
+        if (s > .12 && l > .07 && l < .93) bins[Math.round(h * 24) % 24] += s * (1 - Math.abs(l - .5));
+    }
+    const primary = bins.indexOf(Math.max(...bins));
+    if (!bins[primary]) return [[181, 195, 221], [149, 166, 189]];
+    const other = bins.map((weight, i) => {
+        const delta = Math.abs(i - primary);
+        return Math.min(delta, 24 - delta) >= 3 ? weight : 0;
+    });
+    const secondary = Math.max(...other) > bins[primary] * .035 ?
+        other.indexOf(Math.max(...other)) : (primary + 4) % 24;
+    return [primary, secondary].map(h => hslToRgb(h / 24, .74, .73));
+}
+
+let paletteRevision = 0;
+async function refreshArtworkTheme(art) {
+    const plus = AppState.currentTheme === 'adaptivePlus';
+    if (!plus && AppState.currentTheme !== 'adaptive') return;
+    if (window._lastExtractedArt === art) return;
+    const revision = ++paletteRevision;
+    window._lastExtractedArt = art;
+    const style = document.documentElement.style;
+    if (!art) {
+        for (const [key, value] of Object.entries(THEMES[AppState.currentTheme].vars)) style.setProperty(key, value);
+        return;
+    }
+    const result = await extractDominantColor(art, plus);
+    if (revision !== paletteRevision) return;
+    const [first, second] = plus ? result : [result.match(/\d+/g)];
+    const accent = 'rgb(' + first.join(', ') + ')';
+    style.setProperty('--accent', accent);
+    style.setProperty('--accent-glow', 'rgba(' + first + ', 0.5)');
+    style.setProperty('--accent-soft', 'rgba(' + first + ', 0.15)');
+    if (plus) {
+        style.setProperty('--palette-a', accent);
+        style.setProperty('--palette-b', 'rgb(' + second + ')');
+    } else {
+        style.setProperty('--accent-grad', 'linear-gradient(135deg, ' + accent + ', #000000)');
+    }
+}
+
+async function extractDominantColor(imgSrc, plus = false) {
+    const fallback = plus ? [[188, 164, 255], [253, 154, 171]] : 'rgb(124, 91, 245)';
     return new Promise((resolve) => {
         const img = new Image();
         img.crossOrigin = 'Anonymous';
@@ -1029,6 +1078,7 @@ async function extractDominantColor(imgSrc) {
 
             try {
                 const imageData = ctx.getImageData(0, 0, 50, 50).data;
+                if (plus) return resolve(artworkPalette(imageData));
                 const colors = {};
                 let maxCount = 0;
                 let dominant = [124, 91, 245]; // default purple fallback
@@ -1066,10 +1116,10 @@ async function extractDominantColor(imgSrc) {
                 resolve(`rgb(${dominant[0]}, ${dominant[1]}, ${dominant[2]})`);
             } catch (e) {
                 console.error('[UI] Error extracting color:', e);
-                resolve('rgb(124, 91, 245)');
+                resolve(fallback);
             }
         };
-        img.onerror = () => resolve('rgb(124, 91, 245)');
+        img.onerror = () => resolve(fallback);
         img.src = imgSrc;
     });
 }
@@ -3556,28 +3606,7 @@ function initAPIListeners() {
         // race conditions with media key toggles (the IPC round-trip can let stale
         // state re-toggle the audio before the new state arrives).
 
-        // Handle Adaptive Theme Color Extraction (only trigger once per new cover art)
-        if (AppState.currentTheme === 'adaptive' && state.coverArt && window._lastExtractedArt !== state.coverArt) {
-            window._lastExtractedArt = state.coverArt;
-
-            // we want to use the highest res art for color extraction
-            let highResArt = state.coverArt;
-            if (highResArt.includes('W_500')) {
-                highResArt = highResArt.replace('W_500', 'W_1080').replace('H_500', 'H_1080');
-            }
-
-            extractDominantColor(highResArt).then(domColor => {
-                const root = document.documentElement;
-                root.style.setProperty('--accent', domColor);
-
-                // create a raw RGB version from the domColor rgb(r, g, b) string for rgba injection
-                const rawRgb = domColor.replace('rgb(', '').replace(')', '');
-                root.style.setProperty('--accent-glow', `rgba(${rawRgb}, 0.5)`);
-                root.style.setProperty('--accent-soft', `rgba(${rawRgb}, 0.15)`);
-                root.style.setProperty('--accent-grad', `linear-gradient(135deg, ${domColor}, #000000)`);
-
-            });
-        }
+        void refreshArtworkTheme(state.coverArt);
 
         // Update large text if on Now Playing page
         const largeTitle = document.getElementById('np-large-title');
