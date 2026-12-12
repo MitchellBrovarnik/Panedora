@@ -3698,3 +3698,13 @@ body.catalog-playing #mini-thumbs,
 .catalog-radio:hover, .catalog-radio:focus-visible { color: var(--text-1); border-color: currentColor; }
 .track-row:has(.catalog-radio) { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
 .catalog-artist-heading { display: flex; align-items: center; gap: 16px; margin: 12px 0 22px; }
+
+.nav-item[hidden], #archive-more[hidden] { display:none; }
+.archive-tools, #archive-tabs { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:18px 0; }
+.archive-tools :is(input,select), #archive-tabs select { background:#171721; padding:10px 14px; color-scheme:dark; color:white; border:1px solid var(--glass-border); border-radius:10px; font:inherit; }
+.archive-tools input[type=search] { flex:1; }
+#archive-rows h3 { color:var(--text-2); margin:24px 0 10px; }
+.archive-row { display:grid; grid-template-columns:90px 3fr 2fr 2fr 72px; gap:12px; border-bottom:1px solid var(--glass-border); padding:14px 0; }
+.archive-row span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--text-2); }
+.archive-row :nth-child(2) { color:var(--text-1); font-weight:600; }
+#archive-more { margin-top:20px; }

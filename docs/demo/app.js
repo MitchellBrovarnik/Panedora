@@ -883,7 +883,9 @@ const DOM = {
 // View Router
 // ============================================================================
 
+let archive = null;
 function renderPage(page) {
+    if (archive && page !== 'history') archive.changed = () => {};
     if (AppState.currentPage === 'settings' && page !== 'settings') {
         void window.api?.shortcuts?.record(null).catch(() => {});
     }
@@ -925,6 +927,9 @@ function renderPage(page) {
             break;
         case 'nowplaying':
             renderNowPlayingPage();
+            break;
+        case 'history':
+            if (archive) showArchive(archive, DOM.pageContent);
             break;
         case 'settings':
             renderSettingsPage();
@@ -3026,6 +3031,11 @@ function updatePlayerUI(state) {
         AppState.playerState.coverArtSources = [];
     }
     AppState.playerState = { ...AppState.playerState, ...state };
+    if (archive?.active && archive.active.token === state.trackToken && state.feedback !== undefined &&
+        archive.active.row.feedback !== (state.feedback || '')) {
+        archive.active.row.feedback = state.feedback || '';
+        archive.save();
+    }
     document.body.classList.toggle('catalog-playing', !!AppState.playerState.onDemand);
     for (const button of [DOM.nextBtn, document.getElementById('classic-next')]) {
         if (button) button.disabled = !!AppState.playerState.onDemand && !AppState.playerState.catalogCanSkip;
@@ -3940,11 +3950,17 @@ function initAPIListeners() {
                     currentAudio.addEventListener(event, () => {
                         if (event === 'seeked' && currentAudio.paused) { reportDiscordPlayback(); return; }
                         if (currentAudio.paused || currentAudio.ended || currentAudio.error || currentAudio.readyState < 3) return;
+                        if (archive && currentAudioToken === AppState.playerState.trackToken && AppState.playerState.isPlaying) {
+                            archive.sample(AppState.playerState, currentAudio.currentTime);
+                        }
                         discordHasPlayed = discordAudioPlaying = true;
                         reportDiscordPlayback();
                     });
                 }
 
+                for (const event of ['pause', 'ended', 'waiting', 'seeking']) {
+                    currentAudio.addEventListener(event, () => archive?.interrupt());
+                }
                 // Sync time with UI
                 currentAudio.addEventListener('playing', reportCatalogPlayback);
                 currentAudio.addEventListener('timeupdate', () => {
@@ -3955,6 +3971,9 @@ function initAPIListeners() {
                     const wasPlaying = discordAudioPlaying;
                     if (currentAudio.currentTime > lastDiscordPosition && !currentAudio.paused && !currentAudio.ended &&
                         !currentAudio.error && !currentAudio.seeking && currentAudio.readyState >= 2) {
+                        if (archive && currentAudioToken === AppState.playerState.trackToken && AppState.playerState.isPlaying) {
+                            archive.sample(AppState.playerState, currentAudio.currentTime);
+                        }
                         discordHasPlayed = discordAudioPlaying = true;
                         playbackSucceeded();
                     }
@@ -4220,6 +4239,14 @@ function initAPIListeners() {
     window.api.onLoginStatus((status) => {
 
         AppState.isLoggedIn = status.isLoggedIn;
+        const archiveError = () => showErrorToast('Local listening history is unavailable.');
+        if (archive) void archive.close().catch(archiveError);
+        archive = null;
+        if (status.isLoggedIn && status.historyKey && window.indexedDB) {
+            try { archive = new ListeningHistory(status.historyKey, () => {}, archiveError); }
+            catch { archiveError(); }
+        }
+        document.querySelector('[data-page="history"]').hidden = !archive;
 
         if (status.isLoggedIn) {
             // Successfully logged in — backend will soon send UI:COLLECTION

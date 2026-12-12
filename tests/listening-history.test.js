@@ -1,0 +1,29 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const vm = require('node:vm');
+const fs = require('node:fs');
+const { ListeningHistory, historyMatches } = vm.runInNewContext(
+    fs.readFileSync('listening-history.js', 'utf8') + '\n({ListeningHistory,historyMatches})',
+    { crypto:require('node:crypto') });
+
+test('record only opt-in metadata, isolate plays and exclude pauses and jumps', () => {
+    const saved = [];
+    const h = Object.assign(Object.create(ListeningHistory.prototype), {
+        days:'off', write:async run => run({put:row => saved.push(row)}), changed() {}
+    });
+    const s = { track:'Alice', artist:'PEGGY', trackToken:'private', audioURL:'private', stationName:'My Radio' };
+    h.sample(s, 0, 0);
+    assert.equal(saved.length,0);
+    h.days = 'forever';
+    h.sample(s, 0, 0);
+    h.sample(s, 3, 3000);
+    h.interrupt();
+    h.sample(s, 230, 8000);
+    h.sample(s, 232, 10000);
+    h.sample({...s, trackToken:'another'}, 0, 11000);
+    assert.equal(saved.at(-2).seconds,5);
+    assert.notEqual(saved.at(-2).id, saved.at(-1).id);
+    assert.ok(historyMatches(saved[0], 'peggy', '', 'radio'));
+    assert.ok(!historyMatches(saved[0], 'peggy', '', 'shuffle'));
+    assert.ok(!JSON.stringify(saved).includes('private'));
+});

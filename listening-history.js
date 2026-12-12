@@ -1,0 +1,219 @@
+// Local metadata only. Track tokens and stream URLs must never enter IndexedDB.
+class ListeningHistory {
+    constructor(account, changed, error) {
+        this.changed = changed;
+        this.error = error;
+        this.key = 'history-settings-' + account;
+        this.days = localStorage.getItem(this.key) || 'off';
+        this.db = new Promise((resolve, reject) => {
+            const open = indexedDB.open('panedora-history-' + account, 1);
+            open.onupgradeneeded = () => {
+                const plays = open.result.createObjectStore('plays', { keyPath: 'id' });
+                plays.createIndex('started', 'started');
+            };
+            open.onsuccess = () => resolve(open.result);
+            open.onerror = () => reject(open.error);
+        });
+        this.prune().catch(error);
+    }
+
+    async write(action) {
+        if (this.closed) return;
+        const db = await this.db;
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('plays', 'readwrite');
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+            action(tx.objectStore('plays'));
+        });
+    }
+
+    async prune() {
+        if (Number(this.days) > 0) {
+            const range = IDBKeyRange.upperBound(Date.now() - Number(this.days) * 86400000, true);
+            await this.write(store => {
+                const request = store.index('started').openKeyCursor(range);
+                request.onsuccess = () => {
+                    const cursor = request.result;
+                    if (cursor) { store.delete(cursor.primaryKey); cursor.continue(); }
+                };
+            });
+        }
+        this.lastPrune = Date.now();
+    }
+
+    async configure(days) {
+        if (!['off','30','90','365','forever'].includes(days)) return;
+        if (days === 'off') this.finish();
+        localStorage.setItem(this.key, days);
+        this.days = days;
+        await this.prune();
+    }
+
+    async clear() {
+        this.active = null;
+        await this.write(store => store.clear());
+    }
+
+    // Traverse in reverse chronological order without loading years of plays
+    // into memory. Returning false from visit ends a page early.
+    async scan(visit) {
+        const db = await this.db;
+        if (this.closed) return;
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction('plays');
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+            const request = tx.objectStore('plays').index('started').openCursor(null, 'prev');
+            request.onsuccess = () => {
+                const cursor = request.result;
+                if (cursor && !this.closed && visit(cursor.value) !== false) cursor.continue();
+            };
+        });
+    }
+
+    sample(state, position, now = Date.now()) {
+        if (this.closed || this.days === 'off' || !state.trackToken || !state.track) return;
+        if (now - this.lastPrune > 86400000) {
+            this.lastPrune = now;
+            this.prune().catch(this.error);
+        }
+        if (this.active?.token !== state.trackToken) {
+            this.finish();
+            const row = { id: crypto.randomUUID(), started: now, title: state.track, artist: state.artist || '',
+                album: state.album || '', station: state.stationName || 'On demand', feedback: state.feedback || '',
+                seconds: 0, duration: Math.round(state.duration || 0) };
+            this.active = { token: state.trackToken, row, position, now, saved: -10 };
+        }
+        const a = this.active;
+        // Count audible progress, never a seek across minutes of a track.
+        const delta = Math.min(position - a.position, (now - a.now) / 1000);
+        if (delta > 0 && delta <= 10) a.row.seconds += delta;
+        a.position = position;
+        a.now = now;
+        if (a.row.seconds - a.saved >= 10 || a.row.feedback !== (state.feedback || '')) {
+            a.row.feedback = state.feedback || '';
+            this.save();
+        }
+    }
+
+    interrupt() {
+        if (this.active) this.active.position = NaN;
+        this.save();
+    }
+
+    save() {
+        if (!this.active) return;
+        const a = this.active;
+        a.saved = a.row.seconds;
+        const snapshot = { ...a.row, seconds: Math.round(a.saved) };
+        this.write(store => store.put(snapshot)).then(() => {
+            if (!this.closed && snapshot.seconds === 0) this.changed();
+        }).catch(this.error);
+    }
+
+    finish() {
+        this.save();
+        this.active = null;
+    }
+
+    async close() {
+        this.finish();
+        this.closed = true;
+        (await this.db).close();
+    }
+}
+
+function historyMatches(row, query, day, station) {
+    return (!query || [row.title, row.artist, row.album].some(value => value.toLowerCase().includes(query))) &&
+        (!station || row.station.toLowerCase().includes(station)) &&
+        (!day || new Date(row.started).toDateString() === new Date(day + 'T12:00:00').toDateString());
+}
+
+function showArchive(history, root) {
+    root.innerHTML = `<h1>History</h1>
+        <div class="archive-tools">
+          <label>Save on this device <select id="archive-days">
+          <option value="off">Off</option><option value="30">30 days</option><option value="90">90 days</option>
+          <option value="365">1 year</option><option value="forever">Forever</option></select></label>
+          <button class="shortcut-button" id="archive-export">Export JSON</button>
+          <button class="shortcut-button" id="archive-clear">Clear history</button>
+        </div>
+        <p class="settings-description">Listening history stays on this device after sign-out. Turning it off stops recording. Shorter retention deletes older entries.</p>
+        <div id="archive-tabs"></div>
+        <section id="archive-list"><div class="archive-tools">
+          <input type="search" placeholder="Song, artist or album" aria-label="Search history">
+          <input type="search" placeholder="Station" aria-label="Filter by station">
+          <input type="date" aria-label="Date played"></div>
+          <div id="archive-rows"></div>
+          <button id="archive-more" class="shortcut-button" hidden>Show more</button>
+        </section>`;
+    const find = id => root.querySelector('#archive-' + id);
+    const [search, station, date] = root.querySelectorAll('#archive-list input');
+    const days = find('days'), rows = find('rows'), more = find('more');
+    let revision = 0, limit = 50;
+    const valid = () => !history.closed && root.contains(rows);
+    const refresh = async () => {
+        if (!valid()) return;
+        const current = ++revision;
+        const query = search.value.trim().toLowerCase(), filter = station.value.trim().toLowerCase();
+        const results = [];
+        await history.scan(row => {
+            if (revision !== current || !valid()) return false;
+            if (historyMatches(row, query, date.value, filter)) results.push(row);
+            return results.length <= limit;
+        });
+        if (revision !== current || !valid()) return;
+        more.hidden = results.length <= limit;
+        rows.replaceChildren();
+        let group;
+        for (const row of results.slice(0, limit)) {
+            const time = new Date(row.started);
+            if (group !== time.toDateString()) {
+                group = time.toDateString();
+                const heading = document.createElement('h3');
+                heading.textContent = group;
+                rows.append(heading);
+            }
+            const item = document.createElement('div');
+            item.className = 'archive-row';
+            for (const value of [time.toLocaleTimeString([], { hour:'numeric', minute:'2-digit' }), row.title,
+                row.artist, row.station, { thumbUp:'Liked', thumbDown:'Disliked' }[row.feedback] || '']) {
+                const cell = document.createElement('span');
+                cell.textContent = value;
+                cell.title = value;
+                item.append(cell);
+            }
+            rows.append(item);
+        }
+        if (!results.length) rows.textContent = history.days === 'off' ? 'Choose how long to save your plays to start recording.' : 'No plays found.';
+    };
+    const reload = () => refresh().catch(history.error);
+    history.changed = reload;
+    more.onclick = () => { limit += 50; reload(); };
+    for (const input of [search, station, date]) input.oninput = () => { limit = 50; reload(); };
+    days.value = history.days;
+    days.onchange = () => {
+        if (Number(days.value) && !confirm('Delete listening history older than ' + days.value + ' days?')) {
+            days.value = history.days;
+            return;
+        }
+        history.configure(days.value).then(reload).catch(history.error);
+    };
+    find('clear').onclick = () => {
+        if (confirm('Permanently clear this account’s local listening history?')) history.clear().then(reload).catch(history.error);
+    };
+    find('export').onclick = async () => {
+        try {
+            const records = [];
+            await history.scan(row => records.push(row));
+            if (!valid()) return;
+            const link = document.createElement('a');
+            link.download = 'Panedora-history.json';
+            link.href = URL.createObjectURL(new Blob([JSON.stringify(records)], { type:'application/json' }));
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+        } catch { history.error(); }
+    };
+    reload();
+}
