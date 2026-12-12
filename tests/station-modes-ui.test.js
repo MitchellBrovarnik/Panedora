@@ -1233,3 +1233,31 @@ test('history thumbs escape track tokens and the list keeps its scroll position 
     s.ui.update({ history: [...history, { trackToken: 'current' }] });
     assert.equal(s.window.document.querySelector('.history-list').scrollTop, 120);
 });
+
+test('F11 keeps playback in one window, opens panels, and restores the prior page', async t => {
+    const { window: w, ui, node } = setup(t);
+    const d = w.document;
+    w.api.window.toggleMini = () => {};
+    d.documentElement.requestFullscreen = async () => { d.fullscreenElement = d.documentElement; };
+    d.exitFullscreen = async () => { d.fullscreenElement = null; };
+    const press = key => d.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles:true }));
+    press('F11');
+    await tick();
+    assert.equal(d.body.dataset.stage, 'cinema');
+    const openPanel = value => node('stage-nav').querySelector('[data-open="'+value+'"]').click();
+    openPanel('search');
+    assert.equal(d.activeElement, node('search-input'));
+    openPanel('library');
+    assert.equal(d.activeElement, node('library-filter'));
+    ui.update({ trackToken:'different', track:'New song', stationLoading:false });
+    assert.equal(ui.state.currentPage, 'nowplaying');
+    assert.equal(node('np-large-title').textContent, 'New song');
+    const select = node('stage-nav').querySelector('select');
+    select.value = 'ambient';
+    select.dispatchEvent(new w.Event('change'));
+    assert.equal(d.body.dataset.stage, 'ambient');
+    press('Escape');
+    assert.equal(ui.state.currentPage, 'home');
+    assert.equal(node('stage-nav'), null);
+    assert.equal(d.fullscreenElement, null);
+});

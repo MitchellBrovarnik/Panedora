@@ -1695,11 +1695,11 @@ function hslToRgb(h, s, l) {
     return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
 }
 
-function applyBgEffect(effectId) {
+function applyBgEffect(effectId, remember = true) {
     if (!BG_EFFECTS[effectId]) effectId = 'waves'; // fallback
 
     document.body.setAttribute('data-bg-effect', effectId);
-    localStorage.setItem('panedora-effect', effectId);
+    if (remember) localStorage.setItem('panedora-effect', effectId);
     AppState.currentEffect = effectId;
 
     // Stop any physical rendering from the visualizer if we switch away from it
@@ -2306,6 +2306,126 @@ function bindHistoryThumbs(container) {
     });
 }
 
+// Keep a single audio element, queue and controls in fullscreen. The regular
+// search and library views become transient panels over the listening surface.
+let immersive = null;
+function refreshImmersive() {
+    if (!immersive) return;
+    const state = AppState.playerState;
+    const mode = state.stationModes?.modes?.find(m => m.id === state.stationModes.currentModeId);
+    immersive.station.textContent = [state.stationName || state.album || 'Panedora', mode?.name].filter(Boolean).join('  ·  ');
+    if (immersive.browsing && !state.stationLoading && state.trackToken &&
+        immersive.before !== state.trackToken) showImmersiveLayout();
+}
+
+function showImmersiveLayout(panel = '') {
+    const view = immersive;
+    if (!view) return;
+    view.browsing = panel;
+    view.before = AppState.playerState.trackToken;
+    document.body.dataset.panel = panel;
+    for (const button of view.bar.querySelectorAll("[data-open]")) {
+        button.dataset.label ||= button.textContent;
+        button.textContent = panel === button.dataset.open ? "Back to player" : button.dataset.label;
+    }
+    const page = ['search', 'library'].includes(panel) ? panel : 'nowplaying';
+    if (AppState.currentPage !== page) renderPage(page);
+    if (view.layout.value === 'visualizer' && !AppState.currentEffect?.startsWith('reactive-')) {
+        view.savedEffect = AppState.currentEffect || 'waves';
+        applyBgEffect('reactive-bars', false);
+    } else if (view.layout.value !== 'visualizer' && view.savedEffect) {
+        applyBgEffect(view.savedEffect, false);
+        view.savedEffect = null;
+    }
+    const lyrics = !panel && ['studio', 'lyrics'].includes(view.layout.value);
+    if (lyrics !== isLyricsMode) void toggleLyrics();
+    document.body.dataset.stage = view.layout.value;
+    if (panel === 'search') DOM.searchInput.focus();
+    if (panel === 'library') document.getElementById('library-filter')?.focus();
+    view.wake();
+}
+
+function closeImmersive() {
+    const view = immersive;
+    if (!view) return;
+    immersive = null;
+    clearTimeout(view.timer);
+    clearInterval(view.clock);
+    view.events.abort();
+    view.bar.remove();
+    if (view.savedEffect) applyBgEffect(view.savedEffect, false);
+    delete document.body.dataset.stage;
+    delete document.body.dataset.panel;
+    document.body.classList.remove('stage-idle');
+    if (AppState.isLoggedIn) {
+        renderPage(view.previous);
+        if (isLyricsMode !== view.lyrics) void toggleLyrics();
+        document.getElementById('enter-immersive')?.focus();
+    }
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+}
+
+async function enterImmersive() {
+    if (immersive || !AppState.isLoggedIn || document.body.classList.contains('mini-mode') ||
+        document.querySelector('dialog[open]')) return;
+    const bar = document.createElement('nav');
+    bar.id = 'stage-nav';
+    bar.setAttribute('aria-label', 'Immersive player');
+    bar.innerHTML = `<strong></strong><button data-open="search">Search</button>
+        <button data-open="library">Stations</button><button data-open="details">Tune &amp; recent</button>
+        <select aria-label="Layout"><option value="cinema">Cinema</option><option value="studio">Studio · Lyrics</option>
+        <option value="lyrics">Lyrics</option><option value="ambient">Ambient</option>
+        <option value="visualizer">Visualizer</option></select>
+        <time></time><button data-exit>Exit fullscreen</button>`;
+    const view = immersive = { bar, station: bar.querySelector('strong'), layout: bar.querySelector('select'),
+        previous: AppState.currentPage, lyrics: isLyricsMode, events: new AbortController() };
+    const options = { signal: view.events.signal };
+    view.wake = () => {
+        clearTimeout(view.timer);
+        document.body.classList.remove('stage-idle');
+        if (!view.browsing) view.timer = setTimeout(() => document.body.classList.add('stage-idle'), 3800);
+    };
+    document.body.append(bar);
+    const tick = () => bar.querySelector('time').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    tick();
+    view.clock = setInterval(tick, 15000);
+    for (const event of ['pointermove', 'pointerdown', 'keydown', 'focusin']) document.addEventListener(event, view.wake, options);
+    for (const button of bar.querySelectorAll('[data-open]')) {
+        button.onclick = () => showImmersiveLayout(view.browsing === button.dataset.open ? '' : button.dataset.open);
+    }
+    bar.querySelector('[data-exit]').onclick = closeImmersive;
+    view.layout.value = localStorage.getItem('stage-layout') || 'cinema';
+    if (!view.layout.value) view.layout.value = 'cinema';
+    view.layout.onchange = () => {
+        localStorage.setItem('stage-layout', view.layout.value);
+        showImmersiveLayout();
+    };
+    document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement) closeImmersive();
+    }, options);
+    try {
+        const ready = document.documentElement.requestFullscreen();
+        refreshImmersive();
+        showImmersiveLayout();
+        await ready;
+    } catch {
+        closeImmersive();
+        showErrorToast('Fullscreen is unavailable. Try again from Now Playing.');
+    }
+}
+
+document.addEventListener('keydown', event => {
+    if (event.repeat || document.querySelector('dialog[open]') || shortcutSettings?.recording) return;
+    if (event.key === 'F11' && window.api?.window?.toggleMini) {
+        event.preventDefault();
+        if (immersive) closeImmersive();
+        else void enterImmersive();
+    } else if (event.key === 'Escape' && immersive) {
+        if (immersive.browsing) showImmersiveLayout();
+        else closeImmersive();
+    }
+});
+
 function renderNowPlayingPage() {
     const { track, artist, album, coverArt, time, duration, isPlaying } = AppState.playerState;
 
@@ -2322,7 +2442,9 @@ function renderNowPlayingPage() {
 
     DOM.pageContent.innerHTML = `
     <div class="now-playing-page fade-in">
-        <button class="back-btn" id="np-back-btn">← Back</button>
+        <div class="np-toolbar"><button class="back-btn" id="np-back-btn">← Back</button>
+            ${window.api?.window?.toggleMini && document.documentElement.requestFullscreen ?
+                '<button class="back-btn" id="enter-immersive" title="Fullscreen (F11)">⛶　Fullscreen</button>' : ''}</div>
 
         <div class="np-content">
             <div class="np-left">
@@ -2360,6 +2482,7 @@ function renderNowPlayingPage() {
     // Attach event handlers
     renderPlayerArtwork();
     renderHistoryArtwork(DOM.pageContent, pastSongs);
+    document.getElementById('enter-immersive')?.addEventListener('click', enterImmersive);
     document.getElementById('np-back-btn')?.addEventListener('click', () => renderPage('home'));
 
     // Sync thumb button states with current track feedback
@@ -2605,7 +2728,9 @@ async function toggleLyricsLogic() {
         overlay.classList.add('visible');
         content.innerHTML = '<div class="lyrics-loading">Loading lyrics...</div>';
 
+        const token = AppState.playerState.trackToken;
         const lyricsText = await fetchLyrics(AppState.playerState.artist, AppState.playerState.track);
+        if (!isLyricsMode || AppState.playerState.trackToken !== token) return;
 
         if (lyricsText && !lyricsText.startsWith('Lyrics not')) {
             renderLyricsHTML(content, lyricsText);
@@ -3033,6 +3158,7 @@ function updatePlayerUI(state) {
     updateFooterThumbVisibility();
     updateActiveStation();
     renderStreamPrompt();
+    refreshImmersive();
     if (AppState.currentPage === 'nowplaying') {
         renderStationModes();
         if (AppState.playerState.stationModes?.status === 'idle') requestStationModes();
@@ -4176,6 +4302,7 @@ function initAPIListeners() {
                 if (overlay && content && overlay.classList.contains('visible')) {
                     content.innerHTML = '<div class="lyrics-loading">Loading new lyrics...</div>';
                     const text = await fetchLyrics(state.artist, state.track);
+                    if (!isLyricsMode || AppState.playerState.trackToken !== state.trackToken) return;
                     if (text && !text.startsWith('Lyrics not')) {
                         renderLyricsHTML(content, text);
                     } else {
@@ -4220,6 +4347,7 @@ function initAPIListeners() {
     window.api.onLoginStatus((status) => {
 
         AppState.isLoggedIn = status.isLoggedIn;
+        if (!status.isLoggedIn) closeImmersive();
 
         if (status.isLoggedIn) {
             // Successfully logged in — backend will soon send UI:COLLECTION
