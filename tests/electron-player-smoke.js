@@ -309,6 +309,9 @@ app.whenReady().then(async () => {
     }
     async function exerciseMiniMarqueeClipping() {
         const fullSize = win.getSize();
+        // A real track ending can replace the test labels during the resize sweep.
+        await run("document.querySelector('audio')?.pause()");
+        await waitFor(() => run('!AppState.playerState.isPlaying'), 'fixture playback paused before measuring mini layout');
         const saved = await run('({track: AppState.playerState.track, artist: AppState.playerState.artist})');
         await run("renderPage('home'); window.api.window.toggleMini()");
         await waitFor(() => run("document.body.classList.contains('mini-mode')"), 'mini marquee clipping');

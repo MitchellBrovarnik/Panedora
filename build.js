@@ -20,6 +20,7 @@ const filesToCopy = [
     'config.js',
     'preload-ui.js',
     'preload-verification.js',
+    'listening-history.js',
     'renderer.js',
     'visualizer.js',
     'loudness-worklet.js',

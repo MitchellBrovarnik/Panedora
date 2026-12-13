@@ -75,6 +75,7 @@ Your selected effect is saved and restored automatically on next launch.
 *   **Smart Toggling:** Clicking an already-active feedback button calls the Pandora API to delete the feedback preference, rather than just toggling a local UI state.
 *   **Colorblind mode.** Choose **Settings → Accessibility → Colorblind mode** to adjust the thumbs-up and thumbs-down indicators independently of the selected theme.
 *   **Recently Played.** The Now Playing panel shows up to 20 tracks from the current session, with artwork and feedback status.
+*   **History.** Use the sidebar clock to enable local history for 30, 90 or 365 days or indefinitely. Off by default. Search, filter by station or time range, export JSON or clear the archive. It stores metadata and approximate listening time in a separate IndexedDB database for each login. This survives sign-out and is accessible to anyone with access to your local profile. It excludes audio, credentials and playback tokens.
 *   **Undo Dislike:** If you dislike a song (which automatically skips it), you can find it in your history panel and click the "Undo" button to instantly remove the negative feedback via the Pandora API, returning the track to your rotation.
 *   **Live Synchronization:** The history list updates in real time as songs change or feedback is toggled, with no manual page refresh required.
 

@@ -315,12 +315,15 @@ function sendToUI(channel, data) {
     }
 }
 
-function sendLoginStatus(isLoggedIn) {
+function sendLoginStatus(isLoggedIn, account) {
     if (!isLoggedIn) {
         discordPresence?.setPlayerState(null);
         songNotifications?.dispose();
     }
-    sendToUI('UI:LOGIN_STATUS', { isLoggedIn });
+    const status = { isLoggedIn };
+    if (isLoggedIn && account) status.historyKey = require('node:crypto').createHash('sha256')
+        .update(String(account).trim().toLowerCase()).digest('hex');
+    sendToUI('UI:LOGIN_STATUS', status);
 }
 
 function sendPlayerState(state) {
@@ -567,7 +570,7 @@ async function login(username, password) {
     const result = await api.login(username, password);
 
     if (result.success) {
-        sendLoginStatus(true);
+        sendLoginStatus(true, username);
         await loadStations();
     }
     // Don't sendLoginStatus(false) on failure — the UI already shows the
