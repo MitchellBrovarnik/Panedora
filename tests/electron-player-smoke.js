@@ -1264,13 +1264,29 @@ app.whenReady().then(async () => {
     await run("document.getElementById('np-mode-select').click()");
     assert.equal(await run("document.getElementById('np-mode-menu').getBoundingClientRect().height > 0"), true);
     await run("document.getElementById('np-mode-select').click()");
+    await run(`document.querySelector('.np-history .history-list').innerHTML =
+        Array.from({ length: 15 }, (_, i) => historyItemHtml({
+            trackToken: 'history-' + i, songTitle: 'Recent song ' + i, artistName: 'Artist ' + i
+        })).join('')`);
     await capture('immersive-details');
+    assert.equal(await run(`(() => {
+        const list = document.querySelector('.np-history .history-list');
+        const row = list.querySelector('.history-art');
+        return row.height >= 48 && list.clientHeight >= 3 * row.height &&
+            list.scrollHeight > list.clientHeight && list.getBoundingClientRect().bottom <= innerHeight;
+    })()`), true, 'Large history rows scroll separately from the station picker');
     assert.equal(await run("document.querySelector('.np-right').getBoundingClientRect().left > document.querySelector('.np-artwork').getBoundingClientRect().right"), true);
     // Exercise long current lines without contacting a lyrics provider.
     await run(`window.savedLyricsFetch = fetchLyrics;
-        fetchLyrics = async () => '[00:00.00]A long highlighted lyric with enough words to wrap across multiple lines without clipping the start or end';`);
+        fetchLyrics = async () => [
+            'An earlier line',
+            '[00:00.00]A long highlighted lyric with enough words to wrap across multiple lines without clipping the start or end',
+            'The next line'
+        ].join('\\n');
+        void 0;`);
     for (const layout of ['studio', 'lyrics']) {
         await chooseLayout(layout);
+        await run('applyLyricsStyle("glow")');
         await capture('immersive-' + layout);
         for (const style of ['glow', 'pill', 'bar']) {
             assert.equal(await run(`(() => {

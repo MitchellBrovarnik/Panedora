@@ -3810,7 +3810,7 @@ body[data-stage]:is([data-panel=""], [data-panel="details"]) .main-header { disp
 body[data-stage] .np-left {
     grid-area: 1 / 1;
     display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
     justify-items: center;
     align-items: end;
     min-height: 0;
@@ -3985,7 +3985,9 @@ body[data-stage] .main-header { grid-template-columns: 1fr; padding: .5vh 1vw; }
 body[data-stage] .search-container { width: 100%; }
 body[data-stage] :is(.search-input, .library-filter-input) { padding-block: 1.3vh; font-size: var(--stage-text); }
 body[data-stage] .card-grid { grid-template-columns: repeat(auto-fill, minmax(clamp(180px, 12vw, 360px), 1fr)); }
-body[data-stage] :is(.card-title, .track-name, .catalog-radio) { font-size: var(--stage-text); }
+body[data-stage] :is(.card-title, .track-title, .catalog-radio) { font-size: var(--stage-text); }
+body[data-stage] :is(.card-subtitle, .track-artist, .track-duration) { font-size: clamp(12px, 1.4vh, 22px); }
+body[data-stage] .track-art { width: max(40px, 5vh); height: max(40px, 5vh); }
 body[data-stage] .section-title { font-size: clamp(20px, 2.6vh, 48px); }
 body[data-stage]:is([data-panel="search"], [data-panel="library"]) .player-footer {
     --stage-play: clamp(40px, 4.8vh, 72px);
