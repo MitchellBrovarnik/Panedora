@@ -20,13 +20,6 @@ function getArtworkSources(track) {
         .filter(url => typeof url === 'string' && url))];
 }
 
-function renderHistoryArtwork(container, tracks) {
-    container.querySelectorAll('.history-art').forEach((image, index) => {
-        const track = tracks[index];
-        loadPlayerArtwork(image, getArtworkSources(track), track.trackToken);
-    });
-}
-
 function cancelPlayerArtwork(image) {
     const request = playerArtworkLoads.get(image);
     if (request?.timer != null) clearTimeout(request.timer);
@@ -1746,25 +1739,46 @@ function renderSettingsPage() {
 const HISTORY_THUMB_UP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" /></svg>';
 const HISTORY_THUMB_DOWN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17" /></svg>';
 
-// Same thumb controls as the mini player, one pair per Recently Played song.
-function historyItemHtml(h) {
-    const liked = h.feedback === 'liked';
-    const disliked = h.feedback === 'disliked';
-    return `
-        <div class="history-item ${h.feedback ? 'history-' + h.feedback : ''}" data-token="${escapeAttribute(h.trackToken)}">
-            <img class="history-art" src="${PLAYER_ART_PLACEHOLDER}" alt="">
-            <div class="history-info">
-                <span class="history-title">${escapeHtml(h.songTitle)}</span>
-                <span class="history-artist">${escapeHtml(h.artistName)}</span>
-            </div>
-            <div class="mini-thumbs history-thumbs" ${h.stationFeedback === false ? 'hidden' : ''}>
-                <button class="mini-thumb-btn history-thumb-btn history-thumb-up ${liked ? 'liked' : ''}" data-thumb="up"
-                    aria-label="Thumb Up" aria-pressed="${liked}" title="Thumb Up">${HISTORY_THUMB_UP_ICON}</button>
-                <button class="mini-thumb-btn history-thumb-btn history-thumb-down ${disliked ? 'disliked' : ''}" data-thumb="down"
-                    aria-label="Thumb Down" aria-pressed="${disliked}" title="Thumb Down">${HISTORY_THUMB_DOWN_ICON}</button>
-            </div>
+function createHistoryRow(token) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+    row.dataset.token = token;
+    row.innerHTML = `
+        <img class="history-art" src="${PLAYER_ART_PLACEHOLDER}" alt="">
+        <div class="history-info">
+            <span class="history-title"></span>
+            <span class="history-artist"></span>
+        </div>
+        <div class="mini-thumbs history-thumbs">
+            <button class="mini-thumb-btn history-thumb-btn history-thumb-up" data-thumb="up"
+                aria-label="Thumb Up" title="Thumb Up">${HISTORY_THUMB_UP_ICON}</button>
+            <button class="mini-thumb-btn history-thumb-btn history-thumb-down" data-thumb="down"
+                aria-label="Thumb Down" title="Thumb Down">${HISTORY_THUMB_DOWN_ICON}</button>
         </div>
     `;
+    row.addEventListener('click', event => {
+        const button = event.target.closest('.history-thumb-btn');
+        if (button && token) handleHistoryThumb(token, button.dataset.thumb === 'up');
+    });
+    return row;
+}
+
+function updateHistoryRow(row, track) {
+    const title = row.querySelector('.history-title');
+    const artist = row.querySelector('.history-artist');
+    const songTitle = track.songTitle || '';
+    const artistName = track.artistName || '';
+    if (title.textContent !== songTitle) title.textContent = songTitle;
+    if (artist.textContent !== artistName) artist.textContent = artistName;
+    row.querySelector('.history-thumbs').hidden = track.stationFeedback === false;
+    for (const feedback of ['liked', 'disliked']) {
+        const active = track.feedback === feedback;
+        const button = row.querySelector(feedback === 'liked' ? '.history-thumb-up' : '.history-thumb-down');
+        row.classList.toggle(`history-${feedback}`, active);
+        button.classList.toggle(feedback, active);
+        if (button.getAttribute('aria-pressed') !== String(active)) button.setAttribute('aria-pressed', active);
+    }
+    loadPlayerArtwork(row.querySelector('.history-art'), getArtworkSources(track), track.trackToken);
 }
 
 function historyEmptyHtml() {
@@ -1785,12 +1799,33 @@ function getPastSongs(history) {
     return pastSongs.reverse();
 }
 
-function bindHistoryThumbs(container) {
-    container.querySelectorAll('.history-thumb-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const token = btn.closest('.history-item')?.dataset.token;
-            if (token) handleHistoryThumb(token, btn.dataset.thumb === 'up');
-        });
+function updateHistoryList(list, tracks) {
+    const empty = list.firstElementChild?.matches('.empty-state') ? list.firstElementChild : null;
+    if (empty && !tracks.length) return;
+    empty?.remove();
+
+    // Keep loaded and in-flight images attached when a skip adds a row at the top.
+    const rowsByToken = new Map();
+    for (const row of list.children) {
+        const token = row.dataset.token;
+        if (!rowsByToken.has(token)) rowsByToken.set(token, []);
+        rowsByToken.get(token).push(row);
+    }
+    const rows = tracks.map(track => {
+        const token = String(track.trackToken ?? '');
+        return rowsByToken.get(token)?.shift() ?? createHistoryRow(token);
+    });
+    for (const remainingRows of rowsByToken.values()) {
+        for (const row of remainingRows) {
+            cancelPlayerArtwork(row.querySelector('.history-art'));
+            row.remove();
+        }
+    }
+    if (!rows.length) list.innerHTML = historyEmptyHtml();
+    rows.forEach((row, index) => {
+        const currentRow = list.children[index];
+        if (row !== currentRow) list.insertBefore(row, currentRow ?? null);
+        updateHistoryRow(row, tracks[index]);
     });
 }
 
@@ -1924,17 +1959,6 @@ document.addEventListener('keydown', event => {
 function renderNowPlayingPage() {
     const { track, artist, album, coverArt, time, duration, isPlaying } = AppState.playerState;
 
-    // Build history section
-    const pastSongs = getPastSongs(AppState.playerState.history);
-    const historyHtml = `
-        <div class="np-history">
-            <h3 class="tune-title">RECENTLY PLAYED</h3>
-            <div class="history-list">
-                ${pastSongs.length > 0 ? pastSongs.map(historyItemHtml).join('') : historyEmptyHtml()}
-            </div>
-        </div>
-    `;
-
     DOM.pageContent.innerHTML = `
     <div class="now-playing-page fade-in">
         <div class="np-toolbar"><button class="back-btn" id="np-back-btn">← Back</button>
@@ -1969,14 +1993,17 @@ function renderNowPlayingPage() {
             
             <div class="np-right">
                 <section class="station-tuning" id="np-station-tuning" aria-labelledby="np-tuning-title"></section>
-                ${historyHtml}
+                <div class="np-history">
+                    <h3 class="tune-title">RECENTLY PLAYED</h3>
+                    <div class="history-list"></div>
+                </div>
             </div>
         </div>
     </div>`;
 
     // Attach event handlers
     renderPlayerArtwork();
-    renderHistoryArtwork(DOM.pageContent, pastSongs);
+    updateHistoryList(DOM.pageContent.querySelector('.np-history .history-list'), getPastSongs(AppState.playerState.history));
     document.getElementById('enter-immersive')?.addEventListener('click', enterImmersive);
     document.getElementById('np-back-btn')?.addEventListener('click', () => renderPage('home'));
 
@@ -1991,8 +2018,6 @@ function renderNowPlayingPage() {
     document.getElementById('np-thumbdown')?.addEventListener('click', () => handleThumb(false));
     renderStationModes();
     requestStationModes();
-
-    bindHistoryThumbs(DOM.pageContent);
 }
 
 let stationModesRequest = null;
@@ -2606,6 +2631,12 @@ function updatePlayerUI(state) {
     if (state.artist) {
         DOM.nowPlayingArtist.textContent = state.artist;
     }
+    const largeTitle = document.getElementById('np-large-title');
+    if (largeTitle && state.track) largeTitle.textContent = state.track;
+    const largeArtist = document.getElementById('np-large-artist');
+    if (largeArtist && state.artist) largeArtist.textContent = state.artist;
+    const largeAlbum = document.getElementById('np-large-album');
+    if (largeAlbum && state.album) largeAlbum.textContent = state.album;
     renderPlayerArtwork();
     preloadUpcomingArtwork(AppState.playerState.upcomingArtwork);
 
@@ -2654,39 +2685,13 @@ function updatePlayerUI(state) {
         syncClassicProgress();
     }
 
-    // Live-update the history section if the Now Playing page is visible
-    if (state.history && document.querySelector('.np-history') || (state.history && document.querySelector('.np-right'))) {
-        const histContainer = document.querySelector('.np-right');
-        if (histContainer) {
-            // Remove old history section
-            const oldHistory = histContainer.querySelector('.np-history');
-            const previousScroll = oldHistory?.querySelector('.history-list')?.scrollTop || 0;
-            if (oldHistory) {
-                oldHistory.querySelectorAll('.history-art').forEach(cancelPlayerArtwork);
-                oldHistory.remove();
-            }
-
-            // Build fresh history
-            const pastSongs = getPastSongs(state.history);
-
-            const histDiv = document.createElement('div');
-            histDiv.className = 'np-history';
-            histDiv.innerHTML = `
-                <h3 class="tune-title">RECENTLY PLAYED</h3>
-                <div class="history-list">
-                    ${pastSongs.length > 0 ? pastSongs.map(historyItemHtml).join('') : historyEmptyHtml()}
-                </div>
-            `;
-            histContainer.appendChild(histDiv);
-            // Rebuilding must not jump the list back to the top after a thumb.
-            if (previousScroll) histDiv.querySelector('.history-list').scrollTop = previousScroll;
-            renderHistoryArtwork(histDiv, pastSongs);
-            bindHistoryThumbs(histDiv);
-        }
+    if (state.history !== undefined || state.trackToken !== undefined) {
+        const list = document.querySelector('.np-history .history-list');
+        if (list) updateHistoryList(list, getPastSongs(AppState.playerState.history));
+        if (classicHistoryOpen) renderClassicHistory();
     }
 
     updateClassicPlayerUI();
-    if (classicHistoryOpen && state.history) renderClassicHistory();
 }
 
 // ============================================================================
@@ -2855,19 +2860,13 @@ function syncClassicProgress() {
 function renderClassicHistory() {
     const panel = document.getElementById('classic-history');
     if (!panel || !classicHistoryOpen) return;
-    const previousScroll = panel.querySelector('.history-list')?.scrollTop || 0;
-    panel.querySelectorAll('.history-art').forEach(cancelPlayerArtwork);
-    const pastSongs = getPastSongs(AppState.playerState.history);
-    panel.innerHTML = `
-        <h3 class="tune-title">RECENTLY PLAYED</h3>
-        <div class="history-list">
-            ${pastSongs.length > 0 ? pastSongs.map(historyItemHtml).join('') : historyEmptyHtml()}
-        </div>
-    `;
-    // Rebuilding must not jump the list back to the top after a thumb.
-    if (previousScroll) panel.querySelector('.history-list').scrollTop = previousScroll;
-    renderHistoryArtwork(panel, pastSongs);
-    bindHistoryThumbs(panel);
+    if (!panel.firstElementChild) {
+        panel.innerHTML = `
+            <h3 class="tune-title">RECENTLY PLAYED</h3>
+            <div class="history-list"></div>
+        `;
+    }
+    updateHistoryList(panel.querySelector('.history-list'), getPastSongs(AppState.playerState.history));
 }
 
 function setClassicHistory(open) {
@@ -3698,16 +3697,6 @@ function initAPIListeners() {
         // state re-toggle the audio before the new state arrives).
 
         void refreshArtworkTheme(state.coverArt);
-
-        // Update large text if on Now Playing page
-        const largeTitle = document.getElementById('np-large-title');
-        if (largeTitle && state.track) largeTitle.textContent = state.track;
-
-        const largeArtist = document.getElementById('np-large-artist');
-        if (largeArtist && state.artist) largeArtist.textContent = state.artist;
-
-        const largeAlbum = document.getElementById('np-large-album');
-        if (largeAlbum && state.album) largeAlbum.textContent = state.album;
 
         // Pausing, changing feedback or receiving mode details also emits a
         // full player state. Keep the active line and scroll position intact.

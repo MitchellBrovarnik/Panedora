@@ -1262,10 +1262,10 @@ app.whenReady().then(async () => {
     await run("document.getElementById('np-mode-select').click()");
     assert.equal(await run("document.getElementById('np-mode-menu').getBoundingClientRect().height > 0"), true);
     await run("document.getElementById('np-mode-select').click()");
-    await run(`document.querySelector('.np-history .history-list').innerHTML =
-        Array.from({ length: 15 }, (_, i) => historyItemHtml({
+    await run(`updatePlayerUI({ history:
+        Array.from({ length: 15 }, (_, i) => ({
             trackToken: 'history-' + i, songTitle: 'Recent song ' + i, artistName: 'Artist ' + i
-        })).join('')`);
+        })) })`);
     await capture('immersive-details');
     assert.equal(await run(`(() => {
         const list = document.querySelector('.np-history .history-list');

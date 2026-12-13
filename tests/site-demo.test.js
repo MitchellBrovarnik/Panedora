@@ -143,8 +143,13 @@ test('Recently Played shows the newest songs first after skips, station switches
     const titles = () => Array.from(d.querySelectorAll('.np-history .history-title'), node => node.textContent);
     s.api.renderPage('nowplaying');
     await s.w.api.content.playItem({ type: 'station', id: 'evening-mix' });
+    const coverSelector = '.np-history [data-token="night-drive-0"] .history-art';
+    const firstCover = d.querySelector(coverSelector);
+    assert.ok(firstCover);
     await s.w.api.player.next();
     await s.w.api.player.next();
+    assert.equal(d.querySelector(coverSelector), firstCover);
+    assert.equal(d.getElementById('np-large-title').textContent, 'Window Seat');
     assert.deepEqual(titles(), ['Slow Motion', 'Last Light', 'After Hours']);
     await s.w.api.content.playItem({ type: 'station', id: 'focus' });
     const switched = ['Window Seat', 'Slow Motion', 'Last Light', 'After Hours'];

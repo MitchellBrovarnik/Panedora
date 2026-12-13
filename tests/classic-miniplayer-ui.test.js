@@ -241,6 +241,41 @@ test('an empty history shows the same empty message and leaving the classic view
     assert.equal(s.node('classic-history').hidden, true, 'Reopens on the cover, not the list');
 });
 
+test('Recently Played keeps existing covers attached when the track or a thumb changes', t => {
+    for (const classic of [false, true]) {
+        const s = setup(t);
+        const tracks = history.map(track => ({ ...track, coverArt: `https://panedora.test/${track.trackToken}.png` }));
+        s.ui.update({ ...playing, history: tracks });
+        s.ui.render('nowplaying');
+        if (classic) {
+            s.enter();
+            s.node('classic-history-btn').click();
+        }
+        const selector = classic ? '#classic-history .history-list' : '.np-history .history-list';
+        const list = s.body.querySelector(selector);
+        const artwork = list.querySelector('[data-token="old-2"] .history-art');
+        const oldArtwork = list.querySelector('[data-token="old-1"] .history-art');
+        const mutations = new s.window.MutationObserver(() => {});
+        mutations.observe(artwork, { attributes: true, attributeFilter: ['src'] });
+        const nextTrack = { trackToken: 'next', songTitle: 'Next song', artistName: 'Next artist' };
+
+        s.ui.update({ trackToken: nextTrack.trackToken, track: nextTrack.songTitle, history: [...tracks.slice(1), nextTrack] });
+        assert.equal(s.body.querySelector(selector), list);
+        assert.deepEqual([...list.children].map(row => row.dataset.token), ['now', 'old-2']);
+        assert.equal(list.querySelector('[data-token="old-2"] .history-art'), artwork);
+        assert.equal(list.querySelector('[data-token="now"] .history-art').src, tracks[2].coverArt);
+        assert.equal(oldArtwork.isConnected, false);
+        assert.equal(oldArtwork.onload, null);
+
+        s.ui.update({ history: [{ ...tracks[1], feedback: 'disliked' }, tracks[2], nextTrack] });
+        const row = artwork.closest('.history-item');
+        assert.equal(row.querySelector('.history-thumb-down').getAttribute('aria-pressed'), 'true');
+        assert.equal(row.querySelector('.history-art'), artwork);
+        assert.deepEqual(mutations.takeRecords(), [], 'An unchanged cover keeps its original image request');
+        mutations.disconnect();
+    }
+});
+
 test('the classic cover loads the current artwork and is left alone when not shown', t => {
     const s = setup(t);
     const sources = ['https://fixture.invalid/cover-large.jpg', 'https://fixture.invalid/cover-small.jpg'];
