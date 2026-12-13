@@ -289,11 +289,20 @@ class AudioVisualizer {
     this.ctx.clearRect(0, 0, width, height);
 
     const computedStyle = getComputedStyle(document.documentElement);
-    const accentColor = computedStyle.getPropertyValue('--accent').trim() || '#7c5bf5';
+    let accentColor = computedStyle.getPropertyValue('--accent').trim() || '#7c5bf5';
     const glowColor = computedStyle.getPropertyValue('--accent-glow').trim() || accentColor;
 
+    const secondary = document.documentElement.classList?.contains('adaptive-plus')
+      ? computedStyle.getPropertyValue('--palette-b').trim() : '';
+    if (secondary) accentColor = computedStyle.getPropertyValue('--palette-a').trim() || accentColor;
+    if (secondary && this.style !== 'bars') {
+      const gradient = this.ctx.createLinearGradient(0, 0, width, height);
+      gradient.addColorStop(0, accentColor);
+      gradient.addColorStop(1, secondary);
+      accentColor = gradient;
+    }
     if (this.style === 'bars') {
-      this.drawBars(bufferLength, width, height, accentColor);
+      this.drawBars(bufferLength, width, height, accentColor, secondary);
     } else if (this.style === 'circle') {
       this.drawCircle(bufferLength, width, height, accentColor, glowColor);
     } else if (this.style === 'wave') {
@@ -301,7 +310,7 @@ class AudioVisualizer {
     }
   }
 
-  drawBars(bufferLength, width, height, accentColor) {
+  drawBars(bufferLength, width, height, accentColor, secondary) {
     const barWidth = (width / bufferLength) * 2.5;
     let x = 0;
 
@@ -331,6 +340,10 @@ class AudioVisualizer {
 
       const gradient = this.ctx.createLinearGradient(0, height - barHeight, 0, height);
       gradient.addColorStop(0, accentColor);
+      if (secondary) {
+        gradient.addColorStop(.32, accentColor);
+        gradient.addColorStop(.72, secondary);
+      }
       gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
       this.ctx.fillStyle = gradient;

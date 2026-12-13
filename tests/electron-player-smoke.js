@@ -1675,7 +1675,7 @@ app.whenReady().then(async () => {
     for (const theme of await demoRun('Object.keys(THEMES)')) {
         await demoRun(`document.querySelector('[data-theme="${theme}"]').click()`);
         assert.equal(await demoRun('AppState.currentTheme'), theme);
-        if (theme === 'adaptive') await waitFor(() => demoRun('window._lastExtractedArt === AppState.playerState.coverArt'), 'demo Adaptive color');
+        if (theme.startsWith('adaptive')) await waitFor(() => demoRun('window._lastExtractedArt === AppState.playerState.coverArt'), 'demo Adaptive color');
         else assert.equal(await demoRun("document.documentElement.style.getPropertyValue('--accent')"), await demoRun(`THEMES['${theme}'].vars['--accent']`));
         if (theme === 'midnight' || theme === 'ocean') fixedThemeSurfaces[theme] = await readThemeSurfaces();
     }
@@ -1695,6 +1695,29 @@ app.whenReady().then(async () => {
     assert.notEqual(nextAdaptiveSurfaces.panel, initialAdaptiveSurfaces.panel, 'The main glow follows Adaptive artwork with Static selected');
     assert.notEqual(nextAdaptiveSurfaces.nav, initialAdaptiveSurfaces.nav, 'The active sidebar button follows Adaptive artwork');
     await captureDemo('website-demo-settings');
+    // Exercise the real Chromium canvas and CSS pipeline with a synthetic red/pink sleeve.
+    await demoRun(`(async () => {
+        document.querySelector('[data-theme="adaptivePlus"]').click();
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 50;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#d91928'; ctx.fillRect(0, 0, 50, 50);
+        ctx.fillStyle = '#d85192'; ctx.fillRect(0, 0, 50, 5);
+        await refreshArtworkTheme(canvas.toDataURL());
+    })()`);
+    await waitFor(() => demoRun(`(() => {
+        const style = getComputedStyle(document.documentElement);
+        return style.getPropertyValue('--palette-a').trim() === 'rgb(217, 25, 40)' &&
+            style.getPropertyValue('--palette-b').trim() === 'rgb(216, 81, 146)';
+    })()`), 'deep red and pink settle after the transition');
+    assert.match(await demoRun("getComputedStyle(document.querySelector('.player-footer')).backgroundImage"), /linear-gradient/);
+    assert.match(await demoRun("getComputedStyle(document.querySelector('.sidebar')).backgroundImage"), /linear-gradient/);
+    await captureDemo('adaptive-plus-static');
+    await demoRun("applyBgEffect('waves')");
+    assert.equal(await demoRun(`new Set(Array.from(document.querySelectorAll('.parallax-waves use'), el => getComputedStyle(el).fill)).size`), 2);
+    await captureDemo('adaptive-plus-waves');
+    await demoRun(`document.querySelector('[data-theme="adaptive"]').click()`);
+    assert.equal(await demoRun("getComputedStyle(document.querySelector('.player-footer')).backgroundImage"), 'none');
     for (const effect of await demoRun('Object.keys(BG_EFFECTS)')) {
         await demoRun(`renderPage('settings'); document.querySelector('[data-effect="${effect}"]').click()`);
         assert.equal(await demoRun('AppState.currentEffect'), effect);

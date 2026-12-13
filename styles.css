@@ -3698,3 +3698,85 @@ body.catalog-playing #mini-thumbs,
 .catalog-radio:hover, .catalog-radio:focus-visible { color: var(--text-1); border-color: currentColor; }
 .track-row:has(.catalog-radio) { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
 .catalog-artist-heading { display: flex; align-items: center; gap: 16px; margin: 12px 0 22px; }
+
+@property --palette-a { syntax: '<color>'; inherits: true; initial-value: #bca4ff; }
+@property --palette-b { syntax: '<color>'; inherits: true; initial-value: #fd9aab; }
+@media (prefers-reduced-motion: no-preference) {
+    :root.adaptive-plus { transition: --palette-a 800ms ease, --palette-b 800ms ease; }
+}
+/* Use the cover colors directly for large surfaces. Reserve lighter tints for
+   labels and controls so even a dark blue cover has readable controls. */
+.adaptive-plus body {
+    --accent: color-mix(in srgb, var(--palette-a) 72%, white);
+    --plus-highlight: color-mix(in srgb, var(--palette-b) 68%, white);
+    --plus-controls: linear-gradient(115deg,
+        color-mix(in srgb, var(--palette-a) 60%, white),
+        color-mix(in srgb, var(--palette-b) 60%, white));
+    --glass-border: color-mix(in srgb, var(--accent) 24%, transparent);
+    --glass-border-hover: color-mix(in srgb, var(--accent) 64%, transparent);
+    --glass-hover: color-mix(in srgb, var(--palette-a) 24%, #191822be);
+    --glass-active: color-mix(in srgb, var(--palette-a) 29%, #111019c9);
+    --text-2: rgba(255, 255, 255, .74);
+    --text-3: rgba(255, 255, 255, .60);
+}
+.adaptive-plus body::before {
+    inset: 0;
+    background:
+        radial-gradient(ellipse 82% 94% at 0 0, var(--grad-1), transparent 78%),
+        radial-gradient(ellipse 76% 96% at 100% 87%, var(--grad-2), transparent 78%),
+        linear-gradient(135deg, var(--grad-3), var(--bg-base));
+}
+.adaptive-plus .main-content {
+    background: linear-gradient(118deg,
+        color-mix(in srgb, var(--palette-a) 11%, #07060c38),
+        #09081133 56%, color-mix(in srgb, var(--palette-b) 9%, #07060c38));
+}
+.adaptive-plus .sidebar {
+    background: linear-gradient(170deg,
+        color-mix(in srgb, var(--palette-a) 28%, #0b0912cc),
+        color-mix(in srgb, var(--palette-b) 22%, #0b0912cc));
+}
+.adaptive-plus body:not(.mini-mode) .player-footer {
+    background: linear-gradient(105deg,
+        color-mix(in srgb, var(--palette-a) 36%, #080810d9),
+        color-mix(in srgb, var(--palette-a) 18%, #080810d9) 55%,
+        color-mix(in srgb, var(--palette-b) 30%, #080810d9));
+}
+.adaptive-plus body.mini-mode #bg-effects::before {
+    background: linear-gradient(110deg,
+        color-mix(in srgb, var(--palette-a) 24%, #0808108c),
+        color-mix(in srgb, var(--palette-b) 18%, #0808108c));
+}
+.adaptive-plus body.mini-mode :is(.mini-thumbs, .volume-controls, .control-buttons) {
+    background: var(--glass);
+    border-color: var(--glass-border);
+}
+.adaptive-plus :is(.section-title, .settings-section h2, .tune-title, .titlebar-title) {
+    color: color-mix(in srgb, var(--palette-a) 21%, white);
+}
+.adaptive-plus .home-greeting { background-image: var(--plus-controls); }
+.adaptive-plus :is(.play-pause-btn, .np-play-btn, .card-play-button, .swatch-check) {
+    background: var(--plus-controls);
+    color: #090811;
+}
+.adaptive-plus .nav-item.active { background: var(--glass-active); }
+.adaptive-plus .theme-swatch:hover { background: var(--glass-hover); }
+.adaptive-plus .theme-swatch.active { background: var(--glass-active); }
+.adaptive-plus .progress-fill { background: linear-gradient(90deg, var(--accent), var(--plus-highlight)); }
+.adaptive-plus :is(.volume-slider, .classic-volume-slider)::-webkit-slider-runnable-track {
+    background: linear-gradient(90deg, var(--accent), var(--plus-highlight))
+        left / var(--volume-fill, 100%) 100% no-repeat, #ffffff30;
+    border-radius: 4px;
+}
+.adaptive-plus body:not(.mini-mode) .volume-slider {
+    height: 4px;
+    background: transparent;
+}
+.adaptive-plus body:not(.mini-mode) .volume-slider::-webkit-slider-runnable-track { height: 4px; }
+.adaptive-plus body:not(.mini-mode) .volume-slider::-webkit-slider-thumb { margin-top: -3.5px; }
+
+/* Keep the leading crest true to the artwork and layer the second color behind it. */
+.adaptive-plus .parallax-waves > use:nth-child(1) { fill: var(--palette-b); opacity: .48; }
+.adaptive-plus .parallax-waves > use:nth-child(2) { fill: var(--palette-b); opacity: .24; }
+.adaptive-plus .parallax-waves > use:nth-child(3) { fill: var(--palette-a); opacity: .32; }
+.adaptive-plus .parallax-waves > use:nth-child(4) { fill: var(--palette-a); opacity: .52; }
