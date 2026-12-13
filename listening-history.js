@@ -124,13 +124,13 @@ class ListeningHistory {
     }
 }
 
-function historyMatches(row, query, day, station) {
+function historyMatches(row, query, station) {
     return (!query || [row.title, row.artist, row.album].some(value => value.toLowerCase().includes(query))) &&
-        (!station || row.station.toLowerCase().includes(station)) &&
-        (!day || new Date(row.started).toDateString() === new Date(day + 'T12:00:00').toDateString());
+        (!station || row.station.toLowerCase().includes(station));
 }
 
 function showArchive(history, root) {
+    const ranges = [[0, 'All time'], [24, 'Last 24 hours'], [168, 'Last 7 days'], [720, 'Last 30 days']];
     root.innerHTML = `<h1>History</h1>
         <div class="archive-tools">
           <label class="archive-retention">Save on this device <select id="archive-days">
@@ -144,22 +144,19 @@ function showArchive(history, root) {
         <section id="archive-list"><div class="archive-tools">
           <input type="search" placeholder="Song, artist or album" aria-label="Search history">
           <input type="search" placeholder="Station" aria-label="Filter by station">
-          <select id="archive-range" aria-label="Filter history by time">
-            <option value="all">All time</option>
-            <option value="24">Last 24 hours</option>
-            <option value="168">Last 7 days</option>
-            <option value="720">Last 30 days</option>
-            <option value="date" hidden>Specific date</option>
-          </select>
-          <span class="archive-date-picker">
-            <button id="archive-pick-date" class="shortcut-button" type="button" aria-label="Choose a specific date">
-              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>
-              </svg>
-              <span id="archive-date-label">Pick a date</span>
+          <div class="archive-range station-mode-picker" id="archive-range-picker">
+            <button class="station-mode-select" id="archive-range" type="button" aria-label="Filter history by time, All time"
+              aria-haspopup="listbox" aria-expanded="false" aria-controls="archive-range-menu">
+              <span id="archive-range-value">All time</span>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
             </button>
-            <input id="archive-date" type="date" tabindex="-1" aria-hidden="true" max="9999-12-31">
-          </span>
+            <div class="station-mode-menu" id="archive-range-menu" role="listbox" aria-label="History time range" hidden>
+              ${ranges.map(([hours, label]) => `<button class="station-mode-option" type="button" role="option" tabindex="-1"
+                value="${hours}" aria-selected="${hours === 0}"><span class="station-mode-option-name">${label}</span>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+              </button>`).join('')}
+            </div>
+          </div>
           </div>
           <div id="archive-rows"></div>
           <button id="archive-more" class="shortcut-button" type="button" hidden>Show more</button>
@@ -177,7 +174,9 @@ function showArchive(history, root) {
     const find = id => root.querySelector('#archive-' + id);
     const [search, station] = root.querySelectorAll('#archive-list input[type="search"]');
     const days = find('days'), rows = find('rows'), more = find('more');
-    const range = find('range'), date = find('date'), pickDate = find('pick-date'), dateLabel = find('date-label');
+    const range = find('range'), picker = find('range-picker'), menu = find('range-menu');
+    const options = [...menu.querySelectorAll('[role="option"]')];
+    let selectedRange = options[0];
     const confirmation = find('confirm');
     let revision = 0, limit = 50;
     const valid = () => !history.closed && root.contains(rows);
@@ -185,13 +184,12 @@ function showArchive(history, root) {
         if (!valid()) return;
         const current = ++revision;
         const query = search.value.trim().toLowerCase(), filter = station.value.trim().toLowerCase();
-        const day = range.value === 'date' ? date.value : '';
-        const hours = Number(range.value);
+        const hours = Number(selectedRange.value);
         const cutoff = hours > 0 ? Date.now() - hours * 3600000 : -Infinity;
         const results = [];
         await history.scan(row => {
             if (revision !== current || !valid() || row.started < cutoff) return false;
-            if (historyMatches(row, query, day, filter)) results.push(row);
+            if (historyMatches(row, query, filter)) results.push(row);
             return results.length <= limit;
         });
         if (revision !== current || !valid()) return;
@@ -239,24 +237,47 @@ function showArchive(history, root) {
     history.changed = reload;
     more.onclick = () => { limit += 50; reload(); };
     for (const input of [search, station]) input.oninput = refilter;
-    const updateDateLabel = () => {
-        const formatted = date.value && new Date(date.value + 'T12:00:00').toLocaleDateString([], { dateStyle: 'medium' });
-        dateLabel.textContent = formatted || 'Pick a date';
-        pickDate.setAttribute('aria-label', formatted ? `Choose a specific date, selected ${formatted}` : 'Choose a specific date');
+    const setRangeMenuOpen = open => {
+        menu.hidden = !open;
+        range.setAttribute('aria-expanded', String(open));
+        if (open) selectedRange.focus({ preventScroll: true });
     };
-    range.onchange = () => {
-        if (range.value !== 'date') {
-            date.value = '';
-            updateDateLabel();
+    range.onclick = () => setRangeMenuOpen(menu.hidden);
+    picker.addEventListener('focusout', event => {
+        if (!picker.contains(event.relatedTarget)) setRangeMenuOpen(false);
+    });
+    picker.onkeydown = event => {
+        if (event.key === 'Escape' && !menu.hidden) {
+            event.preventDefault();
+            event.stopPropagation();
+            range.focus();
+            setRangeMenuOpen(false);
+        } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault();
+            if (menu.hidden) {
+                setRangeMenuOpen(true);
+                return;
+            }
+            const index = options.indexOf(document.activeElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+                : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+            options[next].focus();
         }
-        refilter();
     };
-    pickDate.onclick = () => date.showPicker();
-    date.onchange = () => {
-        range.value = date.value ? 'date' : 'all';
-        updateDateLabel();
-        refilter();
-    };
+    for (const option of options) {
+        option.onclick = () => {
+            range.focus();
+            setRangeMenuOpen(false);
+            if (option === selectedRange) return;
+            selectedRange.setAttribute('aria-selected', 'false');
+            selectedRange = option;
+            selectedRange.setAttribute('aria-selected', 'true');
+            const label = option.querySelector('.station-mode-option-name').textContent;
+            find('range-value').textContent = label;
+            range.setAttribute('aria-label', `Filter history by time, ${label}`);
+            refilter();
+        };
+    }
     days.value = history.days;
     days.onchange = () => {
         const requested = days.value;

@@ -25,8 +25,8 @@ test('record only opt-in metadata, isolate plays and exclude pauses and jumps', 
     h.sample({...s, trackToken:'another'}, 0, 11000);
     assert.equal(saved.at(-2).seconds,5);
     assert.notEqual(saved.at(-2).id, saved.at(-1).id);
-    assert.ok(historyMatches(saved[0], 'peggy', '', 'radio'));
-    assert.ok(!historyMatches(saved[0], 'peggy', '', 'shuffle'));
+    assert.ok(historyMatches(saved[0], 'peggy', 'radio'));
+    assert.ok(!historyMatches(saved[0], 'peggy', 'shuffle'));
     assert.ok(!JSON.stringify(saved).includes('private'));
 });
 
@@ -85,7 +85,7 @@ test('History confirms retention and deletion inside the app and only applies ac
     assert.deepEqual(changes, ['30', 'clear', 'off']);
 });
 
-test('History filters by rolling ranges or one calendar date without an editable text field', async t => {
+test('History filters by the themed time presets and supports keyboard navigation', async t => {
     const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
     t.after(() => window.close());
     const now = new window.Date(2026, 11, 13, 12).getTime();
@@ -104,31 +104,43 @@ test('History filters by rolling ranges or one calendar date without an editable
     const settle = () => new Promise(resolve => setImmediate(resolve));
     const results = () => [...root.querySelectorAll('.archive-row span:nth-child(2)')].map(row => row.textContent);
     const range = root.querySelector('#archive-range');
-    const field = root.querySelector('#archive-date');
+    const menu = root.querySelector('#archive-range-menu');
+    const options = [...menu.querySelectorAll('[role="option"]')];
+    const key = key => window.document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
 
     await settle();
     assert.deepEqual(results(), records.map(row => row.title));
-    for (const [value, count] of [['24', 2], ['168', 3], ['720', 4]]) {
-        range.value = value;
-        range.dispatchEvent(new window.Event('change'));
+    assert.equal(root.querySelector('input[type="date"]'), null);
+    assert.equal(menu.hidden, true);
+    for (const [index, count] of [[1, 2], [2, 3], [3, 4]]) {
+        range.click();
+        assert.equal(menu.hidden, false);
+        assert.equal(window.document.activeElement, options[index - 1]);
+        key('ArrowDown');
+        assert.equal(window.document.activeElement, options[index]);
+        options[index].click();
         await settle();
         assert.deepEqual(results(), records.slice(0, count).map(row => row.title));
+        assert.equal(options[index].getAttribute('aria-selected'), 'true');
+        assert.equal(range.textContent.trim(), options[index].textContent.trim());
+        assert.equal(menu.hidden, true);
+        assert.equal(window.document.activeElement, range);
     }
 
-    let pickerOpened = false;
-    field.showPicker = () => { pickerOpened = true; };
-    assert.equal(field.tabIndex, -1);
-    root.querySelector('#archive-date-label').click();
-    assert.equal(pickerOpened, true, 'Clicking the date button label opens the calendar');
-    field.value = '2026-12-08';
-    field.dispatchEvent(new window.Event('change'));
-    await settle();
-    assert.equal(range.value, 'date');
-    assert.deepEqual(results(), ['Five days ago']);
+    range.click();
+    key('Home');
+    assert.equal(window.document.activeElement, options[0]);
+    key('Escape');
+    assert.equal(menu.hidden, true);
+    assert.equal(options[3].getAttribute('aria-selected'), 'true');
+    assert.equal(window.document.activeElement, range);
 
-    range.value = 'all';
-    range.dispatchEvent(new window.Event('change'));
+    range.click();
+    root.querySelector('input[type="search"]').focus();
+    assert.equal(menu.hidden, true);
+
+    range.click();
+    options[0].click();
     await settle();
-    assert.equal(field.value, '');
     assert.deepEqual(results(), records.map(row => row.title));
 });

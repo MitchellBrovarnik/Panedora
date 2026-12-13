@@ -3726,15 +3726,7 @@ body.catalog-playing #mini-thumbs,
 .archive-tools select option, #archive-tabs select option { background: var(--bg-base); color: var(--text-1); }
 .archive-tools input[type="search"] { flex: 1 1 160px; min-width: 0; }
 .archive-tools input::placeholder { color: var(--text-2); }
-.archive-date-picker { position: relative; user-select: none; }
-#archive-pick-date { display: inline-flex; align-items: center; gap: 8px; }
-#archive-date {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    opacity: 0;
-    pointer-events: none;
-}
+.archive-range { min-width: 150px; user-select: none; }
 #archive-rows h3 { color:var(--text-2); margin:24px 0 10px; }
 .archive-row { display:grid; grid-template-columns:90px 3fr 2fr 2fr 72px; gap:12px; border-bottom:1px solid var(--glass-border); padding:14px 0; }
 .archive-row span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--text-2); }
