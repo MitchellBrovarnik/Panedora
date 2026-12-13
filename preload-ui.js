@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('api', {
     },
 
     settings: {
+        afterPlayback: value => ipcRenderer.invoke('SETTINGS:AFTER_PLAYBACK', value),
         getVolume: () => ipcRenderer.invoke('SETTINGS:GET_VOLUME'),
         getNormalizeVolume: () => ipcRenderer.invoke('SETTINGS:GET_NORMALIZE_VOLUME'),
         setNormalizeVolume: enabled => ipcRenderer.invoke('SETTINGS:SET_NORMALIZE_VOLUME', enabled),

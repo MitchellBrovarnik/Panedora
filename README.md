@@ -160,7 +160,7 @@ Open **Settings → Support → Submit diagnostic log** to review recent app eve
 
 ## Current Limitations
 
-*   **On-demand availability.** Playing a specific recording requires a verified Pandora Premium session and on-demand rights for that recording. Panedora checks the track and album returned by Pandora before playing. A single-song selection stops when the song ends. Album playback stops at the end of the album. Pandora can decline a selection because of licensing, subscription status, or an active stream on another device. [Pandora subscription comparison](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/)
+*   **On-demand availability.** Playing a specific recording requires a verified Pandora Premium session and on-demand rights for that recording. Panedora checks the track and album returned by Pandora before playing. Playback stops by default after a single song or the last album track. Premium listeners can choose Settings → Playback → After on-demand playback to restart their previous station or start song radio. Song radio can add a station to the Pandora collection. Without a previous station, Return stops playback. Pandora can decline a selection because of licensing, subscription status, or an active stream on another device. [Pandora subscription comparison](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/)
 
 ## Privacy and Security
 

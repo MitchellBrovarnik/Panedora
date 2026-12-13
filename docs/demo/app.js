@@ -2083,6 +2083,15 @@ function renderSettingsPage() {
       ${window.api.settings?.getNormalizeVolume ? `
       <section class="settings-section">
         <h2 class="section-title">Playback</h2>
+        <div id="after-playback-row" class="setting-row" style="display:none">
+          <div><label class="setting-label" for="after-playback">After on-demand playback</label>
+          <p class="setting-help">When a song or album finishes. Song radio can save a new station to your Pandora collection.</p></div>
+          <select class="colorblind-select" id="after-playback">
+            <option value="stop">Stop playback</option>
+            <option value="return">Return to previous station</option>
+            <option value="radio">Start song radio</option>
+          </select>
+        </div>
         <div class="setting-row">
           <div>
             <label class="setting-label" for="normalize-volume-toggle">Normalize volume (Experimental)</label>
@@ -2134,6 +2143,22 @@ function renderSettingsPage() {
     </div>`;
 
     bindKeyboardShortcutsSettings();
+    const after = document.getElementById('after-playback');
+    if (after && window.api.settings.afterPlayback) {
+        window.api.settings.afterPlayback().then(choice => {
+            if (!choice || !after.isConnected) return;
+            after.parentElement.style.display = '';
+            after.value = choice;
+            after.onchange = async () => {
+                after.disabled = true;
+                const saved = await window.api.settings.afterPlayback(after.value).catch(() => null);
+                if (!saved) showErrorToast('Could not save playback preference.');
+                choice = saved || choice;
+                after.value = choice;
+                after.disabled = false;
+            };
+        }).catch(() => {});
+    }
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
 
     document.getElementById('colorblind-mode').addEventListener('change', event => {

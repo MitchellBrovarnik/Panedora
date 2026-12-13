@@ -1539,8 +1539,8 @@ test('screen correction waits for drag release or a settled move and never moves
     assert.deepEqual(state.bounds, { ...fullBounds, x: -300, y: -50 });
 });
 
-function catalogPlayer() {
-    const s = setup();
+function catalogPlayer(config) {
+    const s = setup(config);
     s.api.hasPremiumAccess = () => true;
     const ids = ['TR:21', 'TR:22'];
     function song(id) {
@@ -1652,4 +1652,35 @@ test('refreshing expired catalog audio reloads the same track and honors a pause
     assert.equal(s.getCurrentState().isPlaying, false);
     assert.equal(s.getCurrentState().trackToken, 'renewed');
     assert.equal(s.messages.at(-1).data.resumeAt, 12);
+});
+
+test('return to the selected station only at natural end of the last album song', async () => {
+    const s = catalogPlayer({getAfterPlayback: () => 'return'});
+    s.seed([track(0,'original')]);
+    await s.select('album:AL:1');
+    const end = () => s.command('next',{...s.position(100),natural:true});
+    await end();
+    assert.equal(s.getCurrentState().trackToken,'TR:22');
+    await end();
+    assert.equal(s.getCurrentState().stationId,'station-1');
+    assert.equal(s.getCurrentState().isPlaying,true);
+});
+
+test('song radio after completion uses the last recording, never taking over a newer selection', async () => {
+    for (const cancel of [false,true]) {
+        const s = catalogPlayer({getAfterPlayback: () => 'radio',getRememberedShuffle: () => null});
+        await s.select('catalog-track:TR:22');
+        let finish;
+        s.api.createStation = id => {
+            assert.equal(id,'TR:22');
+            return new Promise(resolve => { finish = resolve; });
+        };
+        s.api.getStations = async () => [{stationId:'radio'}];
+        const end = s.command('next',{...s.position(123),natural:true});
+        await tick();
+        if (cancel) await s.select('station:station-2');
+        finish({stationId:'radio'});
+        await end;
+        assert.equal(s.getCurrentState().stationId,cancel ? 'station-2' : 'radio');
+    }
 });
