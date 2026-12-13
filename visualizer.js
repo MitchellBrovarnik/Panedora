@@ -12,6 +12,10 @@ class AudioVisualizer {
     this.ctx = null;
     this.gainNode = null;
     this.normalizationGain = null;
+    this.eqFrequencies = [60, 250, 1000, 4000, 12000];
+    this.eqQ = .85;
+    this.eqEnabled = false;
+    this.eqNodes = null;
     this.normalizationEnabled = false;
     this.normalizationTrack = null;
     this.normalizationEpoch = 0;
@@ -68,6 +72,7 @@ class AudioVisualizer {
       this.analyser.connect(this.normalizationGain);
       this.normalizationGain.connect(this.gainNode);
       this.gainNode.connect(this.audioContext.destination);
+      if (this.eqEnabled) this.setEqualizer(true, this.eqBands, true);
 
       // Force internal element to max volume so the analyser gets the full signal range
       audioElement.volume = 1.0;
@@ -76,6 +81,87 @@ class AudioVisualizer {
       console.log("[Visualizer] AudioContext initialized and connected.");
     } catch (error) {
       console.error("[Visualizer] Failed to initialize AudioContext:", error);
+    }
+  }
+
+  // Evaluate the peaking biquads' combined magnitude on a log grid. This
+  // includes overlap between adjacent bands. Reserve an extra dB on boosts.
+  // It is gain compensation, not a true-peak limiter.
+  equalizerTrim(bands) {
+    if (!bands.some(gain => gain > 0)) return 1;
+    const rate = this.audioContext.sampleRate;
+    const coefficients = bands.map((gain, index) => {
+      const omega = 2 * Math.PI * this.eqFrequencies[index] / rate;
+      const alpha = Math.sin(omega) / (2 * this.eqQ);
+      const a = 10 ** (gain / 40);
+      return [Math.cos(omega), (alpha * a) ** 2, (alpha / a) ** 2];
+    });
+    let peak = 1;
+    for (let i = 0; i <= 360; i++) {
+      const frequency = 16 * (rate / 32) ** (i / 360);
+      const w = 2 * Math.PI * frequency / rate;
+      const x = Math.cos(w), y = Math.sin(w) ** 2;
+      let power = 1;
+      for (const [center, numerator, denominator] of coefficients) {
+        const d = (x - center) ** 2;
+        power *= (d + numerator * y) / (d + denominator * y);
+      }
+      peak = Math.max(peak, power);
+    }
+    return 10 ** (-1 / 20) / Math.sqrt(peak);
+  }
+
+  setEqualizer(enabled, gains, initial = false) {
+    if (!Array.isArray(gains) || gains.length !== 5 ||
+        !gains.every(g => Number.isFinite(g) && Math.abs(g) <= 9)) return false;
+    this.eqEnabled = enabled === true;
+    this.eqBands = gains.slice();
+    if (!this.audioContext || (!this.eqEnabled && !this.eqNodes)) return true;
+    const ctx = this.audioContext;
+    try {
+      if (!this.eqNodes) {
+        const trim = ctx.createGain();
+        const filters = this.eqFrequencies.map(frequency => {
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'peaking';
+          filter.frequency.value = frequency;
+          filter.Q.value = this.eqQ;
+          filter.gain.value = 0;
+          return filter;
+        });
+        let previous = trim;
+        for (const filter of filters) {
+          previous.connect(filter);
+          previous = filter;
+        }
+        previous.connect(this.gainNode);
+        this.normalizationGain.disconnect(this.gainNode);
+        try { this.normalizationGain.connect(trim); }
+        catch (error) { this.normalizationGain.connect(this.gainNode); throw error; }
+        this.eqNodes = { trim, filters };
+      }
+      const { trim, filters } = this.eqNodes;
+      const values = this.eqEnabled ? this.eqBands : [0,0,0,0,0];
+      const target = this.equalizerTrim(values);
+      const now = ctx.currentTime;
+      const set = (param, value, speed) => {
+        if (initial) param.value = value;
+        else param.setTargetAtTime(value, now, speed);
+      };
+      // Make room quickly before boosting, release slowly when flattening.
+      set(trim.gain, target, target < trim.gain.value ? .005 : .09);
+      filters.forEach((filter,i) => set(filter.gain, values[i], .025));
+      return true;
+    } catch (error) {
+      if (this.eqNodes) {
+        this.normalizationGain.disconnect(this.eqNodes.trim);
+        this.normalizationGain.connect(this.gainNode);
+        this.eqNodes = null;
+      }
+      this.eqEnabled = false;
+      console.warn('[Audio] Equalizer unavailable', error);
+      window.dispatchEvent(new Event('panedora-eq-error'));
+      return false;
     }
   }
 

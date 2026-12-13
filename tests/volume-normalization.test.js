@@ -149,6 +149,8 @@ function audioHarness({ fail = false } = {}) {
             this.audioWorklet = { addModule: async () => { if (fail) throw new Error('unavailable'); } };
         }
         createAnalyser() { return new Node(); }
+        createBiquadFilter() { return Object.assign(gain(), { Q:{},frequency:{} }); }
+        sampleRate = 48000;
         createMediaElementSource() { return new Node(); }
         createGain() { return gain(); }
     }
@@ -238,4 +240,24 @@ test('a seek before the full estimate applies temporary attenuation and restarts
     assert.equal(v.normalizationEpoch, seekEpoch);
     assert.equal(v.normalizationGain.gain.value, 0.8, 'an established gain is retained across a seek');
     assert.equal(v.gainNode.gain.value, 0.3);
+});
+
+test('EQ inserts one compensated path after normalization and preserves mute, custom bands and flat bypass', () => {
+    const v = audioHarness();
+    assert.equal(v.setEqualizer(true,[9,9,9,9,9]),true);
+    v.init({ volume:0 });
+    const {trim, filters} = v.eqNodes;
+    assert.ok(trim.gain.value > .1 && trim.gain.value < 10 ** (-9 / 20));
+    assert.equal(filters.length,5);
+    assert.ok(v.normalizationGain.connections.has(trim));
+    assert.equal(v.normalizationGain.connections.size,1);
+    assert.equal(v.setEqualizer(true,[9,0,0,0,Infinity]),false);
+    assert.equal(v.setEqualizer(true,[0,0,0,0,10]),false);
+    v.setEqualizer(true,[5,2,-1,1,4]);
+    assert.equal(filters[2].gain.value,-1);
+    v.setEqualizer(false,[5,2,-1,1,4]);
+    assert.ok(filters.every(filter => filter.gain.value === 0));
+    assert.equal(trim.gain.value,1);
+    assert.equal(v.normalizationGain.gain.value,1);
+    assert.equal(v.gainNode.gain.value,0);
 });

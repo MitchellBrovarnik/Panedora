@@ -3699,3 +3699,9 @@ body.catalog-playing #mini-thumbs,
 .catalog-radio:hover, .catalog-radio:focus-visible { color: var(--text-1); border-color: currentColor; }
 .track-row:has(.catalog-radio) { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
 .catalog-artist-heading { display: flex; align-items: center; gap: 16px; margin: 12px 0 22px; }
+
+#eq-panel { background:var(--glass); border:1px solid var(--glass-border); border-radius:16px; padding:18px 24px; }
+#eq-panel label { display:grid; align-items:center; grid-template-columns:72px 1fr 64px; gap:16px; margin-top:16px; }
+#eq-panel input { width:100%; accent-color:var(--accent); cursor:pointer; }
+#eq-panel output { text-align:right; font-variant-numeric:tabular-nums; }
+#eq-panel select { max-width:230px; }

@@ -822,6 +822,35 @@ app.whenReady().then(async () => {
         await run("document.getElementById('song-notifications-toggle').click()");
         await waitFor(() => !require('../config').getSongNotificationsEnabled(), 'song notifications disabled');
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference disabled');
+        assert.equal(await run("document.getElementById('eq-enabled').checked"), false);
+        await run(`(() => {
+            document.getElementById('eq-enabled').click();
+            const slider = document.querySelector('#eq-panel input');
+            slider.value = '5';
+            slider.dispatchEvent(new Event('input'));
+            renderPage('settings');
+        })()`);
+        assert.equal(await run("document.querySelector('#eq-panel select').value"), 'Custom');
+        assert.equal(await run("document.querySelector('#eq-panel input').value"), '5');
+        await run("document.getElementById('eq-enabled').click()");
+        const peaks = await run(`Promise.all([60, 1000].map(async frequency => {
+            const ctx = new OfflineAudioContext(1,48000,48000);
+            const eq = new AudioVisualizer();
+            eq.audioContext = ctx;
+            eq.normalizationGain = ctx.createGain();
+            eq.gainNode = ctx.createGain();
+            eq.normalizationGain.connect(eq.gainNode);
+            eq.gainNode.connect(ctx.destination);
+            const tone = ctx.createOscillator();
+            tone.frequency.value = frequency;
+            tone.connect(eq.normalizationGain);
+            eq.setEqualizer(true,[6,0,0,0,0],true);
+            tone.start();
+            const output = await ctx.startRendering();
+            return output.getChannelData(0).subarray(24000).reduce((max,v) => Math.max(max,Math.abs(v)),0);
+        }))`);
+        assert.ok(peaks[0] > .86 && peaks[0] < .92, '60 Hz boost retains headroom');
+        assert.ok(peaks[1] < .48 && peaks[1] > .42, '1 kHz sees only the trim');
         // Exercise the actual settings IPC and local worklet module (not a fake analyzer).
         assert.equal(await run('window.api.settings.getNormalizeVolume()'), false);
         assert.equal(await run("document.getElementById('normalize-volume-toggle').checked"), false);
