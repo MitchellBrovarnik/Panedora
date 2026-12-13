@@ -450,7 +450,13 @@ function renderRecapBars(chart, values, labels, peak) {
 
         bar.addEventListener('pointerenter', () => { hovered = bar; updateTooltip(); });
         bar.addEventListener('pointerleave', () => { hovered = null; updateTooltip(); });
-        bar.addEventListener('focus', () => { focused = bar; updateTooltip(); });
+        bar.addEventListener('pointerdown', () => { focused = null; updateTooltip(); });
+        bar.addEventListener('focus', () => {
+            if (bar.matches(':focus-visible')) {
+                focused = bar;
+                updateTooltip();
+            }
+        });
         bar.addEventListener('blur', () => { focused = null; updateTooltip(); });
         bar.addEventListener('keydown', event => {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -524,6 +530,7 @@ function archiveInsights(history, root, find, valid) {
           <p class="settings-description">Only listening saved on this device is included. Plays count toward rankings after 10 seconds. The chart credits listening time to the hour or weekday each song started.${target ? ' A year may be incomplete if you started saving history partway through it, or if older plays expired or were cleared.' : ''}</p>`;
         panel.querySelector('.archive-save-recap')?.addEventListener('click', () => downloadRecap(target, data));
         const chartHeader = panel.querySelector('.recap-chart-header h3');
+        const chartLayout = panel.querySelector('.recap-chart');
         const chart = panel.querySelector('.recap-bars');
         const weekdayLabels = panel.querySelector('.recap-weekdays');
         const groupingButtons = panel.querySelectorAll('[data-grouping]');
@@ -535,7 +542,7 @@ function archiveInsights(history, root, find, valid) {
             const title = byWeekday ? 'Listening by day of week' : 'Listening by hour';
             chartHeader.textContent = `${title} · busiest ${byWeekday ? `on ${labels[peak]}` : `at ${recapHourLabel(peak)}`}`;
             chart.setAttribute('aria-label', title);
-            chart.classList.toggle('recap-weekday-bars', byWeekday);
+            chartLayout.classList.toggle('recap-weekday-chart', byWeekday);
             weekdayLabels.hidden = !byWeekday;
             for (const button of groupingButtons) button.setAttribute('aria-pressed', String(button.dataset.grouping === chartGrouping));
             renderRecapBars(chart, values, labels, peak);

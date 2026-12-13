@@ -3764,6 +3764,7 @@ body.catalog-playing #mini-thumbs,
 .recap-hero p { margin:8px 0; font-size:16px; }
 .recap-chart-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .recap-chart { --chart-gap: clamp(2px, 0.6vw, 6px); margin: 18px 0; }
+.recap-weekday-chart { max-width: 760px; margin-inline: auto; }
 .recap-bars { position: relative; display: flex; gap: var(--chart-gap); height: 84px; }
 .recap-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--chart-gap); margin-top: 6px; text-align: center; color: var(--text-2); font-size: 12px; }
 .recap-weekdays[hidden] { display: none; }
@@ -3775,8 +3776,8 @@ body.catalog-playing #mini-thumbs,
     transform-origin: bottom;
     transition: transform 140ms var(--ease), filter 140ms var(--ease);
 }
-.recap-weekday-bars .recap-bar { justify-content: center; }
-.recap-weekday-bars .recap-bar-fill { width: min(72px, 56%); }
+.recap-weekday-chart .recap-bar { justify-content: center; }
+.recap-weekday-chart .recap-bar-fill { width: min(72px, 56%); }
 .recap-bar[data-highlighted] .recap-bar-fill { transform: scale(1.06); filter: brightness(1.15); }
 .recap-bar:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .recap-chart-tooltip {

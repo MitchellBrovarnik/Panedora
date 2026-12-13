@@ -202,18 +202,34 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     assert.equal(window.document.activeElement, bars[0]);
     assert.match(tooltip.textContent, /00:00–01:00.*No listening/);
 
+    // A click on a keyboard-focused bar clears the keyboard highlight too.
+    bars[0].dispatchEvent(new window.Event('pointerenter'));
+    bars[0].dispatchEvent(new window.Event('pointerdown'));
+    bars[0].click();
+    bars[0].dispatchEvent(new window.Event('pointerleave'));
+    assert.equal(tooltip.hidden, true);
+    assert.equal(bars[0].hasAttribute('data-highlighted'), false);
+
     const dayGrouping = panel.querySelector('[data-grouping="weekday"]');
     dayGrouping.click();
     assert.equal(dayGrouping.getAttribute('aria-pressed'), 'true');
     const dayBars = [...panel.querySelectorAll('.recap-bar')];
     assert.equal(dayBars.length, 7);
-    assert.equal(dayBars[0].parentElement.classList.contains('recap-weekday-bars'), true);
+    assert.equal(panel.querySelector('.recap-chart').classList.contains('recap-weekday-chart'), true);
     assert.equal(panel.querySelector('.recap-weekdays').hidden, false);
     assert.deepEqual([...panel.querySelectorAll('.recap-weekdays span')].map(label => label.textContent),
         ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
     dayBars[5].dispatchEvent(new window.Event('pointerenter'));
     assert.match(panel.querySelector('.recap-chart-tooltip').textContent, /Saturday.*3 min listened/);
     assert.match(dayBars[4].getAttribute('aria-label'), /Friday, 1 min listened/);
+    // jsdom's programmatic focus is keyboard-visible unless we simulate pointer focus.
+    dayBars[5].matches = selector => selector !== ':focus-visible';
+    dayBars[5].dispatchEvent(new window.Event('pointerdown'));
+    dayBars[5].focus();
+    dayBars[5].click();
+    dayBars[5].dispatchEvent(new window.Event('pointerleave'));
+    assert.equal(panel.querySelector('.recap-chart-tooltip').hidden, true);
+    assert.equal(dayBars[5].hasAttribute('data-highlighted'), false);
 
     const wrapped = root.querySelector('[data-view="wrapped"]');
     wrapped.click();
@@ -235,5 +251,5 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     panel.querySelector('[data-grouping="hour"]').click();
     assert.equal(panel.querySelector('.recap-weekdays').hidden, true);
     assert.equal(panel.querySelectorAll('.recap-bar').length, 24);
-    assert.equal(panel.querySelector('.recap-bars').classList.contains('recap-weekday-bars'), false);
+    assert.equal(panel.querySelector('.recap-chart').classList.contains('recap-weekday-chart'), false);
 });
