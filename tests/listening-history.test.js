@@ -207,6 +207,7 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     assert.equal(dayGrouping.getAttribute('aria-pressed'), 'true');
     const dayBars = [...panel.querySelectorAll('.recap-bar')];
     assert.equal(dayBars.length, 7);
+    assert.equal(dayBars[0].parentElement.classList.contains('recap-weekday-bars'), true);
     assert.equal(panel.querySelector('.recap-weekdays').hidden, false);
     assert.deepEqual([...panel.querySelectorAll('.recap-weekdays span')].map(label => label.textContent),
         ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
@@ -234,4 +235,5 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     panel.querySelector('[data-grouping="hour"]').click();
     assert.equal(panel.querySelector('.recap-weekdays').hidden, true);
     assert.equal(panel.querySelectorAll('.recap-bar').length, 24);
+    assert.equal(panel.querySelector('.recap-bars').classList.contains('recap-weekday-bars'), false);
 });

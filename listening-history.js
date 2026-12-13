@@ -535,6 +535,7 @@ function archiveInsights(history, root, find, valid) {
             const title = byWeekday ? 'Listening by day of week' : 'Listening by hour';
             chartHeader.textContent = `${title} · busiest ${byWeekday ? `on ${labels[peak]}` : `at ${recapHourLabel(peak)}`}`;
             chart.setAttribute('aria-label', title);
+            chart.classList.toggle('recap-weekday-bars', byWeekday);
             weekdayLabels.hidden = !byWeekday;
             for (const button of groupingButtons) button.setAttribute('aria-pressed', String(button.dataset.grouping === chartGrouping));
             renderRecapBars(chart, values, labels, peak);

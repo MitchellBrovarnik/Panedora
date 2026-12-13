@@ -3775,6 +3775,8 @@ body.catalog-playing #mini-thumbs,
     transform-origin: bottom;
     transition: transform 140ms var(--ease), filter 140ms var(--ease);
 }
+.recap-weekday-bars .recap-bar { justify-content: center; }
+.recap-weekday-bars .recap-bar-fill { width: min(72px, 56%); }
 .recap-bar[data-highlighted] .recap-bar-fill { transform: scale(1.06); filter: brightness(1.15); }
 .recap-bar:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 .recap-chart-tooltip {
