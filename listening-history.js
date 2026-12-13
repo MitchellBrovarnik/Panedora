@@ -144,7 +144,23 @@ function showArchive(history, root) {
         <section id="archive-list"><div class="archive-tools">
           <input type="search" placeholder="Song, artist or album" aria-label="Search history">
           <input type="search" placeholder="Station" aria-label="Filter by station">
-          <input type="date" aria-label="Date played"></div>
+          <select id="archive-range" aria-label="Filter history by time">
+            <option value="all">All time</option>
+            <option value="24">Last 24 hours</option>
+            <option value="168">Last 7 days</option>
+            <option value="720">Last 30 days</option>
+            <option value="date" hidden>Specific date</option>
+          </select>
+          <span class="archive-date-picker">
+            <button id="archive-pick-date" class="shortcut-button" type="button" aria-label="Choose a specific date">
+              <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/>
+              </svg>
+              <span id="archive-date-label">Pick a date</span>
+            </button>
+            <input id="archive-date" type="date" tabindex="-1" aria-hidden="true" max="9999-12-31">
+          </span>
+          </div>
           <div id="archive-rows"></div>
           <button id="archive-more" class="shortcut-button" type="button" hidden>Show more</button>
         </section>
@@ -159,8 +175,9 @@ function showArchive(history, root) {
           </form>
         </dialog>`;
     const find = id => root.querySelector('#archive-' + id);
-    const [search, station, date] = root.querySelectorAll('#archive-list input');
+    const [search, station] = root.querySelectorAll('#archive-list input[type="search"]');
     const days = find('days'), rows = find('rows'), more = find('more');
+    const range = find('range'), date = find('date'), pickDate = find('pick-date'), dateLabel = find('date-label');
     const confirmation = find('confirm');
     let revision = 0, limit = 50;
     const valid = () => !history.closed && root.contains(rows);
@@ -168,10 +185,13 @@ function showArchive(history, root) {
         if (!valid()) return;
         const current = ++revision;
         const query = search.value.trim().toLowerCase(), filter = station.value.trim().toLowerCase();
+        const day = range.value === 'date' ? date.value : '';
+        const hours = Number(range.value);
+        const cutoff = hours > 0 ? Date.now() - hours * 3600000 : -Infinity;
         const results = [];
         await history.scan(row => {
-            if (revision !== current || !valid()) return false;
-            if (historyMatches(row, query, date.value, filter)) results.push(row);
+            if (revision !== current || !valid() || row.started < cutoff) return false;
+            if (historyMatches(row, query, day, filter)) results.push(row);
             return results.length <= limit;
         });
         if (revision !== current || !valid()) return;
@@ -200,6 +220,7 @@ function showArchive(history, root) {
         if (!results.length) rows.textContent = history.days === 'off' ? 'Choose how long to save your plays to start recording.' : 'No plays found.';
     };
     const reload = () => refresh().catch(history.error);
+    const refilter = () => { limit = 50; reload(); };
     let confirmAction;
     const ask = (title, description, label, action) => {
         if (confirmAction) return;
@@ -217,7 +238,25 @@ function showArchive(history, root) {
     };
     history.changed = reload;
     more.onclick = () => { limit += 50; reload(); };
-    for (const input of [search, station, date]) input.oninput = () => { limit = 50; reload(); };
+    for (const input of [search, station]) input.oninput = refilter;
+    const updateDateLabel = () => {
+        const formatted = date.value && new Date(date.value + 'T12:00:00').toLocaleDateString([], { dateStyle: 'medium' });
+        dateLabel.textContent = formatted || 'Pick a date';
+        pickDate.setAttribute('aria-label', formatted ? `Choose a specific date, selected ${formatted}` : 'Choose a specific date');
+    };
+    range.onchange = () => {
+        if (range.value !== 'date') {
+            date.value = '';
+            updateDateLabel();
+        }
+        refilter();
+    };
+    pickDate.onclick = () => date.showPicker();
+    date.onchange = () => {
+        range.value = date.value ? 'date' : 'all';
+        updateDateLabel();
+        refilter();
+    };
     days.value = history.days;
     days.onchange = () => {
         const requested = days.value;

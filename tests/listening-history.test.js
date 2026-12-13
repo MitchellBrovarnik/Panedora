@@ -84,3 +84,51 @@ test('History confirms retention and deletion inside the app and only applies ac
     assert.equal(dialog.open, false);
     assert.deepEqual(changes, ['30', 'clear', 'off']);
 });
+
+test('History filters by rolling ranges or one calendar date without an editable text field', async t => {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    const now = new window.Date(2026, 11, 13, 12).getTime();
+    window.Date.now = () => now;
+    const time = (title, hoursAgo) => ({ title, artist: '', album: '', station: 'Radio', started: now - hoursAgo * 3600000 });
+    const records = [time('Latest', 1), time('Yesterday', 24), time('Five days ago', 120),
+        time('Three weeks ago', 504), time('Last year', 8760)];
+    const root = window.document.querySelector('main');
+    window.eval(source + '\nshowArchive')({
+        days: 'forever',
+        scan: async visit => {
+            for (const row of records) if (visit(row) === false) break;
+        },
+        error: error => assert.fail(error)
+    }, root);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const results = () => [...root.querySelectorAll('.archive-row span:nth-child(2)')].map(row => row.textContent);
+    const range = root.querySelector('#archive-range');
+    const field = root.querySelector('#archive-date');
+
+    await settle();
+    assert.deepEqual(results(), records.map(row => row.title));
+    for (const [value, count] of [['24', 2], ['168', 3], ['720', 4]]) {
+        range.value = value;
+        range.dispatchEvent(new window.Event('change'));
+        await settle();
+        assert.deepEqual(results(), records.slice(0, count).map(row => row.title));
+    }
+
+    let pickerOpened = false;
+    field.showPicker = () => { pickerOpened = true; };
+    assert.equal(field.tabIndex, -1);
+    root.querySelector('#archive-date-label').click();
+    assert.equal(pickerOpened, true, 'Clicking the date button label opens the calendar');
+    field.value = '2026-12-08';
+    field.dispatchEvent(new window.Event('change'));
+    await settle();
+    assert.equal(range.value, 'date');
+    assert.deepEqual(results(), ['Five days ago']);
+
+    range.value = 'all';
+    range.dispatchEvent(new window.Event('change'));
+    await settle();
+    assert.equal(field.value, '');
+    assert.deepEqual(results(), records.map(row => row.title));
+});
