@@ -40,6 +40,7 @@ test('Wrapped separates years, ignores short skips in charts, and finds new arti
     assert.equal(summary.plays,2);
     assert.equal(summary.unique,2);
     assert.equal(summary.minutes,4);
+    assert.equal(summary.hours[23], 245, 'Short skips still contribute their listening seconds to the hourly totals');
     assert.equal(summary.personality,'Night owl');
     assert.equal(summary.discovery,'A');
 });
@@ -181,6 +182,23 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     await settle();
     assert.match(panel.textContent, /4 minutes/);
     assert.equal(year.parentElement.hidden, true);
+    const bars = [...panel.querySelectorAll('.recap-hour')];
+    const tooltip = panel.querySelector('.recap-hours-tooltip');
+    assert.equal(bars.length, 24);
+    assert.equal(bars[23].hasAttribute('title'), false);
+    assert.equal(tooltip.hidden, true);
+    bars[23].dispatchEvent(new window.Event('pointerenter'));
+    assert.equal(bars[23].hasAttribute('data-highlighted'), true);
+    assert.equal(tooltip.hidden, false);
+    assert.match(tooltip.textContent, /23:00–00:00.*4 min listened/);
+    bars[23].dispatchEvent(new window.Event('pointerleave'));
+    assert.equal(tooltip.hidden, true);
+    assert.equal(bars[23].hasAttribute('data-highlighted'), false);
+
+    bars[23].focus();
+    bars[23].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    assert.equal(window.document.activeElement, bars[0]);
+    assert.match(tooltip.textContent, /00:00–01:00.*No listening/);
 
     const wrapped = root.querySelector('[data-view="wrapped"]');
     wrapped.click();

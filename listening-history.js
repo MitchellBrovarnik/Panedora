@@ -398,6 +398,70 @@ function downloadRecap(year, stats) {
     link.click();
 }
 
+function renderRecapHours(chart, hours, peak) {
+    const hourLabel = hour => `${String(hour % 24).padStart(2, '0')}:00`;
+    const peakSeconds = Math.max(1, ...hours);
+    const tooltip = document.createElement('div');
+    tooltip.className = 'recap-hours-tooltip';
+    tooltip.setAttribute('aria-hidden', 'true');
+    tooltip.innerHTML = '<strong></strong><span></span>';
+    tooltip.hidden = true;
+    const [tooltipHour, tooltipDuration] = tooltip.children;
+    let hovered, focused, active;
+
+    function updateTooltip() {
+        const bar = hovered || focused;
+        if (bar === active) return;
+        active?.removeAttribute('data-highlighted');
+        active = bar;
+        tooltip.hidden = !bar;
+        if (!bar) return;
+
+        bar.setAttribute('data-highlighted', '');
+        tooltipHour.textContent = bar.dataset.hour;
+        tooltipDuration.textContent = bar.dataset.duration;
+        const center = bar.offsetLeft + bar.offsetWidth / 2;
+        const half = tooltip.offsetWidth / 2;
+        tooltip.style.left = `${Math.max(half, Math.min(center, chart.clientWidth - half))}px`;
+        tooltip.style.bottom = `calc(${bar.firstElementChild.style.height} + 8px)`;
+    }
+
+    const bars = hours.map((seconds, hour) => {
+        const bar = document.createElement('button');
+        bar.type = 'button';
+        bar.className = 'recap-hour';
+        bar.tabIndex = hour === peak ? 0 : -1;
+        bar.dataset.hour = `${hourLabel(hour)}–${hourLabel(hour + 1)}`;
+        const wholeHours = Math.floor(seconds / 3600);
+        const minutes = Math.floor(seconds / 60) % 60;
+        const remainder = seconds % 60;
+        const duration = [wholeHours && `${wholeHours} hr`, minutes && `${minutes} min`,
+            remainder && `${remainder} sec`].filter(Boolean).join(' ');
+        bar.dataset.duration = duration ? `${duration} listened` : 'No listening';
+        bar.setAttribute('aria-label', `${bar.dataset.hour}, ${bar.dataset.duration}`);
+        const fill = document.createElement('span');
+        fill.className = 'recap-hour-fill';
+        fill.style.height = `${Math.max(3, 100 * seconds / peakSeconds)}%`;
+        bar.append(fill);
+
+        bar.addEventListener('pointerenter', () => { hovered = bar; updateTooltip(); });
+        bar.addEventListener('pointerleave', () => { hovered = null; updateTooltip(); });
+        bar.addEventListener('focus', () => { focused = bar; updateTooltip(); });
+        bar.addEventListener('blur', () => { focused = null; updateTooltip(); });
+        bar.addEventListener('keydown', event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            event.preventDefault();
+            const step = event.key === 'ArrowLeft' ? -1 : 1;
+            const next = bars[(hour + step + hours.length) % hours.length];
+            chart.querySelector('.recap-hour[tabindex="0"]').tabIndex = -1;
+            next.tabIndex = 0;
+            next.focus();
+        });
+        return bar;
+    });
+    chart.append(...bars, tooltip);
+}
+
 function archiveInsights(history, root, find, valid) {
     const tabs = find('tabs');
     const panel = document.createElement('section');
@@ -442,15 +506,10 @@ function archiveInsights(history, root, find, valid) {
           ${data.previous ? '<p>' + data.previous.toLocaleString() + ' minutes recorded the previous year</p>' : ''}
           ${target ? '<button class="shortcut-button archive-save-recap" type="button">Save recap as PNG</button>' : ''}</div>
           <h3>Listening by hour · busiest at ${peak}</h3>
-          <div class="recap-hours"></div><div class="recap-lists"></div>
+          <div class="recap-hours" role="group" aria-label="Listening by hour"></div><div class="recap-lists"></div>
           <p class="settings-description">Based only on saved history. Rankings count plays of at least 10 seconds. Times are grouped by the hour playback began. Partial years may have fewer plays.</p>`;
         panel.querySelector('button')?.addEventListener('click', () => downloadRecap(target,data));
-        for (const [hour, value] of data.hours.entries()) {
-            const bar = document.createElement('span');
-            bar.title = hour + ':00 · ' + Math.round(value / 60) + ' min';
-            bar.style.height = Math.max(3, 100 * value / Math.max(...data.hours)) + '%';
-            panel.querySelector('.recap-hours').append(bar);
-        }
+        renderRecapHours(panel.querySelector('.recap-hours'), data.hours, data.peak);
         for (const [title, list] of [['Artists',data.artists],['Songs',data.songs],['Sources',data.stations]]) {
             const column = document.createElement('section');
             const header = document.createElement('h3');

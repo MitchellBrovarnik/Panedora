@@ -3761,8 +3761,39 @@ body.catalog-playing #mini-thumbs,
 .recap-hero { background:radial-gradient(ellipse at 90% 120%,var(--accent-glow),transparent 65%),var(--glass); border-radius:24px; padding:32px; margin:18px 0; }
 .recap-hero h2 { font-size:clamp(30px,5vw,80px); letter-spacing:-.05em; }
 .recap-hero p { margin:8px 0; font-size:16px; }
-.recap-hours { height:84px; display:flex; gap:6px; align-items:end; margin:18px 0; }
-.recap-hours span { background:var(--accent-grad); flex:1; border-radius:5px; }
+.recap-hours { position: relative; display: flex; gap: clamp(2px, 0.6vw, 6px); height: 84px; margin: 18px 0; }
+.recap-hour { display: flex; align-items: end; flex: 1; min-width: 0; padding: 0; border-radius: 5px; }
+.recap-hour-fill {
+    width: 100%;
+    border-radius: 5px;
+    background: var(--accent-grad);
+    transform-origin: bottom;
+    transition: transform 140ms var(--ease), filter 140ms var(--ease);
+}
+.recap-hour[data-highlighted] .recap-hour-fill { transform: scale(1.06); filter: brightness(1.15); }
+.recap-hour:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.recap-hours-tooltip {
+    position: absolute;
+    z-index: 2;
+    display: grid;
+    gap: 2px;
+    max-width: 100%;
+    padding: 7px 10px;
+    transform: translateX(-50%);
+    border: 1px solid var(--glass-border-hover);
+    border-radius: var(--r-sm);
+    background: linear-gradient(145deg, var(--accent-soft), var(--glass)), var(--bg-base);
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.3);
+    color: var(--text-1);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+}
+.recap-hours-tooltip[hidden] { display: none; }
+.recap-hours-tooltip span { color: var(--text-2); }
+@media (prefers-reduced-motion: reduce) {
+    .recap-hour-fill { transition: none; }
+}
 .recap-lists { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-bottom:20px; }
 .recap-lists section { background:var(--glass); padding:20px; border-radius:16px; min-width:0; }
 .recap-lists p { margin:12px 0; overflow-wrap:anywhere; }
