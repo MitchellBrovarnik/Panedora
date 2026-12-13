@@ -1073,7 +1073,6 @@ test('filtered Library removes the confirmed station ID when names repeat and up
     s.window.api.content.playItem = () => s.calls.push(['play']);
     s.window.api.content.removeStation = async id => {
         s.calls.push(['remove', id]);
-        s.events.Collection(stations.filter(station => station.id !== id));
         return true;
     };
     remove.click();
@@ -1082,8 +1081,13 @@ test('filtered Library removes the confirmed station ID when names repeat and up
     await tick();
     assert.deepEqual(s.calls, [['remove', 'station-a']]);
     assert.equal(s.node('station-remove-dialog').open, false);
+    assert.equal(s.window.document.activeElement, s.node('library-filter'));
+    s.node('library-filter').setSelectionRange(1, 4);
+    s.events.Collection(stations.filter(station => station.id !== 'station-a'));
     assert.equal(s.node('library-filter').value, '"Radio"', 'Keep the search after removing a result');
     assert.equal(s.window.document.activeElement, s.node('library-filter'));
+    assert.equal(s.node('library-filter').selectionStart, 1);
+    assert.equal(s.node('library-filter').selectionEnd, 4);
     assert.equal(s.node('library-cards').querySelector('[data-id="station-a"]'), null);
     assert.equal(s.node('stations-list').querySelector('[data-id="station-a"]'), null);
     assert.ok(s.node('library-cards').querySelector('[data-id="station-b"]'), 'Keep the other identically named station');

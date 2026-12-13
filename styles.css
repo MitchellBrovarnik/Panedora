@@ -3761,18 +3761,22 @@ body.catalog-playing #mini-thumbs,
 .recap-hero { background:radial-gradient(ellipse at 90% 120%,var(--accent-glow),transparent 65%),var(--glass); border-radius:24px; padding:32px; margin:18px 0; }
 .recap-hero h2 { font-size:clamp(30px,5vw,80px); letter-spacing:-.05em; }
 .recap-hero p { margin:8px 0; font-size:16px; }
-.recap-hours { position: relative; display: flex; gap: clamp(2px, 0.6vw, 6px); height: 84px; margin: 18px 0; }
-.recap-hour { display: flex; align-items: end; flex: 1; min-width: 0; padding: 0; border-radius: 5px; }
-.recap-hour-fill {
+.recap-chart-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.recap-chart { --chart-gap: clamp(2px, 0.6vw, 6px); margin: 18px 0; }
+.recap-bars { position: relative; display: flex; gap: var(--chart-gap); height: 84px; }
+.recap-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--chart-gap); margin-top: 6px; text-align: center; color: var(--text-2); font-size: 12px; }
+.recap-weekdays[hidden] { display: none; }
+.recap-bar { display: flex; align-items: end; flex: 1; min-width: 0; padding: 0; border-radius: 5px; }
+.recap-bar-fill {
     width: 100%;
     border-radius: 5px;
     background: var(--accent-grad);
     transform-origin: bottom;
     transition: transform 140ms var(--ease), filter 140ms var(--ease);
 }
-.recap-hour[data-highlighted] .recap-hour-fill { transform: scale(1.06); filter: brightness(1.15); }
-.recap-hour:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
-.recap-hours-tooltip {
+.recap-bar[data-highlighted] .recap-bar-fill { transform: scale(1.06); filter: brightness(1.15); }
+.recap-bar:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+.recap-chart-tooltip {
     position: absolute;
     z-index: 2;
     display: grid;
@@ -3789,10 +3793,10 @@ body.catalog-playing #mini-thumbs,
     font-variant-numeric: tabular-nums;
     pointer-events: none;
 }
-.recap-hours-tooltip[hidden] { display: none; }
-.recap-hours-tooltip span { color: var(--text-2); }
+.recap-chart-tooltip[hidden] { display: none; }
+.recap-chart-tooltip span { color: var(--text-2); }
 @media (prefers-reduced-motion: reduce) {
-    .recap-hour-fill { transition: none; }
+    .recap-bar-fill { transition: none; }
 }
 .recap-lists { display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-bottom:20px; }
 .recap-lists section { background:var(--glass); padding:20px; border-radius:16px; min-width:0; }

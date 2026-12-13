@@ -41,6 +41,8 @@ test('Wrapped separates years, ignores short skips in charts, and finds new arti
     assert.equal(summary.unique,2);
     assert.equal(summary.minutes,4);
     assert.equal(summary.hours[23], 245, 'Short skips still contribute their listening seconds to the hourly totals');
+    assert.equal(summary.weekdays[5], 245, 'Saturday includes this year’s listening and short skips');
+    assert.equal(summary.weekdays[4], 0, 'Friday from the previous year is outside the recap');
     assert.equal(summary.personality,'Night owl');
     assert.equal(summary.discovery,'A');
 });
@@ -182,8 +184,8 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     await settle();
     assert.match(panel.textContent, /4 minutes/);
     assert.equal(year.parentElement.hidden, true);
-    const bars = [...panel.querySelectorAll('.recap-hour')];
-    const tooltip = panel.querySelector('.recap-hours-tooltip');
+    const bars = [...panel.querySelectorAll('.recap-bar')];
+    const tooltip = panel.querySelector('.recap-chart-tooltip');
     assert.equal(bars.length, 24);
     assert.equal(bars[23].hasAttribute('title'), false);
     assert.equal(tooltip.hidden, true);
@@ -200,6 +202,18 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     assert.equal(window.document.activeElement, bars[0]);
     assert.match(tooltip.textContent, /00:00–01:00.*No listening/);
 
+    const dayGrouping = panel.querySelector('[data-grouping="weekday"]');
+    dayGrouping.click();
+    assert.equal(dayGrouping.getAttribute('aria-pressed'), 'true');
+    const dayBars = [...panel.querySelectorAll('.recap-bar')];
+    assert.equal(dayBars.length, 7);
+    assert.equal(panel.querySelector('.recap-weekdays').hidden, false);
+    assert.deepEqual([...panel.querySelectorAll('.recap-weekdays span')].map(label => label.textContent),
+        ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+    dayBars[5].dispatchEvent(new window.Event('pointerenter'));
+    assert.match(panel.querySelector('.recap-chart-tooltip').textContent, /Saturday.*3 min listened/);
+    assert.match(dayBars[4].getAttribute('aria-label'), /Friday, 1 min listened/);
+
     const wrapped = root.querySelector('[data-view="wrapped"]');
     wrapped.click();
     await settle();
@@ -207,6 +221,8 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     assert.equal(year.parentElement.hidden, false);
     assert.match(panel.textContent, /3 minutes/);
     assert.equal(panel.querySelector('.archive-save-recap').textContent, 'Save recap as PNG');
+    assert.equal(panel.querySelectorAll('.recap-bar').length, 7, 'Keep weekday mode when changing views');
+    assert.match(panel.querySelectorAll('.recap-bar')[4].getAttribute('aria-label'), /Friday, No listening/);
 
     year.click();
     root.querySelector('#archive-year-menu [value="2026"]').click();
@@ -215,4 +231,7 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     assert.match(panel.textContent, /1 minutes/);
     assert.match(panel.textContent, /Previous artist/);
     assert.doesNotMatch(panel.textContent, /Current artist/);
+    panel.querySelector('[data-grouping="hour"]').click();
+    assert.equal(panel.querySelector('.recap-weekdays').hidden, true);
+    assert.equal(panel.querySelectorAll('.recap-bar').length, 24);
 });

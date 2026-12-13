@@ -4336,7 +4336,14 @@ function initAPIListeners() {
             if (document.getElementById('home-recent')) updateHomeGrids();
             else renderHomePage();
         } else if (AppState.currentPage === 'library') {
+            const focused = document.activeElement;
             renderPage('library');
+            // A collection update can arrive after a removal restores filter focus.
+            if (focused?.id === 'library-filter') {
+                const filter = document.getElementById('library-filter');
+                filter.focus({ preventScroll: true });
+                filter.setSelectionRange(focused.selectionStart, focused.selectionEnd, focused.selectionDirection);
+            }
         }
     });
 

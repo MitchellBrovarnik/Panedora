@@ -324,10 +324,14 @@ function showArchive(history, root) {
     reload();
 }
 
+const RECAP_WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const recapHourLabel = hour => `${String(hour % 24).padStart(2, '0')}:00`;
+
 // One pass over the archive. The aggregate retains counts, not individual plays.
 function recap(year) {
     const artists = new Map(), tracks = new Map(), stations = new Map(), first = new Map();
     const hours = Array(24).fill(0);
+    const weekdays = Array(7).fill(0);
     let plays = 0, seconds = 0, previous = 0;
     const add = (map, key) => { if (key) map.set(key, (map.get(key) || 0) + 1); };
     const rank = map => [...map].sort((a,b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0,5);
@@ -339,6 +343,7 @@ function recap(year) {
             if (year && y !== year) return;
             seconds += row.seconds;
             hours[date.getHours()] += row.seconds;
+            weekdays[(date.getDay() + 6) % 7] += row.seconds;
             if (row.seconds < 10) return;
             plays++;
             add(artists, row.artist);
@@ -350,7 +355,7 @@ function recap(year) {
             const debut = new Map([...artists].filter(([artist]) => first.get(artist) === year));
             return { plays, minutes: Math.round(seconds / 60), previous: Math.round(previous / 60),
                 artists: rank(artists), songs: rank(tracks), stations: rank(stations), discovery: rank(debut)[0]?.[0],
-                unique: tracks.size, hours, peak, personality: peak < 5 || peak >= 22 ? 'Night owl' :
+                unique: tracks.size, hours, weekdays, peak, personality: peak < 5 || peak >= 22 ? 'Night owl' :
                     peak < 10 ? 'Early bird' : peak < 17 ? 'Daytime listener' : 'Evening listener' };
         }
     };
@@ -384,7 +389,7 @@ function downloadRecap(year, stats) {
     line(stats.personality + '    ·    ' + stats.unique + ' different songs', 536, 38);
     let y = 670;
     for (const [label, value] of [['TOP ARTIST', stats.artists[0]?.[0]], ['TOP SONG', stats.songs[0]?.[0]],
-        ['MOST PLAYED SOURCE', stats.stations[0]?.[0]], ['FIRST HEARD THIS YEAR', stats.discovery]]) {
+        ['MOST PLAYED SOURCE', stats.stations[0]?.[0]], ['TOP NEW ARTIST', stats.discovery]]) {
         if (!value) continue;
         ctx.globalAlpha = .68;
         line(label, y, 26);
@@ -398,15 +403,14 @@ function downloadRecap(year, stats) {
     link.click();
 }
 
-function renderRecapHours(chart, hours, peak) {
-    const hourLabel = hour => `${String(hour % 24).padStart(2, '0')}:00`;
-    const peakSeconds = Math.max(1, ...hours);
+function renderRecapBars(chart, values, labels, peak) {
+    const peakSeconds = Math.max(1, values[peak]);
     const tooltip = document.createElement('div');
-    tooltip.className = 'recap-hours-tooltip';
+    tooltip.className = 'recap-chart-tooltip';
     tooltip.setAttribute('aria-hidden', 'true');
     tooltip.innerHTML = '<strong></strong><span></span>';
     tooltip.hidden = true;
-    const [tooltipHour, tooltipDuration] = tooltip.children;
+    const [tooltipLabel, tooltipDuration] = tooltip.children;
     let hovered, focused, active;
 
     function updateTooltip() {
@@ -418,7 +422,7 @@ function renderRecapHours(chart, hours, peak) {
         if (!bar) return;
 
         bar.setAttribute('data-highlighted', '');
-        tooltipHour.textContent = bar.dataset.hour;
+        tooltipLabel.textContent = bar.dataset.period;
         tooltipDuration.textContent = bar.dataset.duration;
         const center = bar.offsetLeft + bar.offsetWidth / 2;
         const half = tooltip.offsetWidth / 2;
@@ -426,21 +430,21 @@ function renderRecapHours(chart, hours, peak) {
         tooltip.style.bottom = `calc(${bar.firstElementChild.style.height} + 8px)`;
     }
 
-    const bars = hours.map((seconds, hour) => {
+    const bars = values.map((seconds, index) => {
         const bar = document.createElement('button');
         bar.type = 'button';
-        bar.className = 'recap-hour';
-        bar.tabIndex = hour === peak ? 0 : -1;
-        bar.dataset.hour = `${hourLabel(hour)}–${hourLabel(hour + 1)}`;
+        bar.className = 'recap-bar';
+        bar.tabIndex = index === peak ? 0 : -1;
+        bar.dataset.period = labels[index];
         const wholeHours = Math.floor(seconds / 3600);
         const minutes = Math.floor(seconds / 60) % 60;
         const remainder = seconds % 60;
         const duration = [wholeHours && `${wholeHours} hr`, minutes && `${minutes} min`,
             remainder && `${remainder} sec`].filter(Boolean).join(' ');
         bar.dataset.duration = duration ? `${duration} listened` : 'No listening';
-        bar.setAttribute('aria-label', `${bar.dataset.hour}, ${bar.dataset.duration}`);
+        bar.setAttribute('aria-label', `${bar.dataset.period}, ${bar.dataset.duration}`);
         const fill = document.createElement('span');
-        fill.className = 'recap-hour-fill';
+        fill.className = 'recap-bar-fill';
         fill.style.height = `${Math.max(3, 100 * seconds / peakSeconds)}%`;
         bar.append(fill);
 
@@ -452,14 +456,14 @@ function renderRecapHours(chart, hours, peak) {
             if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
             event.preventDefault();
             const step = event.key === 'ArrowLeft' ? -1 : 1;
-            const next = bars[(hour + step + hours.length) % hours.length];
-            chart.querySelector('.recap-hour[tabindex="0"]').tabIndex = -1;
+            const next = bars[(index + step + values.length) % values.length];
+            chart.querySelector('.recap-bar[tabindex="0"]').tabIndex = -1;
             next.tabIndex = 0;
             next.focus();
         });
         return bar;
     });
-    chart.append(...bars, tooltip);
+    chart.replaceChildren(...bars, tooltip);
 }
 
 function archiveInsights(history, root, find, valid) {
@@ -477,6 +481,7 @@ function archiveInsights(history, root, find, valid) {
     const views = tabs.querySelectorAll('[data-view]');
     const yearPicker = find('year-picker');
     let active, revision = 0;
+    let chartGrouping = 'hour';
     async function display(view) {
         const run = ++revision;
         active = view;
@@ -494,22 +499,54 @@ function archiveInsights(history, root, find, valid) {
         });
         if (!valid() || revision !== run) return;
         const data = tally.result();
-        if (!data.plays) {
-            panel.textContent = 'No saved plays of at least ten seconds for this period.';
+        if (!data.hours.some(Boolean)) {
+            panel.textContent = 'No listening time saved for this period.';
             return;
         }
-        const peak = String(data.peak).padStart(2,'0') + ':00';
         panel.innerHTML = `<div class="recap-hero">
           <p>${target ? 'PANEDORA WRAPPED　/　' + target : 'ALL SAVED HISTORY'}</p>
           <h2>${data.minutes.toLocaleString()} minutes</h2>
           <p>${data.plays.toLocaleString()} plays · ${data.unique.toLocaleString()} songs · ${data.personality}</p>
           ${data.previous ? '<p>' + data.previous.toLocaleString() + ' minutes recorded the previous year</p>' : ''}
           ${target ? '<button class="shortcut-button archive-save-recap" type="button">Save recap as PNG</button>' : ''}</div>
-          <h3>Listening by hour · busiest at ${peak}</h3>
-          <div class="recap-hours" role="group" aria-label="Listening by hour"></div><div class="recap-lists"></div>
-          <p class="settings-description">Based only on saved history. Rankings count plays of at least 10 seconds. Times are grouped by the hour playback began. Partial years may have fewer plays.</p>`;
-        panel.querySelector('button')?.addEventListener('click', () => downloadRecap(target,data));
-        renderRecapHours(panel.querySelector('.recap-hours'), data.hours, data.peak);
+          <div class="recap-chart-header">
+            <h3></h3>
+            <div class="archive-views" role="group" aria-label="Group listening time by">
+              <button type="button" data-grouping="hour">Hour of day</button>
+              <button type="button" data-grouping="weekday">Day of week</button>
+            </div>
+          </div>
+          <div class="recap-chart">
+            <div class="recap-bars" role="group"></div>
+            <div class="recap-weekdays" aria-hidden="true">${RECAP_WEEKDAYS.map(day => `<span>${day.slice(0, 3)}</span>`).join('')}</div>
+          </div>
+          <div class="recap-lists"></div>
+          <p class="settings-description">Only listening saved on this device is included. Plays count toward rankings after 10 seconds. The chart credits listening time to the hour or weekday each song started.${target ? ' A year may be incomplete if you started saving history partway through it, or if older plays expired or were cleared.' : ''}</p>`;
+        panel.querySelector('.archive-save-recap')?.addEventListener('click', () => downloadRecap(target, data));
+        const chartHeader = panel.querySelector('.recap-chart-header h3');
+        const chart = panel.querySelector('.recap-bars');
+        const weekdayLabels = panel.querySelector('.recap-weekdays');
+        const groupingButtons = panel.querySelectorAll('[data-grouping]');
+        const renderChart = () => {
+            const byWeekday = chartGrouping === 'weekday';
+            const values = byWeekday ? data.weekdays : data.hours;
+            const labels = byWeekday ? RECAP_WEEKDAYS : data.hours.map((_, hour) => `${recapHourLabel(hour)}–${recapHourLabel(hour + 1)}`);
+            const peak = byWeekday ? values.indexOf(Math.max(...values)) : data.peak;
+            const title = byWeekday ? 'Listening by day of week' : 'Listening by hour';
+            chartHeader.textContent = `${title} · busiest ${byWeekday ? `on ${labels[peak]}` : `at ${recapHourLabel(peak)}`}`;
+            chart.setAttribute('aria-label', title);
+            weekdayLabels.hidden = !byWeekday;
+            for (const button of groupingButtons) button.setAttribute('aria-pressed', String(button.dataset.grouping === chartGrouping));
+            renderRecapBars(chart, values, labels, peak);
+        };
+        for (const button of groupingButtons) {
+            button.onclick = () => {
+                if (chartGrouping === button.dataset.grouping) return;
+                chartGrouping = button.dataset.grouping;
+                renderChart();
+            };
+        }
+        renderChart();
         for (const [title, list] of [['Artists',data.artists],['Songs',data.songs],['Sources',data.stations]]) {
             const column = document.createElement('section');
             const header = document.createElement('h3');
@@ -524,7 +561,7 @@ function archiveInsights(history, root, find, valid) {
         }
         if (target && data.discovery) {
             const note = document.createElement('p');
-            note.textContent = 'Top artist first recorded in ' + target + ' · ' + data.discovery;
+            note.textContent = 'Most-played artist first saved in ' + target + ' · ' + data.discovery;
             panel.querySelector('.recap-hero').append(note);
         }
     }
