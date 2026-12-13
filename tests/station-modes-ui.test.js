@@ -1250,6 +1250,10 @@ test('F11 keeps playback in one window, opens panels, and restores the prior pag
     openPanel('library');
     assert.equal(d.activeElement, node('library-filter'));
     ui.update({ trackToken:'different', track:'New song', stationLoading:false });
+    assert.equal(ui.state.currentPage, 'library');
+    w.api.content.playShuffle = async () => ({success:true});
+    node('library-shuffle-card').click();
+    await tick();
     assert.equal(ui.state.currentPage, 'nowplaying');
     assert.equal(node('np-large-title').textContent, 'New song');
     const select = node('stage-nav').querySelector('select');

@@ -3707,7 +3707,13 @@ body[data-stage] .main-content { width:100%; flex:1; background:transparent; bor
 body[data-stage] .main-scroll { position:relative; padding:0; }
 body[data-stage] .player-footer { width:100%; transition:background .4s; }
 body[data-stage] .now-playing :is(.now-playing-art,.now-playing-info) { pointer-events:none; }
-body[data-stage] .now-playing-page { padding:0; }
+/* Give the transformed page a definite height even when all artwork is absolutely positioned. */
+body[data-stage]:is([data-panel=""],[data-panel="details"]) #page-content { height:100%; }
+body[data-stage] .now-playing-page { padding:0; position:relative; }
+body[data-stage] .player-footer { flex-shrink:0; }
+@media (max-height:700px) {
+    body[data-stage] .np-left .np-artwork { width:min(36vh,38vw); height:min(36vh,38vw); }
+}
 body[data-stage] .np-content { align-items:center; }
 body[data-stage] .np-left { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:78vw; max-width:none; }
 body[data-stage] .np-artwork { width:min(46vh,38vw); height:min(46vh,38vw); margin-bottom:2vh; }

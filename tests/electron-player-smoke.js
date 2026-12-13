@@ -1231,6 +1231,17 @@ app.whenReady().then(async () => {
     assert.equal(calls.some(c => c.path.includes('interactiveradio')), false, 'Modes load only in the expanded view');
     await run("document.getElementById('now-playing-art').click()");
     await waitFor(() => run("document.getElementById('np-mode-select')?.value === '0'"), 'mode list');
+    // Measure the actual CSS in Chromium without depending on a fullscreen window manager in CI.
+    await run("document.body.dataset.stage = 'cinema'; document.body.dataset.panel = ''");
+    await capture('immersive-cinema');
+    assert.equal(await run(`(() => {
+        const frame = document.getElementById('main-scroll').getBoundingClientRect();
+        const art = document.querySelector('.np-artwork').getBoundingClientRect();
+        const center = document.querySelector('.np-left').getBoundingClientRect();
+        return art.height > 0 && art.top >= frame.top && art.bottom <= frame.bottom &&
+            Math.abs(center.top + center.height / 2 - frame.top - frame.height / 2) < 2;
+    })()`), true, 'Immersive artwork fits inside the centered listening surface');
+    await run("delete document.body.dataset.stage; delete document.body.dataset.panel");
     const footerThumbsHidden = () => run("getComputedStyle(document.getElementById('mini-thumbs')).display === 'none'");
     assert.equal(await footerThumbsHidden(), true, 'Expanded player hides duplicate bottom-bar thumbs');
     await run('window.api.window.toggleMini()');

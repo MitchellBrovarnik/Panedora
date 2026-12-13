@@ -608,7 +608,7 @@ function renderSearchPage() {
     });
     const play = async item => {
         try {
-            const result = await window.api.content.playItem(item);
+            const result = await returnAfterSelection(window.api.content.playItem(item));
             if (result?.error) showErrorToast(result.error);
         } catch { showErrorToast('Could not play this selection. Please try again.'); }
     };
@@ -718,7 +718,7 @@ function renderLibraryPage() {
     const shuffleCard = document.getElementById('library-shuffle-card');
     if (shuffleCard) {
         shuffleCard.addEventListener('click', async () => {
-            const result = await window.api.content.playShuffle();
+            const result = await returnAfterSelection(window.api.content.playShuffle());
             if (result && result.error) {
                 alert('Failed to shuffle stations: ' + result.error);
             }
@@ -1737,15 +1737,24 @@ function refreshImmersive() {
     const state = AppState.playerState;
     const mode = state.stationModes?.modes?.find(m => m.id === state.stationModes.currentModeId);
     immersive.station.textContent = [state.stationName || state.album || 'Panedora', mode?.name].filter(Boolean).join('  ·  ');
-    if (immersive.browsing && !state.stationLoading && state.trackToken &&
-        immersive.before !== state.trackToken) showImmersiveLayout();
+}
+
+// A natural track change should never dismiss a search in progress.
+function returnAfterSelection(request) {
+    const panel = immersive?.panelToken;
+    if (panel) Promise.resolve(request).then(result => {
+        if (immersive?.panelToken === panel && !result?.error && result?.success !== false) {
+            showImmersiveLayout();
+        }
+    }, () => {});
+    return request;
 }
 
 function showImmersiveLayout(panel = '') {
     const view = immersive;
     if (!view) return;
     view.browsing = panel;
-    view.before = AppState.playerState.trackToken;
+    view.panelToken = ['library', 'search'].includes(panel) ? {} : null;
     document.body.dataset.panel = panel;
     for (const button of view.bar.querySelectorAll("[data-open]")) {
         button.dataset.label ||= button.textContent;
@@ -3061,7 +3070,7 @@ function playStation(station) {
         if (AppState.currentPage === 'home') updateHomeGrids();
     }
 
-    window.api.content.playItem(station);
+    returnAfterSelection(window.api.content.playItem(station));
 }
 
 // Search with debounce
