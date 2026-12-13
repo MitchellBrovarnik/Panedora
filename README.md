@@ -36,7 +36,7 @@ Panedora is designed to provide the absolute best desktop listening experience f
 
 ### Immersive Glassmorphism Design
 *   **Theme-Driven Aesthetic:** The entire app background, accent colors, glows, and gradients are controlled by CSS custom properties that update at runtime. The look of the app is completely determined by whichever theme you have selected — there is no single fixed color scheme.
-*   **9 Built-In Themes:** Choose from Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, and Adaptive (Dynamic). Themes set the app’s background and accent palette.
+*   **10 Built-In Themes:** Choose from Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, Adaptive (Dynamic), and Adaptive+ (Experimental). Adaptive+ uses the artwork’s dominant color and a second color or shade across the background, sidebar, cards, player, Waves and visualizers. Static keeps the artwork colors without animation. Themes set the app’s background and accent palette.
 *   **Adaptive (Dynamic) Theme.** Panedora samples the current track’s artwork and uses it to update the interface accent as songs change.
 *   **Frosted Glass Panels:** The side navigation and footer player bar render as floating, translucent islands using `backdrop-filter: blur()` on a fully transparent Electron window.
 *   **Detached Navigation & Player:** The sidebar and footer player render as separate floating panels with gap spacing between them, giving the interface a premium, native-app feel.
@@ -62,19 +62,20 @@ Your selected effect is saved and restored automatically on next launch.
 ### Enhanced Player Experience
 *   **High-Quality Audio:** The client requests the `aacplus` (HE-AAC) streaming format, ensuring a clear and consistent listening experience.
 *   **Seamless Playback Controls:** Standard controls (Play, Pause, Skip, Previous) integrated cleanly into a floating player footer. The previous button intelligently restarts the current track if you are more than a few seconds in, mirroring natural playback behavior.
+*   **Immersive player.** Choose Fullscreen in Now Playing or press F11. Cinematic shows a large clock above the cover, with playback, seeking and volume below. Cinematic with Lyrics places the lyrics beside the cover. Both keep your chosen background effect. Search, switch stations or open Tune & recent without leaving fullscreen. Esc returns from a panel to the player. Press Esc again or F11 to leave.
 *   **Mini Player.** Keep playback controls, artwork, and feedback within reach in a floating bar that stays on top of other windows. Enable **Settings → Panedora Settings → Use legacy miniplayer** for a taller, artwork-first layout the next time you open it.
 *   **Volume normalization.** Enable **Settings → Playback → Normalize volume (Experimental)** to turn down louder tracks as they play. It’s off by default, and the level can take a few seconds to settle after a track change.
 *   **Keyboard shortcuts.** Built-in media keys control play/pause and previous/next track. In **Settings → Keyboard Shortcuts**, you can add custom bindings for those controls and for thumbs up and thumbs down. **Work in background** is on by default and lets custom shortcuts work while another app has focus.
 *   **Song change notifications.** Turn on **Settings → Notifications → Song change notifications** for silent desktop notifications when a new track starts while the app is in the background. A visible always-on-top mini player suppresses these notifications.
-*   **Lyrics Button:** A dedicated lyrics toggle in the player footer fetches and displays time-coded, auto-scrolling lyrics overlaid on the Now Playing page.
+*   **Lyrics Button:** Show lyrics on Now Playing. Timed lyrics highlight and scroll with playback. When only plain text is available, scroll manually.
 *   **Lyrics Highlight Styles:** Choose how the active lyric line is highlighted — Text Glow (scaled, glowing text), Pill Box (a tightly padded container border), or Full Line (a full-width background block).
 
 ### Intelligent Feedback & History System
-*   **Reactive Feedback:** Large, interactive Like (Thumbs Up) and Dislike (Thumbs Down) buttons on the Now Playing page feature dynamic visual states and synchronize directly with the Pandora API.
+*   **Reactive Feedback:** Thumbs Up and Thumbs Down tune the station you’re listening to. Panedora hides them when playing a song or album on demand.
 *   **Smart Toggling:** Clicking an already-active feedback button calls the Pandora API to delete the feedback preference, rather than just toggling a local UI state.
 *   **Colorblind mode.** Choose **Settings → Accessibility → Colorblind mode** to adjust the thumbs-up and thumbs-down indicators independently of the selected theme.
 *   **Recently Played.** The Now Playing panel shows up to 20 tracks from the current session, with artwork and feedback status.
-*   **History.** Use the sidebar clock to enable local history for 30, 90 or 365 days or indefinitely. Off by default. Search, filter by station or date, export JSON or clear the archive. It stores metadata and approximate listening time in a separate IndexedDB database for each login. This survives sign-out and is accessible to anyone with access to your local profile. It excludes audio, credentials and playback tokens.
+*   **History.** Use the sidebar clock to enable local history for 30, 90 or 365 days or indefinitely. Off by default. Search, filter by station or time range, export JSON or clear the archive. It stores metadata and approximate listening time in a separate IndexedDB database for each login. This survives sign-out and is accessible to anyone with access to your local profile. It excludes audio, credentials and playback tokens.
 *   **Undo Dislike:** If you dislike a song (which automatically skips it), you can find it in your history panel and click the "Undo" button to instantly remove the negative feedback via the Pandora API, returning the track to your rotation.
 *   **Live Synchronization:** The history list updates in real time as songs change or feedback is toggled, with no manual page refresh required.
 
