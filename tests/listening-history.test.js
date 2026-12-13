@@ -2,8 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
+const { JSDOM } = require('jsdom');
+const source = fs.readFileSync('listening-history.js', 'utf8');
 const { ListeningHistory, historyMatches } = vm.runInNewContext(
-    fs.readFileSync('listening-history.js', 'utf8') + '\n({ListeningHistory,historyMatches})',
+    source + '\n({ListeningHistory,historyMatches})',
     { crypto:require('node:crypto') });
 
 test('record only opt-in metadata, isolate plays and exclude pauses and jumps', () => {
@@ -23,8 +25,8 @@ test('record only opt-in metadata, isolate plays and exclude pauses and jumps', 
     h.sample({...s, trackToken:'another'}, 0, 11000);
     assert.equal(saved.at(-2).seconds,5);
     assert.notEqual(saved.at(-2).id, saved.at(-1).id);
-    assert.ok(historyMatches(saved[0], 'peggy', '', 'radio'));
-    assert.ok(!historyMatches(saved[0], 'peggy', '', 'shuffle'));
+    assert.ok(historyMatches(saved[0], 'peggy', 'radio'));
+    assert.ok(!historyMatches(saved[0], 'peggy', 'shuffle'));
     assert.ok(!JSON.stringify(saved).includes('private'));
 });
 
@@ -40,4 +42,159 @@ test('Wrapped separates years, ignores short skips in charts, and finds new arti
     assert.equal(summary.minutes,4);
     assert.equal(summary.personality,'Night owl');
     assert.equal(summary.discovery,'A');
+});
+
+test('History confirms retention and deletion inside the app and only applies accepted actions', async t => {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    window.confirm = () => assert.fail('History must not block the renderer with window.confirm');
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.close = function (value) {
+        this.open = false;
+        if (value !== undefined) this.returnValue = value;
+        this.dispatchEvent(new window.Event('close'));
+    };
+    const showArchive = window.eval(source + '\nshowArchive');
+    const root = window.document.querySelector('main');
+    const changes = [];
+    const history = {
+        days: '365',
+        scan: async () => {},
+        configure: async days => { changes.push(days); history.days = days; },
+        clear: async () => { changes.push('clear'); },
+        error: error => assert.fail(error)
+    };
+    showArchive(history, root);
+    const days = root.querySelector('#archive-days');
+    const dialog = root.querySelector('#archive-confirm');
+    const choose = value => {
+        days.click();
+        root.querySelector(`#archive-days-menu [value="${value}"]`).click();
+    };
+
+    choose('30');
+    assert.equal(dialog.open, true);
+    assert.match(dialog.textContent, /older than 30 days/);
+    assert.equal(days.value, '365');
+    dialog.close('cancel');
+    assert.deepEqual(changes, []);
+
+    choose('30');
+    dialog.close('confirm');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(days.value, '30');
+    assert.deepEqual(changes, ['30']);
+
+    const clear = root.querySelector('#archive-clear');
+    clear.click();
+    assert.match(dialog.textContent, /permanently deletes/);
+    dialog.close(); // Escape closes the dialog without a return value.
+    assert.deepEqual(changes, ['30']);
+    clear.click();
+    dialog.close('confirm');
+    assert.deepEqual(changes, ['30', 'clear']);
+
+    choose('off');
+    assert.equal(dialog.open, false);
+    assert.deepEqual(changes, ['30', 'clear', 'off']);
+});
+
+test('History filters by the themed time presets and supports keyboard navigation', async t => {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    const now = new window.Date(2026, 11, 13, 12).getTime();
+    window.Date.now = () => now;
+    const time = (title, hoursAgo) => ({ title, artist: '', album: '', station: 'Radio', started: now - hoursAgo * 3600000 });
+    const records = [time('Latest', 1), time('Yesterday', 24), time('Five days ago', 120),
+        time('Three weeks ago', 504), time('Last year', 8760)];
+    const root = window.document.querySelector('main');
+    window.eval(source + '\nshowArchive')({
+        days: 'forever',
+        scan: async visit => {
+            for (const row of records) if (visit(row) === false) break;
+        },
+        error: error => assert.fail(error)
+    }, root);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const results = () => [...root.querySelectorAll('.archive-row span:nth-child(2)')].map(row => row.textContent);
+    const range = root.querySelector('#archive-range');
+    const menu = root.querySelector('#archive-range-menu');
+    const options = [...menu.querySelectorAll('[role="option"]')];
+    const key = key => window.document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+
+    await settle();
+    assert.deepEqual(results(), records.map(row => row.title));
+    assert.equal(root.querySelector('input[type="date"]'), null);
+    assert.equal(menu.hidden, true);
+    for (const [index, count] of [[1, 2], [2, 3], [3, 4]]) {
+        range.click();
+        assert.equal(menu.hidden, false);
+        assert.equal(window.document.activeElement, options[index - 1]);
+        key('ArrowDown');
+        assert.equal(window.document.activeElement, options[index]);
+        options[index].click();
+        await settle();
+        assert.deepEqual(results(), records.slice(0, count).map(row => row.title));
+        assert.equal(options[index].getAttribute('aria-selected'), 'true');
+        assert.equal(range.textContent.trim(), options[index].textContent.trim());
+        assert.equal(menu.hidden, true);
+        assert.equal(window.document.activeElement, range);
+    }
+
+    range.click();
+    key('Home');
+    assert.equal(window.document.activeElement, options[0]);
+    key('Escape');
+    assert.equal(menu.hidden, true);
+    assert.equal(options[3].getAttribute('aria-selected'), 'true');
+    assert.equal(window.document.activeElement, range);
+
+    range.click();
+    root.querySelector('input[type="search"]').focus();
+    assert.equal(menu.hidden, true);
+
+    range.click();
+    options[0].click();
+    await settle();
+    assert.deepEqual(results(), records.map(row => row.title));
+});
+
+test('Wrapped uses the themed year menu and displays the selected recap', async t => {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    const RealDate = window.Date;
+    window.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [2027, 5, 1])); }
+    };
+    const track = (year, title, seconds) => ({ title, artist: title, album: '', station: 'Radio', seconds,
+        started: new RealDate(year, 4, 22, 23).getTime() });
+    const tracks = [track(2027, 'Current artist', 180), track(2026, 'Previous artist', 60)];
+    const root = window.document.querySelector('main');
+    window.eval(source + '\nshowArchive')({ days: 'forever', scan: async visit => tracks.forEach(visit),
+        error: error => assert.fail(error) }, root);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const year = root.querySelector('#archive-year');
+    const panel = root.querySelector('#archive-recap');
+    assert.equal(year.parentElement.hidden, true);
+
+    root.querySelector('[data-view="stats"]').click();
+    await settle();
+    assert.match(panel.textContent, /4 minutes/);
+    assert.equal(year.parentElement.hidden, true);
+
+    const wrapped = root.querySelector('[data-view="wrapped"]');
+    wrapped.click();
+    await settle();
+    assert.equal(wrapped.getAttribute('aria-pressed'), 'true');
+    assert.equal(year.parentElement.hidden, false);
+    assert.match(panel.textContent, /3 minutes/);
+    assert.equal(panel.querySelector('.archive-save-recap').textContent, 'Save recap as PNG');
+
+    year.click();
+    root.querySelector('#archive-year-menu [value="2026"]').click();
+    await settle();
+    assert.equal(year.value, '2026');
+    assert.match(panel.textContent, /1 minutes/);
+    assert.match(panel.textContent, /Previous artist/);
+    assert.doesNotMatch(panel.textContent, /Current artist/);
 });

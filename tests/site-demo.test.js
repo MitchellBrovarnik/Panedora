@@ -42,7 +42,7 @@ async function setup(t, reduced = false) {
         src.set.call(this, value); queueMicrotask(() => this.onload?.(new w.Event('load')));
     } });
     // Browser classic scripts share lexical bindings. Evaluate together here too.
-    w.eval(read('docs/demo/app.js') + '\n' + read('docs/demo/demo.js') + '\nwindow.demoTest = { AppState, THEMES, BG_EFFECTS, renderPage, applyBgEffect, seekToFraction };');
+    w.eval(read('docs/demo/app.js') + '\n' + read('docs/demo/demo.js') + '\nwindow.demoTest = { AppState, THEMES, BG_EFFECTS, artworkPalette, renderPage, applyBgEffect, seekToFraction };');
     await tick();
     return { w, document: w.document, messages, app: w.demoTest.AppState, get state() { return w.demoTest.AppState.playerState; }, api: w.demoTest,
         advance: n => { time += n; }, forbidden: () => forbidden, draws: () => draws };
@@ -143,8 +143,13 @@ test('Recently Played shows the newest songs first after skips, station switches
     const titles = () => Array.from(d.querySelectorAll('.np-history .history-title'), node => node.textContent);
     s.api.renderPage('nowplaying');
     await s.w.api.content.playItem({ type: 'station', id: 'evening-mix' });
+    const coverSelector = '.np-history [data-token="night-drive-0"] .history-art';
+    const firstCover = d.querySelector(coverSelector);
+    assert.ok(firstCover);
     await s.w.api.player.next();
     await s.w.api.player.next();
+    assert.equal(d.querySelector(coverSelector), firstCover);
+    assert.equal(d.getElementById('np-large-title').textContent, 'Window Seat');
     assert.deepEqual(titles(), ['Slow Motion', 'Last Light', 'After Hours']);
     await s.w.api.content.playItem({ type: 'station', id: 'focus' });
     const switched = ['Window Seat', 'Slow Motion', 'Last Light', 'After Hours'];
@@ -209,7 +214,7 @@ test('confirmed station removal immediately updates Library, Home, Search and th
 test('every app theme and effect is available, with silent simulated reactive movement', async t => {
     const s = await setup(t), d = s.document;
     s.api.renderPage('settings');
-    assert.equal(d.querySelectorAll('[data-theme]').length, 9);
+    assert.equal(d.querySelectorAll('[data-theme]').length, 10);
     assert.equal(d.querySelectorAll('[data-effect]').length, 10);
     for (const theme of Object.keys(s.api.THEMES)) {
         d.querySelector(`[data-theme="${theme}"]`).click(); await tick();
@@ -294,4 +299,37 @@ test('motion controls, hidden embeds and reduced-motion preferences stop animati
     assert.equal(r.document.getElementById('demo-motion').textContent, 'Play motion');
     r.document.getElementById('demo-motion').click();
     assert.equal(r.w.visualizer.isVisualizing, true, 'Visitors can explicitly opt in');
+});
+
+test('Adaptive+ samples separate colors and leaves fixed themes untouched', async t => {
+    const { w, document: d, api } = await setup(t);
+    api.renderPage('settings');
+    d.querySelector('[data-theme="adaptivePlus"]').click();
+    await tick();
+    const root = d.documentElement;
+    assert.ok(root.classList.contains('adaptive-plus'));
+    assert.match(root.style.getPropertyValue('--palette-a'), /^rgb/);
+    assert.notEqual(root.style.getPropertyValue('--palette-a'), root.style.getPropertyValue('--palette-b'));
+    d.querySelector('[data-theme="adaptive"]').click();
+    d.querySelector('[data-theme="ocean"]').click();
+    await tick();
+    assert.equal(w.localStorage.getItem('panedora-theme'), 'ocean');
+    assert.equal(root.style.getPropertyValue('--accent'), api.THEMES.ocean.vars['--accent']);
+    assert.ok(!root.classList.contains('adaptive-plus'));
+});
+
+test('Adaptive+ keeps dominant reds deep, uses nearby pinks and ignores transparent pixels', async t => {
+    const { api } = await setup(t);
+    const red = [217, 25, 40, 255], pink = [216, 81, 146, 255];
+    const pixels = new Uint8ClampedArray([
+        ...Array(32).fill([0, 255, 0, 0]).flat(), ...Array(14).fill(red).flat(), ...pink,
+        ...Array(40).fill([125, 125, 125, 255]).flat()
+    ]);
+    const [a, b] = api.artworkPalette(pixels);
+    assert.deepEqual([...a], red.slice(0, 3));
+    assert.deepEqual([...b], pink.slice(0, 3));
+    const [, shade] = api.artworkPalette(red);
+    assert.ok(shade[0] > shade[2] && shade[2] > shade[1], 'A single red gets another red shade');
+    const [dark, light] = api.artworkPalette([0, 0, 0, 255, 255, 255, 255, 255]);
+    assert.ok([dark, light].every(rgb => Math.max(...rgb) - Math.min(...rgb) < 50));
 });

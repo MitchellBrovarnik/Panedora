@@ -124,43 +124,127 @@ class ListeningHistory {
     }
 }
 
-function historyMatches(row, query, day, station) {
+function historyMatches(row, query, station) {
     return (!query || [row.title, row.artist, row.album].some(value => value.toLowerCase().includes(query))) &&
-        (!station || row.station.toLowerCase().includes(station)) &&
-        (!day || new Date(row.started).toDateString() === new Date(day + 'T12:00:00').toDateString());
+        (!station || row.station.toLowerCase().includes(station));
+}
+
+function archivePicker(id, label, choices) {
+    return `<div class="archive-picker station-mode-picker" id="archive-${id}-picker">
+        <button class="station-mode-select" id="archive-${id}" type="button"
+          aria-haspopup="listbox" aria-expanded="false" aria-controls="archive-${id}-menu">
+          <span></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="station-mode-menu" id="archive-${id}-menu" role="listbox" aria-label="${label}" hidden>
+          ${choices.map(([value, name]) => `<button class="station-mode-option" type="button" role="option" tabindex="-1"
+            value="${value}"><span class="station-mode-option-name">${name}</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+          </button>`).join('')}
+        </div>
+      </div>`;
+}
+
+function bindArchivePicker(picker, initialValue, onSelect) {
+    const trigger = picker.querySelector('.station-mode-select');
+    const menu = picker.querySelector('[role="listbox"]');
+    const options = [...menu.querySelectorAll('[role="option"]')];
+    let selected;
+    const setValue = value => {
+        selected = options.find(option => option.value === String(value)) || options[0];
+        for (const option of options) option.setAttribute('aria-selected', String(option === selected));
+        const name = selected.querySelector('.station-mode-option-name').textContent;
+        trigger.value = selected.value;
+        trigger.querySelector('span').textContent = name;
+        trigger.setAttribute('aria-label', `${menu.getAttribute('aria-label')}, ${name}`);
+    };
+    const setOpen = open => {
+        menu.hidden = !open;
+        trigger.setAttribute('aria-expanded', String(open));
+        if (open) selected.focus({ preventScroll: true });
+    };
+    const close = () => {
+        trigger.focus({ preventScroll: true });
+        setOpen(false);
+    };
+    setValue(initialValue);
+    trigger.onclick = () => setOpen(menu.hidden);
+    picker.addEventListener('focusout', event => {
+        if (!picker.contains(event.relatedTarget)) setOpen(false);
+    });
+    picker.onkeydown = event => {
+        if (event.key === 'Escape' && !menu.hidden) {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault();
+            if (menu.hidden) {
+                setOpen(true);
+                return;
+            }
+            const index = options.indexOf(document.activeElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+                : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+            options[next].focus();
+        }
+    };
+    for (const option of options) {
+        option.onclick = () => {
+            close();
+            if (option === selected) return;
+            setValue(option.value);
+            onSelect(option.value);
+        };
+    }
+    return setValue;
 }
 
 function showArchive(history, root) {
+    const ranges = [[0, 'All time'], [24, 'Last 24 hours'], [168, 'Last 7 days'], [720, 'Last 30 days']];
+    const retention = [['off', 'Off'], [30, '30 days'], [90, '90 days'], [365, '1 year'], ['forever', 'Forever']];
     root.innerHTML = `<h1>History</h1>
         <div class="archive-tools">
-          <label>Save on this device <select id="archive-days">
-          <option value="off">Off</option><option value="30">30 days</option><option value="90">90 days</option>
-          <option value="365">1 year</option><option value="forever">Forever</option></select></label>
-          <button class="shortcut-button" id="archive-export">Export JSON</button>
-          <button class="shortcut-button" id="archive-clear">Clear history</button>
+          <div class="archive-retention">Save on this device ${archivePicker('days', 'Save on this device', retention)}</div>
+          <button class="shortcut-button" id="archive-export" type="button">Export JSON</button>
+          <button class="shortcut-button" id="archive-clear" type="button">Clear history</button>
         </div>
         <p class="settings-description">Listening history stays on this device after sign-out. Turning it off stops recording. Shorter retention deletes older entries.</p>
         <div id="archive-tabs"></div>
         <section id="archive-list"><div class="archive-tools">
           <input type="search" placeholder="Song, artist or album" aria-label="Search history">
           <input type="search" placeholder="Station" aria-label="Filter by station">
-          <input type="date" aria-label="Date played"></div>
+          ${archivePicker('range', 'Filter history by time', ranges)}
+          </div>
           <div id="archive-rows"></div>
-          <button id="archive-more" class="shortcut-button" hidden>Show more</button>
-        </section>`;
+          <button id="archive-more" class="shortcut-button" type="button" hidden>Show more</button>
+        </section>
+        <dialog class="stream-dialog" id="archive-confirm" aria-labelledby="archive-confirm-title" aria-describedby="archive-confirm-description">
+          <div class="stream-dialog-copy">
+            <h2 id="archive-confirm-title"></h2>
+            <p id="archive-confirm-description"></p>
+          </div>
+          <form method="dialog" class="stream-dialog-actions">
+            <button class="stream-dialog-secondary" type="submit" value="cancel" autofocus>Cancel</button>
+            <button class="station-remove-confirm" id="archive-confirm-action" type="submit" value="confirm"></button>
+          </form>
+        </dialog>`;
     const find = id => root.querySelector('#archive-' + id);
-    const [search, station, date] = root.querySelectorAll('#archive-list input');
-    const days = find('days'), rows = find('rows'), more = find('more');
+    const [search, station] = root.querySelectorAll('#archive-list input[type="search"]');
+    const range = find('range'), rows = find('rows'), more = find('more');
+    const confirmation = find('confirm');
     let revision = 0, limit = 50;
     const valid = () => !history.closed && root.contains(rows);
     const refresh = async () => {
         if (!valid()) return;
         const current = ++revision;
         const query = search.value.trim().toLowerCase(), filter = station.value.trim().toLowerCase();
+        const hours = Number(range.value);
+        const cutoff = hours > 0 ? Date.now() - hours * 3600000 : -Infinity;
         const results = [];
         await history.scan(row => {
-            if (revision !== current || !valid()) return false;
-            if (historyMatches(row, query, date.value, filter)) results.push(row);
+            if (revision !== current || !valid() || row.started < cutoff) return false;
+            if (historyMatches(row, query, filter)) results.push(row);
             return results.length <= limit;
         });
         if (revision !== current || !valid()) return;
@@ -190,19 +274,40 @@ function showArchive(history, root) {
     };
     const updateInsights = archiveInsights(history, root, find, valid);
     const reload = () => { updateInsights(); refresh().catch(history.error); };
+    const refilter = () => { limit = 50; reload(); };
+    let confirmAction;
+    const ask = (title, description, label, action) => {
+        if (confirmAction) return;
+        find('confirm-title').textContent = title;
+        find('confirm-description').textContent = description;
+        find('confirm-action').textContent = label;
+        confirmAction = action;
+        confirmation.returnValue = '';
+        confirmation.showModal();
+    };
+    confirmation.onclose = () => {
+        const action = confirmAction;
+        confirmAction = null;
+        if (action && confirmation.returnValue === 'confirm' && valid()) action();
+    };
     history.changed = reload;
     more.onclick = () => { limit += 50; reload(); };
-    for (const input of [search, station, date]) input.oninput = () => { limit = 50; reload(); };
-    days.value = history.days;
-    days.onchange = () => {
-        if (Number(days.value) && !confirm('Delete listening history older than ' + days.value + ' days?')) {
-            days.value = history.days;
-            return;
+    for (const input of [search, station]) input.oninput = refilter;
+    bindArchivePicker(find('range-picker'), 0, refilter);
+    const setRetention = bindArchivePicker(find('days-picker'), history.days, requested => {
+        const apply = () => history.configure(requested).then(reload).catch(history.error).finally(() => {
+            setRetention(history.days);
+        });
+        if (Number(requested)) {
+            setRetention(history.days);
+            ask('Change history retention?', `Plays older than ${requested} days will be deleted from this device.`, 'Change retention', apply);
+        } else {
+            apply();
         }
-        history.configure(days.value).then(reload).catch(history.error);
-    };
+    });
     find('clear').onclick = () => {
-        if (confirm('Permanently clear this account’s local listening history?')) history.clear().then(reload).catch(history.error);
+        ask('Clear listening history?', 'This permanently deletes this account’s listening history from this device.',
+            'Clear history', () => history.clear().then(reload).catch(history.error));
     };
     find('export').onclick = async () => {
         try {
@@ -298,24 +403,26 @@ function archiveInsights(history, root, find, valid) {
     const panel = document.createElement('section');
     panel.id = 'archive-recap';
     root.append(panel);
-    tabs.innerHTML = `<button class="shortcut-button" data-view="list">History</button>
-        <button class="shortcut-button" data-view="stats">Statistics</button>
-        <button class="shortcut-button" data-view="wrapped">Wrapped</button>
-        <select aria-label="Recap year" hidden></select>`;
-    const select = tabs.querySelector('select');
     const year = new Date().getFullYear();
-    for (let y = year; y >= 2026; --y) select.add(new Option(y,y));
+    const years = Array.from({ length: Math.max(1, year - 2026 + 1) }, (_, offset) => [year - offset, year - offset]);
+    tabs.innerHTML = `<div class="archive-views" role="group" aria-label="History views">
+        <button type="button" data-view="list">History</button>
+        <button type="button" data-view="stats">Statistics</button>
+        <button type="button" data-view="wrapped">Wrapped</button>
+      </div>${archivePicker('year', 'Recap year', years)}`;
+    const views = tabs.querySelectorAll('[data-view]');
+    const yearPicker = find('year-picker');
     let active, revision = 0;
     async function display(view) {
         const run = ++revision;
         active = view;
-        for (const btn of tabs.querySelectorAll('button')) btn.setAttribute('aria-pressed', btn.dataset.view === view);
+        for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
         find('list').hidden = view !== 'list';
         panel.hidden = view === 'list';
-        select.hidden = view !== 'wrapped';
+        yearPicker.hidden = view !== 'wrapped';
         if (panel.hidden) return;
         panel.textContent = 'Counting local plays…';
-        const target = view === 'wrapped' ? Number(select.value) : 0;
+        const target = view === 'wrapped' ? Number(find('year').value) : 0;
         const tally = recap(target);
         await history.scan(row => {
             if (!valid() || revision !== run) return false;
@@ -333,7 +440,7 @@ function archiveInsights(history, root, find, valid) {
           <h2>${data.minutes.toLocaleString()} minutes</h2>
           <p>${data.plays.toLocaleString()} plays · ${data.unique.toLocaleString()} songs · ${data.personality}</p>
           ${data.previous ? '<p>' + data.previous.toLocaleString() + ' minutes recorded the previous year</p>' : ''}
-          ${target ? '<button class="shortcut-button">Save recap as PNG</button>' : ''}</div>
+          ${target ? '<button class="shortcut-button archive-save-recap" type="button">Save recap as PNG</button>' : ''}</div>
           <h3>Listening by hour · busiest at ${peak}</h3>
           <div class="recap-hours"></div><div class="recap-lists"></div>
           <p class="settings-description">Based only on saved history. Rankings count plays of at least 10 seconds. Times are grouped by the hour playback began. Partial years may have fewer plays.</p>`;
@@ -363,8 +470,8 @@ function archiveInsights(history, root, find, valid) {
         }
     }
     const open = view => display(view).catch(history.error);
-    for (const btn of tabs.querySelectorAll('button')) btn.onclick = () => open(btn.dataset.view);
-    select.onchange = () => open(active);
+    for (const button of views) button.onclick = () => open(button.dataset.view);
+    bindArchivePicker(yearPicker, year, () => open(active));
     open('list');
     return () => { if (valid() && active !== 'list') open(active); };
 }
