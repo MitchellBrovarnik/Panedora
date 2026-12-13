@@ -79,7 +79,7 @@ function setup(t, { keyboard = false } = {}) {
     window.eval(fs.readFileSync(path.join(root, 'components.js'), 'utf8') + '\n' +
         fs.readFileSync(path.join(root, 'renderer.js'), 'utf8') + `
         document.removeEventListener('DOMContentLoaded', init);
-        window.testUI = { state: AppState, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
+        window.testUI = { state: AppState, syncLyrics, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
             checkUpdates: checkForUpdateNotice, openRemoval: openStationRemoval, closeRemoval: closeStationRemoval };
         initEventListeners();
         initAPIListeners();
@@ -1247,7 +1247,7 @@ test('F11 keeps playback in one window, opens panels, and restores the prior pag
     await tick();
     assert.equal(w.localStorage.getItem('stage-layout'), 'cinema');
     assert.deepEqual(Array.from(node('stage-nav').querySelectorAll('option'), o => o.value),
-        ['cinema', 'studio', 'lyrics', 'ambient']);
+        ['cinema', 'studio']);
     assert.equal(ui.state.currentEffect, effect);
     assert.equal(node('mini-thumbs').style.display, '');
     assert.equal(d.body.dataset.stage, 'cinema');
@@ -1264,11 +1264,51 @@ test('F11 keeps playback in one window, opens panels, and restores the prior pag
     assert.equal(ui.state.currentPage, 'nowplaying');
     assert.equal(node('np-large-title').textContent, 'New song');
     const select = node('stage-nav').querySelector('select');
-    select.value = 'ambient';
+    select.value = 'studio';
     select.dispatchEvent(new w.Event('change'));
-    assert.equal(d.body.dataset.stage, 'ambient');
+    assert.equal(d.body.dataset.stage, 'studio');
     press('Escape');
     assert.equal(ui.state.currentPage, 'home');
     assert.equal(node('stage-nav'), null);
     assert.equal(d.fullscreenElement, null);
+});
+
+test('timed lyrics follow repeated timestamps and rewind before the first line', async t => {
+    const { window: w, ui, node, open, events } = setup(t);
+    w.HTMLElement.prototype.scrollIntoView = () => {};
+    const calls = [];
+    w.api.content.fetchLyrics = async (...args) => {
+        calls.push(args);
+        return { success: true, lyrics: '[ar:Artist]\n[0:03][00:20.5]Repeat\n[00:12.123]Middle\n[0:30:01]End' };
+    };
+    const song = { track: 'Title (Part II)', artist: 'Artist', duration: 45, album: 'Album', trackToken: 'current' };
+    ui.update(song);
+    open();
+    node('lyrics-btn').click();
+    await tick();
+    assert.deepEqual(calls, [['Artist', song.track, 'Album', 45]]);
+    const active = () => node('lyrics-content').querySelector('.active')?.textContent;
+    for (const [seconds, expected] of [[0, undefined], [3, 'Repeat'], [13, 'Middle'], [21, 'Repeat'], [31, 'End'], [0, undefined]]) {
+        ui.syncLyrics(seconds);
+        assert.equal(active(), expected);
+    }
+    ui.syncLyrics(13);
+    events.State({ ...song, feedback: 'thumbDown', isPlaying: false });
+    assert.equal(active(), 'Middle');
+    await new Promise(resolve => setTimeout(resolve, 420));
+    assert.equal(calls.length, 1);
+});
+
+test('untimed lyrics are labeled, escaped and readable without highlighting', async t => {
+    const { window: w, ui, node, open } = setup(t);
+    w.api.content.fetchLyrics = async () => ({ success: true, lyrics: 'Text <br>\nMore text' });
+    ui.update({ artist: 'Artist' });
+    open();
+    node('lyrics-btn').click();
+    await tick();
+    const content = node('lyrics-content');
+    assert.match(content.querySelector('.lyrics-note').textContent, /No timing/);
+    assert.equal(content.querySelector('.lyrics-plain').textContent, 'Text <br>\nMore text');
+    assert.equal(content.querySelector('br'), null);
+    assert.equal(content.querySelector('.active'), null);
 });

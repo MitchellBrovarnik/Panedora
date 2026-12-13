@@ -3835,8 +3835,8 @@ body[data-stage] .np-track-info > * { overflow: hidden; white-space: nowrap; tex
 body[data-stage] .np-track { font-size: clamp(22px, 3.9vh, 76px); letter-spacing: -.035em; }
 body[data-stage] .np-artist { font-size: clamp(16px, 2.4vh, 44px); }
 body[data-stage] .np-album { font-size: var(--stage-text); color: var(--text-2); }
-body[data-stage="ambient"][data-panel=""] .np-left { padding-top: 10vh; }
-body[data-stage="ambient"][data-panel=""] #stage-nav time {
+body[data-stage="cinema"][data-panel=""] .np-left { padding-top: 10vh; }
+body[data-stage="cinema"][data-panel=""] #stage-nav time {
     position: fixed;
     inset: var(--stage-top) 0 auto;
     text-align: center;
@@ -3913,26 +3913,26 @@ body[data-stage] .player-footer .volume-slider::-webkit-slider-thumb {
 }
 
 /* Keep wrapped lines inside their own scrollport even during a highlight. */
-body[data-stage] .lyrics-overlay:not(.visible),
-body[data-stage="lyrics"][data-panel=""] .np-left { display: none; }
+body[data-stage] .lyrics-overlay:not(.visible) { display: none; }
 body[data-stage] .lyrics-overlay.visible {
     position: relative;
-    grid-area: 1 / 1;
-    padding: 0 2vw;
+    grid-area: 1 / 2 / 3;
+    padding: 0 1vw;
     min-height: 0;
     overflow-x: hidden;
     background: transparent;
     backdrop-filter: none;
-    mask-image: linear-gradient(transparent, black 13%, black 87%, transparent);
+    mask-image: linear-gradient(black 88%, transparent);
 }
 body[data-stage] .lyrics-overlay::-webkit-scrollbar { display: none; }
 body[data-stage] .lyrics-content {
     flex: none;
     width: 100%;
-    max-width: 68vw;
-    padding: 30vh 0;
+    max-width: none;
+    padding: 0 0 40vh;
     overflow-wrap: anywhere;
-    font-size: clamp(21px, min(3.2vw, 4.2vh), 80px);
+    text-align: left;
+    font-size: clamp(18px, min(2vw, 3.3vh), 64px);
     line-height: 1.38;
 }
 body[data-stage] .lyrics-overlay .lyrics-content .lyrics-line {
@@ -3941,13 +3941,9 @@ body[data-stage] .lyrics-overlay .lyrics-content .lyrics-line {
     line-height: inherit;
     margin-bottom: .55em;
 }
-body[data-stage="studio"] .lyrics-overlay.visible { grid-area: 1 / 2 / 3; padding-inline: 1vw; }
-body[data-stage="studio"] .lyrics-content {
-    text-align: left;
-    padding-block: 40vh;
-    font-size: clamp(18px, min(2vw, 3.3vh), 64px);
-}
-body[data-stage="studio"] .lyrics-content.style-pill .lyrics-line { margin-left: 0; }
+body[data-stage] .lyrics-content.style-pill .lyrics-line { margin-left: 0; }
+.lyrics-note { font-size: 15px; font-weight: 500; margin-bottom: 1em; color: var(--text-2); }
+.lyrics-plain { font-weight: 500; line-height: 1.65; overflow-wrap: anywhere; }
 
 /* Tuning and history share the space beside the cover, including on Shuffle. */
 body[data-stage]:not([data-panel="details"]) .np-right { display: none; }
@@ -4041,5 +4037,5 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
         grid-template-columns: 4fr 4fr 2fr;
     }
     #stage-nav time { display: none; }
-    body[data-stage="ambient"][data-panel=""] #stage-nav time { display: block; }
+    body[data-stage="cinema"][data-panel=""] #stage-nav time { display: block; }
 }

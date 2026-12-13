@@ -20,6 +20,7 @@ app.commandLine.appendSwitch('disable-gpu-disk-cache');
 
 const PandoraAPI = require('./pandora-api');
 const config = require('./config');
+const { createLyricsLookup } = require('./lyrics');
 const { KeyboardShortcuts } = require('./keyboard-shortcuts');
 const { PandoraVerification } = require('./pandora-verification');
 const verification = new PandoraVerification();
@@ -1527,58 +1528,9 @@ ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {
     return success;
 });
 
-// Fetch lyrics via Node env to bypass CORS
-ipcMain.handle('CONTENT:FETCH_LYRICS', async (event, artist, title) => {
-    try {
-        const getUrl = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(artist)}&track_name=${encodeURIComponent(title)}`;
-
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 10000);
-
-        let response = await fetch(getUrl, {
-            headers: { 'User-Agent': 'Panedora/1.0.0' },
-            signal: controller.signal
-        });
-        clearTimeout(timeout);
-
-        if (response.ok) {
-            const json = await response.json();
-            return { success: true, lyrics: json.syncedLyrics || json.plainLyrics || 'Lyrics not found.' };
-        }
-
-        // Fallback to fuzzy search if exact match fails
-        if (response.status === 404) {
-            const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(artist + ' ' + title)}`;
-
-            const searchController = new AbortController();
-            const searchTimeout = setTimeout(() => searchController.abort(), 10000);
-
-            let searchResponse = await fetch(searchUrl, {
-                headers: { 'User-Agent': 'Panedora/1.0.0' },
-                signal: searchController.signal
-            });
-            clearTimeout(searchTimeout);
-
-            if (searchResponse.ok) {
-                const results = await searchResponse.json();
-                if (results && results.length > 0) {
-                    // Find the best match that actually has lyrics attached
-                    const bestMatch = results.find(r => r.syncedLyrics || r.plainLyrics);
-                    if (bestMatch) {
-                        return { success: true, lyrics: bestMatch.syncedLyrics || bestMatch.plainLyrics };
-                    }
-                }
-            }
-            return { success: false, error: 'Lyrics not found for this track.' };
-        }
-
-        return { success: false, error: `Lyrics service unavailable (Error ${response.status}).` };
-
-    } catch (e) {
-        console.error('[Main] Lyrics fetch error:', e);
-        return { success: false, error: 'Network error while fetching lyrics.' };
-    }
-});
+const lookupLyrics = createLyricsLookup(app.getVersion());
+ipcMain.handle('CONTENT:FETCH_LYRICS', (event, artist, title, album, duration) =>
+    isAppRenderer(event) ? lookupLyrics(artist, title, album, duration) : null);
 
 // Get more tracks
 ipcMain.handle('PLAYER:GET_MORE_TRACKS', async () => {

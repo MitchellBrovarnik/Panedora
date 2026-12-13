@@ -2418,7 +2418,7 @@ function showImmersiveLayout(panel = '') {
     const page = ['search', 'library'].includes(panel) ? panel : 'nowplaying';
     if (AppState.currentPage !== page) renderPage(page);
     else updateFooterThumbVisibility();
-    const lyrics = !panel && ['studio', 'lyrics'].includes(view.layout.value);
+    const lyrics = !panel && view.layout.value === 'studio';
     if (lyrics !== isLyricsMode) void toggleLyrics();
     document.body.dataset.stage = view.layout.value;
     if (lyrics) requestAnimationFrame(() => {
@@ -2458,8 +2458,8 @@ async function enterImmersive() {
     bar.setAttribute('aria-label', 'Immersive player');
     bar.innerHTML = `<strong></strong><button data-open="search">Search</button>
         <button data-open="library">Stations</button><button data-open="details">Tune &amp; recent</button>
-        <select aria-label="Layout"><option value="cinema">Cinema</option><option value="studio">Studio · Lyrics</option>
-        <option value="lyrics">Lyrics</option><option value="ambient">Ambient</option></select>
+        <select aria-label="Layout"><option value="cinema">Cinematic</option>
+        <option value="studio">Cinematic with Lyrics</option></select>
         <time></time><button data-exit>Exit fullscreen</button>`;
     const view = immersive = { bar, station: bar.querySelector('strong'), layout: bar.querySelector('select'),
         previous: AppState.currentPage, lyrics: isLyricsMode, events: new AbortController() };
@@ -2478,12 +2478,9 @@ async function enterImmersive() {
         button.onclick = () => showImmersiveLayout(view.browsing === button.dataset.open ? '' : button.dataset.open);
     }
     bar.querySelector('[data-exit]').onclick = closeImmersive;
-    view.layout.value = localStorage.getItem('stage-layout') || 'cinema';
-    if (!view.layout.value) {
-        // Older builds could save the retired Visualizer layout.
-        view.layout.value = 'cinema';
-        localStorage.setItem('stage-layout', 'cinema');
-    }
+    const savedLayout = localStorage.getItem('stage-layout');
+    view.layout.value = ['studio', 'lyrics'].includes(savedLayout) ? 'studio' : 'cinema';
+    if (savedLayout && savedLayout !== view.layout.value) localStorage.setItem('stage-layout', view.layout.value);
     view.layout.onchange = () => {
         localStorage.setItem('stage-layout', view.layout.value);
         showImmersiveLayout();
@@ -2769,151 +2766,88 @@ function closeStationModeMenu(restoreFocus = false) {
 // Variables for lyrics state
 let isLyricsMode = false;
 
-async function fetchLyrics(artist, title) {
-    if (!artist || !title) return 'Lyrics not available.';
+let lyricsRequest = 0;
+let lyricsTimer;
 
-    // Clean up title (remove "Remastered", "feat.", etc.) to improve API hit rate
-    let cleanTitle = title.split(' (')[0].split(' - ')[0].split(' feat.')[0];
-
+async function fetchLyrics(artist, title, album, duration) {
+    if (!artist || !title) return { error: 'Select a song to see lyrics.' };
     try {
-
-        const result = await window.api.content.fetchLyrics(artist, cleanTitle);
-
-        if (result && result.success) {
-            return result.lyrics;
-        } else {
-            console.warn('[UI] Lyrics fetch returned error:', result?.error);
-            return result?.error || 'Lyrics not found for this track.';
-        }
-    } catch (e) {
-        console.error('[UI] Lyrics IPC fetch error:', e);
-        return 'Internal error while requesting lyrics. Please try again.';
+        return await window.api.content.fetchLyrics(artist, title, album, duration);
+    } catch {
+        return { error: 'Could not load lyrics. Try again later.' };
     }
 }
 
-async function toggleLyrics() {
+function toggleLyrics() {
     isLyricsMode = !isLyricsMode;
-    const btn = document.getElementById('lyrics-btn');
-    const overlay = document.getElementById('lyrics-overlay');
-    const content = document.getElementById('lyrics-content');
-
-    if (btn) btn.classList.toggle('active', isLyricsMode);
-
-    // If not on Now Playing page, navigate there first
-    if (AppState.currentPage !== 'nowplaying' && isLyricsMode) {
-        renderPage('nowplaying');
-        // Let the DOM update
-        setTimeout(() => toggleLyricsLogic(), 100);
-    } else {
-        toggleLyricsLogic();
-    }
+    document.getElementById('lyrics-btn')?.classList.toggle('active', isLyricsMode);
+    if (AppState.currentPage !== 'nowplaying' && isLyricsMode) renderPage('nowplaying');
+    void toggleLyricsLogic();
 }
 
 async function toggleLyricsLogic() {
+    clearTimeout(lyricsTimer);
+    const request = ++lyricsRequest;
     const overlay = document.getElementById('lyrics-overlay');
     const content = document.getElementById('lyrics-content');
+    overlay.classList.toggle('visible', isLyricsMode);
+    if (!isLyricsMode) return;
 
-    if (!overlay || !content) return;
-
-    if (isLyricsMode) {
-        overlay.classList.add('visible');
-        content.innerHTML = '<div class="lyrics-loading">Loading lyrics...</div>';
-
-        const token = AppState.playerState.trackToken;
-        const lyricsText = await fetchLyrics(AppState.playerState.artist, AppState.playerState.track);
-        if (!isLyricsMode || AppState.playerState.trackToken !== token) return;
-
-        if (lyricsText && !lyricsText.startsWith('Lyrics not')) {
-            renderLyricsHTML(content, lyricsText);
-        } else {
-            content.innerHTML = `<div class="lyrics-error">${escapeHtml(lyricsText)}</div>`;
-        }
-
-        // Apply chosen style
-        applyLyricsStyle(AppState.currentLyricsStyle || 'glow');
-    } else {
-        overlay.classList.remove('visible');
+    overlay.scrollTop = 0;
+    content.innerHTML = '<div class="lyrics-loading">Loading lyrics…</div>';
+    const { artist, track, album, duration, trackToken } = AppState.playerState;
+    const result = await fetchLyrics(artist, track, album, duration);
+    if (!isLyricsMode || request !== lyricsRequest || AppState.playerState.trackToken !== trackToken) return;
+    if (!result?.success || !result.lyrics) {
+        content.innerHTML = `<div class="lyrics-error">${escapeHtml(result?.error || 'Lyrics not found for this track.')}</div>`;
+        return;
     }
+    applyLyricsStyle(AppState.currentLyricsStyle || 'glow');
+    renderLyricsHTML(content, result.lyrics);
 }
 
-function renderLyricsHTML(contentElement, lyricsText) {
-    const isLrc = /\[\d{2}:\d{2}\.\d{2,3}\]/.test(lyricsText);
-    const linesHtml = lyricsText.split('\n').map(line => {
-        const text = line.trim();
-        if (!text) return '<br>';
-
-        if (isLrc) {
-            const timeRegex = /\[(\d{2}):(\d{2})\.(\d{2,3})\]/;
-            const match = text.match(timeRegex);
-            if (match) {
-                const mins = parseInt(match[1], 10);
-                const secs = parseInt(match[2], 10);
-                const ms = parseInt(match[3], 10);
-                const timeInSeconds = (mins * 60) + secs + (ms / (match[3].length === 3 ? 1000 : 100));
-                const cleanLyricText = text.replace(timeRegex, '').replace(/\[\d{2}:\d{2}\.\d{2,3}\]/g, '').trim();
-                // Even empty lines should be synced blocks so the timing flows natively
-                const display = cleanLyricText || '♪';
-                return `<div class="lyrics-line" data-time="${timeInSeconds.toFixed(3)}"><span class="lyric-text">${escapeHtml(display)}</span></div>`;
-            }
+function renderLyricsHTML(content, text) {
+    // LRC accepts whole seconds, fractional seconds and repeated timestamps
+    // for a shared line. Expand repeats before sorting them into playback order.
+    const entries = [];
+    const timestamp = /\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]/g;
+    const offset = Number(text.match(/\[offset:\s*([+-]?\d+)\]/i)?.[1] || 0) / 1000;
+    for (const line of text.split('\n')) {
+        const words = line.replace(timestamp, '').trim();
+        for (const [, minutes, seconds, fraction] of line.matchAll(timestamp)) {
+            const time = Number(minutes) * 60 + Number(seconds) + Number('0.' + (fraction || '0')) - offset;
+            entries.push({ time, words });
         }
-
-        // Fallback for plain text
-        const plainText = text.replace(/\[\d{2}:\d{2}\.\d{2,3}\]/g, '').trim();
-        return plainText ? `<div class="lyrics-line"><span class="lyric-text">${escapeHtml(plainText)}</span></div>` : '<br>';
-    }).join('');
-    contentElement.innerHTML = linesHtml || '<div class="lyrics-error">Lyrics format unsupported.</div>';
-
-    console.log(`[UI] Lyrics parsed. LRC Mode: ${isLrc}`);
-    if (isLrc) {
-        console.log(`[UI] Found ${contentElement.querySelectorAll('.lyrics-line[data-time]').length} synced lines.`);
     }
-
-    // Re-sync immediately just in case audio is already playing
-    const audioEl = document.querySelector('audio');
-    if (audioEl) syncLyrics(audioEl.currentTime);
+    if (!entries.length) {
+        content.innerHTML = '<p class="lyrics-note">No timing available · Scroll to read</p>' +
+            `<div class="lyrics-plain">${escapeHtml(text.trim())}</div>`;
+        return;
+    }
+    entries.sort((a, b) => a.time - b.time);
+    content.innerHTML = entries.map(({ time, words }) =>
+        `<div class="lyrics-line" data-time="${time.toFixed(3)}"><span class="lyric-text">${escapeHtml(words || '♪')}</span></div>`
+    ).join('');
+    syncLyrics(document.querySelector('audio')?.currentTime ?? AppState.playerState.time ?? 0);
 }
 
 function syncLyrics(currentTime) {
     if (!isLyricsMode) return;
-    const overlay = document.getElementById('lyrics-overlay');
     const content = document.getElementById('lyrics-content');
-    if (!overlay || !content || !overlay.classList.contains('visible')) return;
-
-    const lines = Array.from(content.querySelectorAll('.lyrics-line[data-time]'));
-    if (lines.length === 0) return;
-
-    const offset = 0.5; // Slight positive offset to preemptively highlight
-    let activeIndex = -1;
-    for (let i = 0; i < lines.length; i++) {
-        // If current time plus offset is past this line's start time, it MIGHT be the active one.
-        // We keep looping to find the LATEST line we've passed.
-        if (parseFloat(lines[i].dataset.time) <= currentTime + offset) {
-            activeIndex = i;
-        } else {
-            break; // Since lines are sequential, once we hit a future line, we stop.
-        }
+    const previous = content.querySelector('.lyrics-line.active');
+    let active = null;
+    for (const line of content.querySelectorAll('.lyrics-line[data-time]')) {
+        if (Number(line.dataset.time) > currentTime + 0.5) break;
+        active = line;
     }
-
-    if (activeIndex !== -1) {
-        let changed = false;
-        lines.forEach((line, index) => {
-            const isActive = index === activeIndex;
-            if (line.classList.contains('active') !== isActive) {
-                line.classList.toggle('active', isActive);
-                changed = true;
-            }
-        });
-
-        if (changed) {
-            const activeLine = lines[activeIndex];
-            // Use native scrollIntoView bounded to the center of the scroll container
-            // This is much more reliable than calculating offsetTop manually
-            activeLine.scrollIntoView({
-                behavior: 'smooth',
-                block: 'center'
-            });
-        }
+    if (active === previous) return;
+    previous?.classList.remove('active');
+    if (!active) {
+        document.getElementById('lyrics-overlay').scrollTop = 0;
+        return;
     }
+    active.classList.add('active');
+    active.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 // ============================================================================
@@ -4124,6 +4058,7 @@ function initAPIListeners() {
             freshPlaylistTried = false;
             failedAudioRevision = null;
         }
+        const previous = AppState.playerState;
         updatePlayerUI(state);
         if (state.isPlaying === false || state.streamBlocked || state.pausePlayback) cancelRecovery();
         if ((state.streamBlocked || state.pausePlayback) && currentAudio) currentAudio.pause();
@@ -4181,6 +4116,7 @@ function initAPIListeners() {
                     }
                     lastDiscordPosition = currentAudio.currentTime;
                     if (discordAudioPlaying && (!wasPlaying || Date.now() - lastDiscordReport >= 15000)) reportDiscordPlayback();
+                    syncLyrics(currentAudio.currentTime);
                     if (!AppState.playerState.isPlaying) return;
                     const duration = Number.isFinite(currentAudio.duration) && currentAudio.duration > 0
                         ? currentAudio.duration : AppState.playerState.duration || 0;
@@ -4191,9 +4127,6 @@ function initAPIListeners() {
                         DOM.totalTime.textContent = formatTime(duration);
                         syncClassicProgress();
                     }
-
-                    // Sync lyrics
-                    syncLyrics(currentAudio.currentTime);
                 });
 
                 // Prevent rapid skipping by notifying main process only once per natural end
@@ -4366,24 +4299,15 @@ function initAPIListeners() {
         const largeAlbum = document.getElementById('np-large-album');
         if (largeAlbum && state.album) largeAlbum.textContent = state.album;
 
-        // Auto-refresh lyrics if overlay is open and track changes
-        if (isLyricsMode && state.track && state.artist) {
-            // we debounce this slightly to avoid double-firing during rapid track skips
-            clearTimeout(window._lyricsFetchTimer);
-            window._lyricsFetchTimer = setTimeout(async () => {
-                const overlay = document.getElementById('lyrics-overlay');
-                const content = document.getElementById('lyrics-content');
-                if (overlay && content && overlay.classList.contains('visible')) {
-                    content.innerHTML = '<div class="lyrics-loading">Loading new lyrics...</div>';
-                    const text = await fetchLyrics(state.artist, state.track);
-                    if (!isLyricsMode || AppState.playerState.trackToken !== state.trackToken) return;
-                    if (text && !text.startsWith('Lyrics not')) {
-                        renderLyricsHTML(content, text);
-                    } else {
-                        content.innerHTML = `<div class="lyrics-error">${escapeHtml(text)}</div>`;
-                    }
-                }
-            }, 800);
+        // Pausing, changing feedback or receiving mode details also emits a
+        // full player state. Keep the active line and scroll position intact.
+        const song = AppState.playerState;
+        if (isLyricsMode && (previous.trackToken !== song.trackToken ||
+            previous.track !== song.track || previous.artist !== song.artist)) {
+            clearTimeout(lyricsTimer);
+            lyricsRequest++;
+            document.getElementById('lyrics-content').innerHTML = '<div class="lyrics-loading">Loading lyrics…</div>';
+            lyricsTimer = setTimeout(toggleLyricsLogic, 350);
         }
     });
 

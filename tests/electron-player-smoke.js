@@ -1241,25 +1241,23 @@ app.whenReady().then(async () => {
         select.dispatchEvent(new Event('change'));
     })()`);
     const panel = name => run(`document.querySelector('#stage-nav [data-open="${name}"]').click()`);
-    for (const layout of ['cinema', 'ambient']) {
-        await chooseLayout(layout);
-        await capture('immersive-' + layout);
-        assert.equal(await run(`(() => {
-            const rect = selector => document.querySelector(selector).getBoundingClientRect();
-            const cover = rect('.np-artwork');
-            const play = rect('#play-pause-btn');
-            const seek = rect('#progress-bar');
-            const volume = rect('#volume-slider');
-            const header = rect('#stage-nav time');
-            return cover.height > innerHeight * .35 && Math.abs(cover.width - cover.height) < 1 &&
-                cover.top >= header.bottom && cover.bottom < seek.top && seek.bottom < play.top &&
-                play.bottom < volume.top && volume.bottom <= innerHeight &&
-                Math.abs(cover.left + cover.width / 2 - innerWidth / 2) < 1 &&
-                rect('#mini-thumb-up').right < rect('#prev-btn').left &&
-                rect('#mini-thumb-down').left > rect('#next-btn').right &&
-                !rect('#now-playing-art').width && !rect('#np-thumbup').width;
-        })()`), true, layout + ' fits a single cover and distinct playback controls');
-    }
+    await chooseLayout('cinema');
+    await capture('immersive-cinema');
+    assert.equal(await run(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const cover = rect('.np-artwork');
+        const play = rect('#play-pause-btn');
+        const seek = rect('#progress-bar');
+        const volume = rect('#volume-slider');
+        const header = rect('#stage-nav time');
+        return cover.height > innerHeight * .35 && Math.abs(cover.width - cover.height) < 1 &&
+            header.height > innerHeight * .05 && cover.top >= header.bottom && cover.bottom < seek.top && seek.bottom < play.top &&
+            play.bottom < volume.top && volume.bottom <= innerHeight &&
+            Math.abs(cover.left + cover.width / 2 - innerWidth / 2) < 1 &&
+            rect('#mini-thumb-up').right < rect('#prev-btn').left &&
+            rect('#mini-thumb-down').left > rect('#next-btn').right &&
+            !rect('#now-playing-art').width && !rect('#np-thumbup').width;
+    })()`), true, 'Cinematic fits a single cover and distinct playback controls');
     await panel('details');
     await run("document.getElementById('np-mode-select').click()");
     assert.equal(await run("document.getElementById('np-mode-menu').getBoundingClientRect().height > 0"), true);
@@ -1278,27 +1276,27 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('.np-right').getBoundingClientRect().left > document.querySelector('.np-artwork').getBoundingClientRect().right"), true);
     // Exercise long current lines without contacting a lyrics provider.
     await run(`window.savedLyricsFetch = fetchLyrics;
-        fetchLyrics = async () => [
-            'An earlier line',
+        fetchLyrics = async () => ({ success: true, lyrics: [
             '[00:00.00]A long highlighted lyric with enough words to wrap across multiple lines without clipping the start or end',
-            'The next line'
-        ].join('\\n');
+            '[00:35]The next line',
+            '[00:40]And another line',
+            '[00:49]A final line'
+        ].join('\\n') });
         void 0;`);
-    for (const layout of ['studio', 'lyrics']) {
-        await chooseLayout(layout);
-        await run('applyLyricsStyle("glow")');
-        await capture('immersive-' + layout);
-        for (const style of ['glow', 'pill', 'bar']) {
-            assert.equal(await run(`(() => {
-                applyLyricsStyle('${style}');
-                const overlay = document.getElementById('lyrics-overlay');
-                const line = overlay.querySelector('.lyrics-line.active');
-                const box = overlay.getBoundingClientRect();
-                const bounds = line.getBoundingClientRect();
-                return box.width > 0 && bounds.left >= box.left && bounds.right <= box.right &&
-                    overlay.scrollWidth === overlay.clientWidth && getComputedStyle(line).transform === 'none';
-            })()`), true, layout + ' keeps ' + style + ' inside the lyrics column');
-        }
+    await chooseLayout('studio');
+    await run('applyLyricsStyle("glow")');
+    await capture('immersive-studio');
+    for (const style of ['glow', 'pill', 'bar']) {
+        assert.equal(await run(`(() => {
+            applyLyricsStyle('${style}');
+            const overlay = document.getElementById('lyrics-overlay');
+            const line = overlay.querySelector('.lyrics-line.active');
+            const box = overlay.getBoundingClientRect();
+            const bounds = line.getBoundingClientRect();
+            const cover = document.querySelector('.np-artwork').getBoundingClientRect();
+            return Math.abs(bounds.top - cover.top) < 2 && box.width > 0 && bounds.left >= box.left && bounds.right <= box.right &&
+                overlay.scrollWidth === overlay.clientWidth && getComputedStyle(line).transform === 'none';
+        })()`), true, 'Cinematic with Lyrics keeps ' + style + ' inside the lyrics column');
     }
     await run('fetchLyrics = window.savedLyricsFetch; delete window.savedLyricsFetch; applyLyricsStyle("glow")');
     for (const name of ['search', 'library']) {
