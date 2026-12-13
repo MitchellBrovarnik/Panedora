@@ -1241,8 +1241,15 @@ test('F11 keeps playback in one window, opens panels, and restores the prior pag
     d.documentElement.requestFullscreen = async () => { d.fullscreenElement = d.documentElement; };
     d.exitFullscreen = async () => { d.fullscreenElement = null; };
     const press = key => d.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles:true }));
+    w.localStorage.setItem('stage-layout', 'visualizer');
+    const effect = ui.state.currentEffect;
     press('F11');
     await tick();
+    assert.equal(w.localStorage.getItem('stage-layout'), 'cinema');
+    assert.deepEqual(Array.from(node('stage-nav').querySelectorAll('option'), o => o.value),
+        ['cinema', 'studio', 'lyrics', 'ambient']);
+    assert.equal(ui.state.currentEffect, effect);
+    assert.equal(node('mini-thumbs').style.display, '');
     assert.equal(d.body.dataset.stage, 'cinema');
     const openPanel = value => node('stage-nav').querySelector('[data-open="'+value+'"]').click();
     openPanel('search');
