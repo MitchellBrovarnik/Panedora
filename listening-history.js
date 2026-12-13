@@ -133,11 +133,11 @@ function historyMatches(row, query, day, station) {
 function showArchive(history, root) {
     root.innerHTML = `<h1>History</h1>
         <div class="archive-tools">
-          <label>Save on this device <select id="archive-days">
+          <label class="archive-retention">Save on this device <select id="archive-days">
           <option value="off">Off</option><option value="30">30 days</option><option value="90">90 days</option>
           <option value="365">1 year</option><option value="forever">Forever</option></select></label>
-          <button class="shortcut-button" id="archive-export">Export JSON</button>
-          <button class="shortcut-button" id="archive-clear">Clear history</button>
+          <button class="shortcut-button" id="archive-export" type="button">Export JSON</button>
+          <button class="shortcut-button" id="archive-clear" type="button">Clear history</button>
         </div>
         <p class="settings-description">Listening history stays on this device after sign-out. Turning it off stops recording. Shorter retention deletes older entries.</p>
         <div id="archive-tabs"></div>
@@ -146,11 +146,22 @@ function showArchive(history, root) {
           <input type="search" placeholder="Station" aria-label="Filter by station">
           <input type="date" aria-label="Date played"></div>
           <div id="archive-rows"></div>
-          <button id="archive-more" class="shortcut-button" hidden>Show more</button>
-        </section>`;
+          <button id="archive-more" class="shortcut-button" type="button" hidden>Show more</button>
+        </section>
+        <dialog class="stream-dialog" id="archive-confirm" aria-labelledby="archive-confirm-title" aria-describedby="archive-confirm-description">
+          <div class="stream-dialog-copy">
+            <h2 id="archive-confirm-title"></h2>
+            <p id="archive-confirm-description"></p>
+          </div>
+          <form method="dialog" class="stream-dialog-actions">
+            <button class="stream-dialog-secondary" type="submit" value="cancel" autofocus>Cancel</button>
+            <button class="station-remove-confirm" id="archive-confirm-action" type="submit" value="confirm"></button>
+          </form>
+        </dialog>`;
     const find = id => root.querySelector('#archive-' + id);
     const [search, station, date] = root.querySelectorAll('#archive-list input');
     const days = find('days'), rows = find('rows'), more = find('more');
+    const confirmation = find('confirm');
     let revision = 0, limit = 50;
     const valid = () => !history.closed && root.contains(rows);
     const refresh = async () => {
@@ -189,19 +200,40 @@ function showArchive(history, root) {
         if (!results.length) rows.textContent = history.days === 'off' ? 'Choose how long to save your plays to start recording.' : 'No plays found.';
     };
     const reload = () => refresh().catch(history.error);
+    let confirmAction;
+    const ask = (title, description, label, action) => {
+        if (confirmAction) return;
+        find('confirm-title').textContent = title;
+        find('confirm-description').textContent = description;
+        find('confirm-action').textContent = label;
+        confirmAction = action;
+        confirmation.returnValue = '';
+        confirmation.showModal();
+    };
+    confirmation.onclose = () => {
+        const action = confirmAction;
+        confirmAction = null;
+        if (action && confirmation.returnValue === 'confirm' && valid()) action();
+    };
     history.changed = reload;
     more.onclick = () => { limit += 50; reload(); };
     for (const input of [search, station, date]) input.oninput = () => { limit = 50; reload(); };
     days.value = history.days;
     days.onchange = () => {
-        if (Number(days.value) && !confirm('Delete listening history older than ' + days.value + ' days?')) {
+        const requested = days.value;
+        const apply = () => history.configure(requested).then(reload).catch(history.error).finally(() => {
             days.value = history.days;
-            return;
+        });
+        if (Number(requested)) {
+            days.value = history.days;
+            ask('Change history retention?', `Plays older than ${requested} days will be deleted from this device.`, 'Change retention', apply);
+        } else {
+            apply();
         }
-        history.configure(days.value).then(reload).catch(history.error);
     };
     find('clear').onclick = () => {
-        if (confirm('Permanently clear this account’s local listening history?')) history.clear().then(reload).catch(history.error);
+        ask('Clear listening history?', 'This permanently deletes this account’s listening history from this device.',
+            'Clear history', () => history.clear().then(reload).catch(history.error));
     };
     find('export').onclick = async () => {
         try {
