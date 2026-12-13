@@ -66,6 +66,7 @@ Your selected effect is saved and restored automatically on next launch.
 *   **Volume normalization.** Enable **Settings → Playback → Normalize volume (Experimental)** to turn down louder tracks as they play. It’s off by default, and the level can take a few seconds to settle after a track change.
 *   **Keyboard shortcuts.** Built-in media keys control play/pause and previous/next track. In **Settings → Keyboard Shortcuts**, you can add custom bindings for those controls and for thumbs up and thumbs down. **Work in background** is on by default and lets custom shortcuts work while another app has focus.
 *   **Song change notifications.** Turn on **Settings → Notifications → Song change notifications** for silent desktop notifications when a new track starts while the app is in the background. A visible always-on-top mini player suppresses these notifications.
+*   **System tray and startup.** Expand this section in Panedora Settings to minimize or close to the tray or launch minimized. Installed Windows builds can start at sign-in. Use the tray menu to control playback, show the player or quit. These options are off by default.
 *   **Lyrics Button:** A dedicated lyrics toggle in the player footer fetches and displays time-coded, auto-scrolling lyrics overlaid on the Now Playing page.
 *   **Lyrics Highlight Styles:** Choose how the active lyric line is highlighted — Text Glow (scaled, glowing text), Pill Box (a tightly padded container border), or Full Line (a full-width background block).
 

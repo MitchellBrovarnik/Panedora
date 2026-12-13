@@ -289,6 +289,16 @@ module.exports = {
     },
 
     // Listener ID (user ID)
+    getTrayOptions: () => {
+        const options = getConfig().tray || {};
+        return { close:options.close === true, minimize:options.minimize === true, startHidden:options.startHidden === true };
+    },
+    setTrayOptions: tray => {
+        const next = { ...getConfig(), tray };
+        if (!writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
     getListenerId: () => getConfig().listenerId,
     setListenerId: (id) => setConfig('listenerId', id),
 

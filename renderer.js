@@ -1402,6 +1402,34 @@ function initDiagnostics() {
     });
 }
 
+function bindTrayOptions() {
+    const container = document.getElementById('tray-options');
+    if (!container || !window.api.tray) return;
+    function render(options) {
+        if (!container.isConnected || !options) return;
+        container.replaceChildren();
+        for (const [key,label] of [['minimize','Minimize to system tray'],['close','Close to system tray'],
+            ['startHidden','Launch minimized'],['login','Start with Windows']]) {
+            if (key === 'login' && !options.loginSupported) continue;
+            const row = document.createElement('label');
+            row.className = 'setting-row setting-label';
+            const toggle = document.createElement('input');
+            toggle.className = 'setting-toggle';
+            toggle.type = 'checkbox';
+            toggle.checked = !!options[key];
+            toggle.onchange = async () => {
+                for (const input of container.querySelectorAll('input')) input.disabled = true;
+                const saved = await window.api.tray.set(key,toggle.checked).catch(() => null);
+                if (!saved || !!saved[key] !== toggle.checked) showErrorToast('Could not apply this startup or tray setting.');
+                render(saved || options);
+            };
+            row.append(label,toggle);
+            container.append(row);
+        }
+    }
+    void window.api.tray.get().then(render).catch(() => {});
+}
+
 function renderSettingsPage() {
     const currentTheme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
     const currentEffect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'aurora';
@@ -1455,6 +1483,7 @@ function renderSettingsPage() {
     <div class="fade-in" style="display: flex; flex-direction: column; gap: 32px;">
       <section class="settings-section">
         <h2 class="section-title">Panedora Settings</h2>
+        ${window.api.tray ? '<details><summary class="setting-label">System tray and startup</summary><p class="setting-help">When hidden, use the tray icon to reopen Panedora or choose Quit Panedora. Launch minimized uses the tray if enabled.</p><div id="tray-options"></div></details>' : ''}
         <div class="setting-row">
           <div>
             <label class="setting-label" for="legacy-miniplayer-toggle">Use legacy miniplayer</label>
@@ -1557,6 +1586,7 @@ function renderSettingsPage() {
     </div>`;
 
     bindKeyboardShortcutsSettings();
+    bindTrayOptions();
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
 
     document.getElementById('colorblind-mode').addEventListener('change', event => {

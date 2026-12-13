@@ -49,6 +49,9 @@
 
   !macro customUnInstall
     ${IfNot} ${isUpdated}
+      DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "Panedora"
+    ${EndIf}
+    ${IfNot} ${isUpdated}
     ${AndIf} $PanedoraDeleteData == ${BST_CHECKED}
     ${AndIf} $PanedoraDataPath != ""
       ${If} ${FileExists} "$PanedoraDataPath\."
