@@ -315,8 +315,8 @@ class AudioVisualizer {
     let x = 0;
 
     const isMini = document.body.classList.contains('mini-mode');
-    // Normal mode can use 60% canvas height, mini mode peaks shorter at 50%
-    const heightMultiplier = isMini ? 0.5 : 0.6;
+    // Keep the fullscreen spectrum behind the controls and below most of the cover.
+    const heightMultiplier = isMini ? 0.5 : document.body.dataset?.stage ? 0.34 : 0.6;
 
     const minDb = this.analyser.minDecibels;
     const maxDb = this.analyser.maxDecibels;

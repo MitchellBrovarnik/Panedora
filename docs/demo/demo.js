@@ -65,7 +65,6 @@
             isPlaying: playing, feedback: ratings.get(song.id) || null, history: [...history],
             time, duration: song.duration, volume, upcomingArtwork: [], audioURL: null });
         if (['adaptive','adaptivePlus'].includes(AppState.currentTheme)) applyTheme(AppState.currentTheme);
-        if (AppState.currentPage === 'nowplaying') renderPage('nowplaying');
         if (isLyricsMode) void toggleLyricsLogic();
         syncSampleProgress();
         updateMotion();

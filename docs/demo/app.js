@@ -404,8 +404,8 @@ class AudioVisualizer {
     let x = 0;
 
     const isMini = document.body.classList.contains('mini-mode');
-    // Normal mode can use 60% canvas height, mini mode peaks shorter at 50%
-    const heightMultiplier = isMini ? 0.5 : 0.6;
+    // Keep the fullscreen spectrum behind the controls and below most of the cover.
+    const heightMultiplier = isMini ? 0.5 : document.body.dataset?.stage ? 0.34 : 0.6;
 
     const minDb = this.analyser.minDecibels;
     const maxDb = this.analyser.maxDecibels;
@@ -608,13 +608,6 @@ const successfulArtworkSources = new Map();
 function getArtworkSources(track) {
     return [...new Set([track.coverArt, ...(track.coverArtSources || [])]
         .filter(url => typeof url === 'string' && url))];
-}
-
-function renderHistoryArtwork(container, tracks) {
-    container.querySelectorAll('.history-art').forEach((image, index) => {
-        const track = tracks[index];
-        loadPlayerArtwork(image, getArtworkSources(track), track.trackToken);
-    });
 }
 
 function cancelPlayerArtwork(image) {
@@ -949,7 +942,7 @@ function renderPage(page) {
 
 function updateFooterThumbVisibility() {
     const thumbs = document.getElementById('mini-thumbs');
-    const expandedPlayerVisible = AppState.currentPage === 'nowplaying' &&
+    const expandedPlayerVisible = !immersive && AppState.currentPage === 'nowplaying' &&
         !document.body.classList.contains('mini-mode');
     if (thumbs) thumbs.style.display = expandedPlayerVisible || AppState.playerState.onDemand ? 'none' : '';
 }
@@ -1198,7 +1191,7 @@ function renderSearchPage() {
     });
     const play = async item => {
         try {
-            const result = await window.api.content.playItem(item);
+            const result = await returnAfterSelection(window.api.content.playItem(item));
             if (result?.error) showErrorToast(result.error);
         } catch { showErrorToast('Could not play this selection. Please try again.'); }
     };
@@ -1308,7 +1301,7 @@ function renderLibraryPage() {
     const shuffleCard = document.getElementById('library-shuffle-card');
     if (shuffleCard) {
         shuffleCard.addEventListener('click', async () => {
-            const result = await window.api.content.playShuffle();
+            const result = await returnAfterSelection(window.api.content.playShuffle());
             if (result && result.error) {
                 alert('Failed to shuffle stations: ' + result.error);
             }
@@ -2336,25 +2329,46 @@ function renderSettingsPage() {
 const HISTORY_THUMB_UP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" /></svg>';
 const HISTORY_THUMB_DOWN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17" /></svg>';
 
-// Same thumb controls as the mini player, one pair per Recently Played song.
-function historyItemHtml(h) {
-    const liked = h.feedback === 'liked';
-    const disliked = h.feedback === 'disliked';
-    return `
-        <div class="history-item ${h.feedback ? 'history-' + h.feedback : ''}" data-token="${escapeAttribute(h.trackToken)}">
-            <img class="history-art" src="${PLAYER_ART_PLACEHOLDER}" alt="">
-            <div class="history-info">
-                <span class="history-title">${escapeHtml(h.songTitle)}</span>
-                <span class="history-artist">${escapeHtml(h.artistName)}</span>
-            </div>
-            <div class="mini-thumbs history-thumbs" ${h.stationFeedback === false ? 'hidden' : ''}>
-                <button class="mini-thumb-btn history-thumb-btn history-thumb-up ${liked ? 'liked' : ''}" data-thumb="up"
-                    aria-label="Thumb Up" aria-pressed="${liked}" title="Thumb Up">${HISTORY_THUMB_UP_ICON}</button>
-                <button class="mini-thumb-btn history-thumb-btn history-thumb-down ${disliked ? 'disliked' : ''}" data-thumb="down"
-                    aria-label="Thumb Down" aria-pressed="${disliked}" title="Thumb Down">${HISTORY_THUMB_DOWN_ICON}</button>
-            </div>
+function createHistoryRow(token) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+    row.dataset.token = token;
+    row.innerHTML = `
+        <img class="history-art" src="${PLAYER_ART_PLACEHOLDER}" alt="">
+        <div class="history-info">
+            <span class="history-title"></span>
+            <span class="history-artist"></span>
+        </div>
+        <div class="mini-thumbs history-thumbs">
+            <button class="mini-thumb-btn history-thumb-btn history-thumb-up" data-thumb="up"
+                aria-label="Thumb Up" title="Thumb Up">${HISTORY_THUMB_UP_ICON}</button>
+            <button class="mini-thumb-btn history-thumb-btn history-thumb-down" data-thumb="down"
+                aria-label="Thumb Down" title="Thumb Down">${HISTORY_THUMB_DOWN_ICON}</button>
         </div>
     `;
+    row.addEventListener('click', event => {
+        const button = event.target.closest('.history-thumb-btn');
+        if (button && token) handleHistoryThumb(token, button.dataset.thumb === 'up');
+    });
+    return row;
+}
+
+function updateHistoryRow(row, track) {
+    const title = row.querySelector('.history-title');
+    const artist = row.querySelector('.history-artist');
+    const songTitle = track.songTitle || '';
+    const artistName = track.artistName || '';
+    if (title.textContent !== songTitle) title.textContent = songTitle;
+    if (artist.textContent !== artistName) artist.textContent = artistName;
+    row.querySelector('.history-thumbs').hidden = track.stationFeedback === false;
+    for (const feedback of ['liked', 'disliked']) {
+        const active = track.feedback === feedback;
+        const button = row.querySelector(feedback === 'liked' ? '.history-thumb-up' : '.history-thumb-down');
+        row.classList.toggle(`history-${feedback}`, active);
+        button.classList.toggle(feedback, active);
+        if (button.getAttribute('aria-pressed') !== String(active)) button.setAttribute('aria-pressed', active);
+    }
+    loadPlayerArtwork(row.querySelector('.history-art'), getArtworkSources(track), track.trackToken);
 }
 
 function historyEmptyHtml() {
@@ -2375,32 +2389,171 @@ function getPastSongs(history) {
     return pastSongs.reverse();
 }
 
-function bindHistoryThumbs(container) {
-    container.querySelectorAll('.history-thumb-btn').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const token = btn.closest('.history-item')?.dataset.token;
-            if (token) handleHistoryThumb(token, btn.dataset.thumb === 'up');
-        });
+function updateHistoryList(list, tracks) {
+    const empty = list.firstElementChild?.matches('.empty-state') ? list.firstElementChild : null;
+    if (empty && !tracks.length) return;
+    empty?.remove();
+
+    // Keep loaded and in-flight images attached when a skip adds a row at the top.
+    const rowsByToken = new Map();
+    for (const row of list.children) {
+        const token = row.dataset.token;
+        if (!rowsByToken.has(token)) rowsByToken.set(token, []);
+        rowsByToken.get(token).push(row);
+    }
+    const rows = tracks.map(track => {
+        const token = String(track.trackToken ?? '');
+        return rowsByToken.get(token)?.shift() ?? createHistoryRow(token);
+    });
+    for (const remainingRows of rowsByToken.values()) {
+        for (const row of remainingRows) {
+            cancelPlayerArtwork(row.querySelector('.history-art'));
+            row.remove();
+        }
+    }
+    if (!rows.length) list.innerHTML = historyEmptyHtml();
+    rows.forEach((row, index) => {
+        const currentRow = list.children[index];
+        if (row !== currentRow) list.insertBefore(row, currentRow ?? null);
+        updateHistoryRow(row, tracks[index]);
     });
 }
+
+// Keep a single audio element, queue and controls in fullscreen. The regular
+// search and library views become transient panels over the listening surface.
+let immersive = null;
+function refreshImmersive() {
+    if (!immersive) return;
+    const state = AppState.playerState;
+    const mode = state.stationModes?.modes?.find(m => m.id === state.stationModes.currentModeId);
+    immersive.station.textContent = [state.stationName || state.album || 'Panedora', mode?.name].filter(Boolean).join('  ·  ');
+}
+
+// A natural track change should never dismiss a search in progress.
+function returnAfterSelection(request) {
+    const panel = immersive?.panelToken;
+    if (panel) Promise.resolve(request).then(result => {
+        if (immersive?.panelToken === panel && !result?.error && result?.success !== false) {
+            showImmersiveLayout();
+        }
+    }, () => {});
+    return request;
+}
+
+function showImmersiveLayout(panel = '') {
+    const view = immersive;
+    if (!view) return;
+    view.browsing = panel;
+    view.panelToken = ['library', 'search'].includes(panel) ? {} : null;
+    document.body.dataset.panel = panel;
+    for (const button of view.bar.querySelectorAll("[data-open]")) {
+        button.dataset.label ||= button.textContent;
+        button.textContent = panel === button.dataset.open ? "Back to player" : button.dataset.label;
+    }
+    const page = ['search', 'library'].includes(panel) ? panel : 'nowplaying';
+    if (AppState.currentPage !== page) renderPage(page);
+    else updateFooterThumbVisibility();
+    const lyrics = !panel && view.layout.value === 'studio';
+    if (lyrics !== isLyricsMode) void toggleLyrics();
+    document.body.dataset.stage = view.layout.value;
+    if (lyrics) requestAnimationFrame(() => {
+        if (immersive === view && isLyricsMode) {
+            document.querySelector('#lyrics-content .lyrics-line.active')?.scrollIntoView({ block: 'center' });
+        }
+    });
+    if (panel === 'search') DOM.searchInput.focus();
+    if (panel === 'library') document.getElementById('library-filter')?.focus();
+    view.wake();
+}
+
+function closeImmersive() {
+    const view = immersive;
+    if (!view) return;
+    immersive = null;
+    clearTimeout(view.timer);
+    clearInterval(view.clock);
+    view.events.abort();
+    view.bar.remove();
+    delete document.body.dataset.stage;
+    delete document.body.dataset.panel;
+    document.body.classList.remove('stage-idle');
+    if (AppState.isLoggedIn) {
+        renderPage(view.previous);
+        if (isLyricsMode !== view.lyrics) void toggleLyrics();
+        document.getElementById('enter-immersive')?.focus();
+    }
+    if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+}
+
+async function enterImmersive() {
+    if (immersive || !AppState.isLoggedIn || document.body.classList.contains('mini-mode') ||
+        document.querySelector('dialog[open]')) return;
+    const bar = document.createElement('nav');
+    bar.id = 'stage-nav';
+    bar.setAttribute('aria-label', 'Immersive player');
+    bar.innerHTML = `<strong></strong><button data-open="search">Search</button>
+        <button data-open="library">Stations</button><button data-open="details">Tune &amp; recent</button>
+        <select aria-label="Layout"><option value="cinema">Cinematic</option>
+        <option value="studio">Cinematic with Lyrics</option></select>
+        <time></time><button data-exit>Exit fullscreen</button>`;
+    const view = immersive = { bar, station: bar.querySelector('strong'), layout: bar.querySelector('select'),
+        previous: AppState.currentPage, lyrics: isLyricsMode, events: new AbortController() };
+    const options = { signal: view.events.signal };
+    view.wake = () => {
+        clearTimeout(view.timer);
+        document.body.classList.remove('stage-idle');
+        if (!view.browsing) view.timer = setTimeout(() => document.body.classList.add('stage-idle'), 3800);
+    };
+    document.body.append(bar);
+    const tick = () => bar.querySelector('time').textContent = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    tick();
+    view.clock = setInterval(tick, 15000);
+    for (const event of ['pointermove', 'pointerdown', 'keydown', 'focusin']) document.addEventListener(event, view.wake, options);
+    for (const button of bar.querySelectorAll('[data-open]')) {
+        button.onclick = () => showImmersiveLayout(view.browsing === button.dataset.open ? '' : button.dataset.open);
+    }
+    bar.querySelector('[data-exit]').onclick = closeImmersive;
+    const savedLayout = localStorage.getItem('stage-layout');
+    view.layout.value = ['studio', 'lyrics'].includes(savedLayout) ? 'studio' : 'cinema';
+    if (savedLayout && savedLayout !== view.layout.value) localStorage.setItem('stage-layout', view.layout.value);
+    view.layout.onchange = () => {
+        localStorage.setItem('stage-layout', view.layout.value);
+        showImmersiveLayout();
+    };
+    document.addEventListener('fullscreenchange', () => {
+        if (!document.fullscreenElement) closeImmersive();
+    }, options);
+    try {
+        const ready = document.documentElement.requestFullscreen();
+        refreshImmersive();
+        showImmersiveLayout();
+        await ready;
+    } catch {
+        closeImmersive();
+        showErrorToast('Fullscreen is unavailable. Try again from Now Playing.');
+    }
+}
+
+document.addEventListener('keydown', event => {
+    if (event.repeat || document.querySelector('dialog[open]') || shortcutSettings?.recording) return;
+    if (event.key === 'F11' && window.api?.window?.toggleMini) {
+        event.preventDefault();
+        if (immersive) closeImmersive();
+        else void enterImmersive();
+    } else if (event.key === 'Escape' && immersive) {
+        if (immersive.browsing) showImmersiveLayout();
+        else closeImmersive();
+    }
+});
 
 function renderNowPlayingPage() {
     const { track, artist, album, coverArt, time, duration, isPlaying } = AppState.playerState;
 
-    // Build history section
-    const pastSongs = getPastSongs(AppState.playerState.history);
-    const historyHtml = `
-        <div class="np-history">
-            <h3 class="tune-title">RECENTLY PLAYED</h3>
-            <div class="history-list">
-                ${pastSongs.length > 0 ? pastSongs.map(historyItemHtml).join('') : historyEmptyHtml()}
-            </div>
-        </div>
-    `;
-
     DOM.pageContent.innerHTML = `
     <div class="now-playing-page fade-in">
-        <button class="back-btn" id="np-back-btn">← Back</button>
+        <div class="np-toolbar"><button class="back-btn" id="np-back-btn">← Back</button>
+            ${window.api?.window?.toggleMini && document.documentElement.requestFullscreen ?
+                '<button class="back-btn" id="enter-immersive" title="Fullscreen (F11)">⛶　Fullscreen</button>' : ''}</div>
 
         <div class="np-content">
             <div class="np-left">
@@ -2430,14 +2583,18 @@ function renderNowPlayingPage() {
 
             <div class="np-right">
                 <section class="station-tuning" id="np-station-tuning" aria-labelledby="np-tuning-title"></section>
-                ${historyHtml}
+                <div class="np-history">
+                    <h3 class="tune-title">RECENTLY PLAYED</h3>
+                    <div class="history-list"></div>
+                </div>
             </div>
         </div>
     </div>`;
 
     // Attach event handlers
     renderPlayerArtwork();
-    renderHistoryArtwork(DOM.pageContent, pastSongs);
+    updateHistoryList(DOM.pageContent.querySelector('.np-history .history-list'), getPastSongs(AppState.playerState.history));
+    document.getElementById('enter-immersive')?.addEventListener('click', enterImmersive);
     document.getElementById('np-back-btn')?.addEventListener('click', () => renderPage('home'));
 
     // Sync thumb button states with current track feedback
@@ -2451,8 +2608,6 @@ function renderNowPlayingPage() {
     document.getElementById('np-thumbdown')?.addEventListener('click', () => handleThumb(false));
     renderStationModes();
     requestStationModes();
-
-    bindHistoryThumbs(DOM.pageContent);
 }
 
 let stationModesRequest = null;
@@ -2605,7 +2760,10 @@ function positionStationModeMenu() {
     if (!menu || menu.hidden || !trigger) return;
     const anchor = trigger.getBoundingClientRect();
     if (!anchor.width) return;
-    const viewport = document.getElementById('main-scroll').getBoundingClientRect();
+    // Fullscreen flattens the scroll wrapper into the player grid.
+    const viewport = immersive
+        ? { top: immersive.bar.getBoundingClientRect().bottom, bottom: window.innerHeight }
+        : document.getElementById('main-scroll').getBoundingClientRect();
     const top = Math.max(0, viewport.top) + 8;
     const bottom = Math.min(window.innerHeight, viewport.bottom) - 8;
     if (anchor.bottom <= top || anchor.top >= bottom) {
@@ -2633,149 +2791,88 @@ function closeStationModeMenu(restoreFocus = false) {
 // Variables for lyrics state
 let isLyricsMode = false;
 
-async function fetchLyrics(artist, title) {
-    if (!artist || !title) return 'Lyrics not available.';
+let lyricsRequest = 0;
+let lyricsTimer;
 
-    // Clean up title (remove "Remastered", "feat.", etc.) to improve API hit rate
-    let cleanTitle = title.split(' (')[0].split(' - ')[0].split(' feat.')[0];
-
+async function fetchLyrics(artist, title, album, duration) {
+    if (!artist || !title) return { error: 'Select a song to see lyrics.' };
     try {
-
-        const result = await window.api.content.fetchLyrics(artist, cleanTitle);
-
-        if (result && result.success) {
-            return result.lyrics;
-        } else {
-            console.warn('[UI] Lyrics fetch returned error:', result?.error);
-            return result?.error || 'Lyrics not found for this track.';
-        }
-    } catch (e) {
-        console.error('[UI] Lyrics IPC fetch error:', e);
-        return 'Internal error while requesting lyrics. Please try again.';
+        return await window.api.content.fetchLyrics(artist, title, album, duration);
+    } catch {
+        return { error: 'Could not load lyrics. Try again later.' };
     }
 }
 
-async function toggleLyrics() {
+function toggleLyrics() {
     isLyricsMode = !isLyricsMode;
-    const btn = document.getElementById('lyrics-btn');
-    const overlay = document.getElementById('lyrics-overlay');
-    const content = document.getElementById('lyrics-content');
-
-    if (btn) btn.classList.toggle('active', isLyricsMode);
-
-    // If not on Now Playing page, navigate there first
-    if (AppState.currentPage !== 'nowplaying' && isLyricsMode) {
-        renderPage('nowplaying');
-        // Let the DOM update
-        setTimeout(() => toggleLyricsLogic(), 100);
-    } else {
-        toggleLyricsLogic();
-    }
+    document.getElementById('lyrics-btn')?.classList.toggle('active', isLyricsMode);
+    if (AppState.currentPage !== 'nowplaying' && isLyricsMode) renderPage('nowplaying');
+    void toggleLyricsLogic();
 }
 
 async function toggleLyricsLogic() {
+    clearTimeout(lyricsTimer);
+    const request = ++lyricsRequest;
     const overlay = document.getElementById('lyrics-overlay');
     const content = document.getElementById('lyrics-content');
+    overlay.classList.toggle('visible', isLyricsMode);
+    if (!isLyricsMode) return;
 
-    if (!overlay || !content) return;
-
-    if (isLyricsMode) {
-        overlay.classList.add('visible');
-        content.innerHTML = '<div class="lyrics-loading">Loading lyrics...</div>';
-
-        const lyricsText = await fetchLyrics(AppState.playerState.artist, AppState.playerState.track);
-
-        if (lyricsText && !lyricsText.startsWith('Lyrics not')) {
-            renderLyricsHTML(content, lyricsText);
-        } else {
-            content.innerHTML = `<div class="lyrics-error">${escapeHtml(lyricsText)}</div>`;
-        }
-
-        // Apply chosen style
-        applyLyricsStyle(AppState.currentLyricsStyle || 'glow');
-    } else {
-        overlay.classList.remove('visible');
+    overlay.scrollTop = 0;
+    content.innerHTML = '<div class="lyrics-loading">Loading lyrics…</div>';
+    const { artist, track, album, duration, trackToken } = AppState.playerState;
+    const result = await fetchLyrics(artist, track, album, duration);
+    if (!isLyricsMode || request !== lyricsRequest || AppState.playerState.trackToken !== trackToken) return;
+    if (!result?.success || !result.lyrics) {
+        content.innerHTML = `<div class="lyrics-error">${escapeHtml(result?.error || 'Lyrics not found for this track.')}</div>`;
+        return;
     }
+    applyLyricsStyle(AppState.currentLyricsStyle || 'glow');
+    renderLyricsHTML(content, result.lyrics);
 }
 
-function renderLyricsHTML(contentElement, lyricsText) {
-    const isLrc = /\[\d{2}:\d{2}\.\d{2,3}\]/.test(lyricsText);
-    const linesHtml = lyricsText.split('\n').map(line => {
-        const text = line.trim();
-        if (!text) return '<br>';
-
-        if (isLrc) {
-            const timeRegex = /\[(\d{2}):(\d{2})\.(\d{2,3})\]/;
-            const match = text.match(timeRegex);
-            if (match) {
-                const mins = parseInt(match[1], 10);
-                const secs = parseInt(match[2], 10);
-                const ms = parseInt(match[3], 10);
-                const timeInSeconds = (mins * 60) + secs + (ms / (match[3].length === 3 ? 1000 : 100));
-                const cleanLyricText = text.replace(timeRegex, '').replace(/\[\d{2}:\d{2}\.\d{2,3}\]/g, '').trim();
-                // Even empty lines should be synced blocks so the timing flows natively
-                const display = cleanLyricText || '♪';
-                return `<div class="lyrics-line" data-time="${timeInSeconds.toFixed(3)}"><span class="lyric-text">${escapeHtml(display)}</span></div>`;
-            }
+function renderLyricsHTML(content, text) {
+    // LRC accepts whole seconds, fractional seconds and repeated timestamps
+    // for a shared line. Expand repeats before sorting them into playback order.
+    const entries = [];
+    const timestamp = /\[(\d{1,3}):([0-5]\d)(?:[.:](\d{1,3}))?\]/g;
+    const offset = Number(text.match(/\[offset:\s*([+-]?\d+)\]/i)?.[1] || 0) / 1000;
+    for (const line of text.split('\n')) {
+        const words = line.replace(timestamp, '').trim();
+        for (const [, minutes, seconds, fraction] of line.matchAll(timestamp)) {
+            const time = Number(minutes) * 60 + Number(seconds) + Number('0.' + (fraction || '0')) - offset;
+            entries.push({ time, words });
         }
-
-        // Fallback for plain text
-        const plainText = text.replace(/\[\d{2}:\d{2}\.\d{2,3}\]/g, '').trim();
-        return plainText ? `<div class="lyrics-line"><span class="lyric-text">${escapeHtml(plainText)}</span></div>` : '<br>';
-    }).join('');
-    contentElement.innerHTML = linesHtml || '<div class="lyrics-error">Lyrics format unsupported.</div>';
-
-    console.log(`[UI] Lyrics parsed. LRC Mode: ${isLrc}`);
-    if (isLrc) {
-        console.log(`[UI] Found ${contentElement.querySelectorAll('.lyrics-line[data-time]').length} synced lines.`);
     }
-
-    // Re-sync immediately just in case audio is already playing
-    const audioEl = document.querySelector('audio');
-    if (audioEl) syncLyrics(audioEl.currentTime);
+    if (!entries.length) {
+        content.innerHTML = '<p class="lyrics-note">No timing available · Scroll to read</p>' +
+            `<div class="lyrics-plain">${escapeHtml(text.trim())}</div>`;
+        return;
+    }
+    entries.sort((a, b) => a.time - b.time);
+    content.innerHTML = entries.map(({ time, words }) =>
+        `<div class="lyrics-line" data-time="${time.toFixed(3)}"><span class="lyric-text">${escapeHtml(words || '♪')}</span></div>`
+    ).join('');
+    syncLyrics(document.querySelector('audio')?.currentTime ?? AppState.playerState.time ?? 0);
 }
 
 function syncLyrics(currentTime) {
     if (!isLyricsMode) return;
-    const overlay = document.getElementById('lyrics-overlay');
     const content = document.getElementById('lyrics-content');
-    if (!overlay || !content || !overlay.classList.contains('visible')) return;
-
-    const lines = Array.from(content.querySelectorAll('.lyrics-line[data-time]'));
-    if (lines.length === 0) return;
-
-    const offset = 0.5; // Slight positive offset to preemptively highlight
-    let activeIndex = -1;
-    for (let i = 0; i < lines.length; i++) {
-        // If current time plus offset is past this line's start time, it MIGHT be the active one.
-        // We keep looping to find the LATEST line we've passed.
-        if (parseFloat(lines[i].dataset.time) <= currentTime + offset) {
-            activeIndex = i;
-        } else {
-            break; // Since lines are sequential, once we hit a future line, we stop.
-        }
+    const previous = content.querySelector('.lyrics-line.active');
+    let active = null;
+    for (const line of content.querySelectorAll('.lyrics-line[data-time]')) {
+        if (Number(line.dataset.time) > currentTime + 0.5) break;
+        active = line;
     }
-
-    if (activeIndex !== -1) {
-        let changed = false;
-        lines.forEach((line, index) => {
-            const isActive = index === activeIndex;
-            if (line.classList.contains('active') !== isActive) {
-                line.classList.toggle('active', isActive);
-                changed = true;
-            }
-        });
-
-        if (changed) {
-            const activeLine = lines[activeIndex];
-            // Use native scrollIntoView bounded to the center of the scroll container
-            // This is much more reliable than calculating offsetTop manually
-            activeLine.scrollIntoView({
-                behavior: 'smooth',
-                block: 'center'
-            });
-        }
+    if (active === previous) return;
+    previous?.classList.remove('active');
+    if (!active) {
+        document.getElementById('lyrics-overlay').scrollTop = 0;
+        return;
     }
+    active.classList.add('active');
+    active.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 // ============================================================================
@@ -3111,6 +3208,7 @@ function updatePlayerUI(state) {
     updateFooterThumbVisibility();
     updateActiveStation();
     renderStreamPrompt();
+    refreshImmersive();
     if (AppState.currentPage === 'nowplaying') {
         renderStationModes();
         if (AppState.playerState.stationModes?.status === 'idle') requestStationModes();
@@ -3123,6 +3221,12 @@ function updatePlayerUI(state) {
     if (state.artist) {
         DOM.nowPlayingArtist.textContent = state.artist;
     }
+    const largeTitle = document.getElementById('np-large-title');
+    if (largeTitle && state.track) largeTitle.textContent = state.track;
+    const largeArtist = document.getElementById('np-large-artist');
+    if (largeArtist && state.artist) largeArtist.textContent = state.artist;
+    const largeAlbum = document.getElementById('np-large-album');
+    if (largeAlbum && state.album) largeAlbum.textContent = state.album;
     renderPlayerArtwork();
     preloadUpcomingArtwork(AppState.playerState.upcomingArtwork);
 
@@ -3171,39 +3275,13 @@ function updatePlayerUI(state) {
         syncClassicProgress();
     }
 
-    // Live-update the history section if the Now Playing page is visible
-    if (state.history && document.querySelector('.np-history') || (state.history && document.querySelector('.np-right'))) {
-        const histContainer = document.querySelector('.np-right');
-        if (histContainer) {
-            // Remove old history section
-            const oldHistory = histContainer.querySelector('.np-history');
-            const previousScroll = oldHistory?.querySelector('.history-list')?.scrollTop || 0;
-            if (oldHistory) {
-                oldHistory.querySelectorAll('.history-art').forEach(cancelPlayerArtwork);
-                oldHistory.remove();
-            }
-
-            // Build fresh history
-            const pastSongs = getPastSongs(state.history);
-
-            const histDiv = document.createElement('div');
-            histDiv.className = 'np-history';
-            histDiv.innerHTML = `
-                <h3 class="tune-title">RECENTLY PLAYED</h3>
-                <div class="history-list">
-                    ${pastSongs.length > 0 ? pastSongs.map(historyItemHtml).join('') : historyEmptyHtml()}
-                </div>
-            `;
-            histContainer.appendChild(histDiv);
-            // Rebuilding must not jump the list back to the top after a thumb.
-            if (previousScroll) histDiv.querySelector('.history-list').scrollTop = previousScroll;
-            renderHistoryArtwork(histDiv, pastSongs);
-            bindHistoryThumbs(histDiv);
-        }
+    if (state.history !== undefined || state.trackToken !== undefined) {
+        const list = document.querySelector('.np-history .history-list');
+        if (list) updateHistoryList(list, getPastSongs(AppState.playerState.history));
+        if (classicHistoryOpen) renderClassicHistory();
     }
 
     updateClassicPlayerUI();
-    if (classicHistoryOpen && state.history) renderClassicHistory();
 }
 
 // ============================================================================
@@ -3372,19 +3450,13 @@ function syncClassicProgress() {
 function renderClassicHistory() {
     const panel = document.getElementById('classic-history');
     if (!panel || !classicHistoryOpen) return;
-    const previousScroll = panel.querySelector('.history-list')?.scrollTop || 0;
-    panel.querySelectorAll('.history-art').forEach(cancelPlayerArtwork);
-    const pastSongs = getPastSongs(AppState.playerState.history);
-    panel.innerHTML = `
-        <h3 class="tune-title">RECENTLY PLAYED</h3>
-        <div class="history-list">
-            ${pastSongs.length > 0 ? pastSongs.map(historyItemHtml).join('') : historyEmptyHtml()}
-        </div>
-    `;
-    // Rebuilding must not jump the list back to the top after a thumb.
-    if (previousScroll) panel.querySelector('.history-list').scrollTop = previousScroll;
-    renderHistoryArtwork(panel, pastSongs);
-    bindHistoryThumbs(panel);
+    if (!panel.firstElementChild) {
+        panel.innerHTML = `
+            <h3 class="tune-title">RECENTLY PLAYED</h3>
+            <div class="history-list"></div>
+        `;
+    }
+    updateHistoryList(panel.querySelector('.history-list'), getPastSongs(AppState.playerState.history));
 }
 
 function setClassicHistory(open) {
@@ -3594,7 +3666,7 @@ function playStation(station) {
         if (AppState.currentPage === 'home') updateHomeGrids();
     }
 
-    window.api.content.playItem(station);
+    returnAfterSelection(window.api.content.playItem(station));
 }
 
 // Search with debounce
@@ -3985,6 +4057,7 @@ function initAPIListeners() {
             freshPlaylistTried = false;
             failedAudioRevision = null;
         }
+        const previous = AppState.playerState;
         updatePlayerUI(state);
         if (state.isPlaying === false || state.streamBlocked || state.pausePlayback) cancelRecovery();
         if ((state.streamBlocked || state.pausePlayback) && currentAudio) currentAudio.pause();
@@ -4042,6 +4115,7 @@ function initAPIListeners() {
                     }
                     lastDiscordPosition = currentAudio.currentTime;
                     if (discordAudioPlaying && (!wasPlaying || Date.now() - lastDiscordReport >= 15000)) reportDiscordPlayback();
+                    syncLyrics(currentAudio.currentTime);
                     if (!AppState.playerState.isPlaying) return;
                     const duration = Number.isFinite(currentAudio.duration) && currentAudio.duration > 0
                         ? currentAudio.duration : AppState.playerState.duration || 0;
@@ -4052,9 +4126,6 @@ function initAPIListeners() {
                         DOM.totalTime.textContent = formatTime(duration);
                         syncClassicProgress();
                     }
-
-                    // Sync lyrics
-                    syncLyrics(currentAudio.currentTime);
                 });
 
                 // Prevent rapid skipping by notifying main process only once per natural end
@@ -4217,33 +4288,15 @@ function initAPIListeners() {
 
         void refreshArtworkTheme(state.coverArt);
 
-        // Update large text if on Now Playing page
-        const largeTitle = document.getElementById('np-large-title');
-        if (largeTitle && state.track) largeTitle.textContent = state.track;
-
-        const largeArtist = document.getElementById('np-large-artist');
-        if (largeArtist && state.artist) largeArtist.textContent = state.artist;
-
-        const largeAlbum = document.getElementById('np-large-album');
-        if (largeAlbum && state.album) largeAlbum.textContent = state.album;
-
-        // Auto-refresh lyrics if overlay is open and track changes
-        if (isLyricsMode && state.track && state.artist) {
-            // we debounce this slightly to avoid double-firing during rapid track skips
-            clearTimeout(window._lyricsFetchTimer);
-            window._lyricsFetchTimer = setTimeout(async () => {
-                const overlay = document.getElementById('lyrics-overlay');
-                const content = document.getElementById('lyrics-content');
-                if (overlay && content && overlay.classList.contains('visible')) {
-                    content.innerHTML = '<div class="lyrics-loading">Loading new lyrics...</div>';
-                    const text = await fetchLyrics(state.artist, state.track);
-                    if (text && !text.startsWith('Lyrics not')) {
-                        renderLyricsHTML(content, text);
-                    } else {
-                        content.innerHTML = `<div class="lyrics-error">${escapeHtml(text)}</div>`;
-                    }
-                }
-            }, 800);
+        // Pausing, changing feedback or receiving mode details also emits a
+        // full player state. Keep the active line and scroll position intact.
+        const song = AppState.playerState;
+        if (isLyricsMode && (previous.trackToken !== song.trackToken ||
+            previous.track !== song.track || previous.artist !== song.artist)) {
+            clearTimeout(lyricsTimer);
+            lyricsRequest++;
+            document.getElementById('lyrics-content').innerHTML = '<div class="lyrics-loading">Loading lyrics…</div>';
+            lyricsTimer = setTimeout(toggleLyricsLogic, 350);
         }
     });
 
@@ -4281,6 +4334,7 @@ function initAPIListeners() {
     window.api.onLoginStatus((status) => {
 
         AppState.isLoggedIn = status.isLoggedIn;
+        if (!status.isLoggedIn) closeImmersive();
 
         if (status.isLoggedIn) {
             // Successfully logged in — backend will soon send UI:COLLECTION
