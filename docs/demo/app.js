@@ -383,6 +383,7 @@ class AudioVisualizer {
 
     const secondary = document.documentElement.classList?.contains('adaptive-plus')
       ? computedStyle.getPropertyValue('--palette-b').trim() : '';
+    if (secondary) accentColor = computedStyle.getPropertyValue('--palette-a').trim() || accentColor;
     if (secondary && this.style !== 'bars') {
       const gradient = this.ctx.createLinearGradient(0, 0, width, height);
       gradient.addColorStop(0, accentColor);
@@ -428,7 +429,10 @@ class AudioVisualizer {
 
       const gradient = this.ctx.createLinearGradient(0, height - barHeight, 0, height);
       gradient.addColorStop(0, accentColor);
-      if (secondary) gradient.addColorStop(.52, secondary);
+      if (secondary) {
+        gradient.addColorStop(.32, accentColor);
+        gradient.addColorStop(.72, secondary);
+      }
       gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
       this.ctx.fillStyle = gradient;
@@ -1456,13 +1460,14 @@ const THEMES = {
         preview: ['#151530', 'linear-gradient(120deg, #9775ef, #fb8e9b)', '#f7c294'],
         vars: {
             '--palette-a': '#bca4ff', '--palette-b': '#fd9aab',
-            '--accent': '#bca4ff', '--bg-base': '#0a0a10',
-            '--grad-1': 'color-mix(in srgb, var(--palette-a) 26%, #090910)',
-            '--grad-2': 'color-mix(in srgb, var(--palette-b) 28%, #090910)',
-            '--grad-3': 'color-mix(in srgb, var(--palette-a) 11%, #090910)',
+            '--accent': '#bca4ff',
+            '--bg-base': 'color-mix(in srgb, var(--palette-a) 9%, #07070c)',
+            '--grad-1': 'color-mix(in srgb, var(--palette-a) 33%, #08080e)',
+            '--grad-2': 'color-mix(in srgb, var(--palette-b) 24%, #08080e)',
+            '--grad-3': 'color-mix(in srgb, var(--palette-a) 15%, #08080e)',
             '--accent-grad': 'linear-gradient(125deg, var(--palette-a), var(--palette-b))',
             '--accent-soft': 'rgba(188,164,255,.15)', '--accent-glow': 'rgba(188,164,255,.5)',
-            '--glass': 'rgba(255,255,255,.06)'
+            '--glass': 'color-mix(in srgb, var(--palette-a) 16%, #16151ebe)'
         }
     },
     adaptive: {
@@ -1603,24 +1608,38 @@ function loadSavedLyricsStyle() {
 }
 
 // Helper: Extract dominant color from image URL
-// Pick two distinct hues from the same tiny artwork sample. Saturated colors
-// get priority over a large patch of grey. Monochrome art keeps a cool tint.
+// Use hue bins to find the strongest colors, then average their actual pixels.
+// Reconstructing both colors with fixed HSL values washed deep reds out to pink.
 function artworkPalette(pixels) {
-    const bins = Array(24).fill(0);
+    const bins = Array.from({ length: 24 }, () => ({ weight: 0, rgb: [0, 0, 0] }));
     for (let i = 0; i < pixels.length; i += 4) {
         if (pixels[i + 3] < 128) continue;
         const [h, s, l] = rgbToHsl(pixels[i], pixels[i + 1], pixels[i + 2]);
-        if (s > .12 && l > .07 && l < .93) bins[Math.round(h * 24) % 24] += s * (1 - Math.abs(l - .5));
+        if (s <= .12 || l <= .07 || l >= .93) continue;
+        const bin = bins[Math.round(h * bins.length) % bins.length];
+        const weight = s * (1 - Math.abs(l - .5));
+        bin.weight += weight;
+        for (let c = 0; c < 3; c++) bin.rgb[c] += pixels[i + c] * weight;
     }
-    const primary = bins.indexOf(Math.max(...bins));
-    if (!bins[primary]) return [[181, 195, 221], [149, 166, 189]];
-    const other = bins.map((weight, i) => {
-        const delta = Math.abs(i - primary);
-        return Math.min(delta, 24 - delta) >= 3 ? weight : 0;
-    });
-    const secondary = Math.max(...other) > bins[primary] * .035 ?
-        other.indexOf(Math.max(...other)) : (primary + 4) % 24;
-    return [primary, secondary].map(h => hslToRgb(h / 24, .74, .73));
+
+    const primary = bins.reduce((best, bin) => bin.weight > best.weight ? bin : best);
+    if (!primary.weight) return [[153, 163, 183], [96, 111, 139]];
+    const index = bins.indexOf(primary);
+    let secondary = null;
+    for (const [i, bin] of bins.entries()) {
+        const distance = Math.abs(i - index);
+        if (Math.min(distance, bins.length - distance) < 2 || bin.weight < primary.weight * .035) continue;
+        if (!secondary || bin.weight > secondary.weight) secondary = bin;
+    }
+    function sample(bin, tonalVariant = false) {
+        const [h, s, l] = rgbToHsl(...bin.rgb.map(sum => sum / bin.weight));
+        // Keep very dark colors visible and very pale ones from flooding the UI.
+        const lightness = Math.min(.60, Math.max(.40, l));
+        const tone = tonalVariant ? (lightness < .50 ? .59 : .39) : lightness;
+        return hslToRgb(h, s, tone);
+    }
+    // Monochromatic covers get a second shade of the same hue.
+    return [sample(primary), secondary ? sample(secondary) : sample(primary, true)];
 }
 
 let paletteRevision = 0;
@@ -3437,8 +3456,12 @@ function applyVolume(percent, audioEl = document.querySelector('audio')) {
     currentVolume = clampVolumePercent(percent);
     const volume = currentVolume / 100;
     DOM.volumeSlider.value = String(currentVolume);
+    DOM.volumeSlider.style.setProperty('--volume-fill', currentVolume + '%');
     const classicSlider = document.getElementById('classic-volume-slider');
-    if (classicSlider) classicSlider.value = String(currentVolume);
+    if (classicSlider) {
+        classicSlider.value = String(currentVolume);
+        classicSlider.style.setProperty('--volume-fill', currentVolume + '%');
+    }
     if (window.visualizer && window.visualizer.audioContext) {
         window.visualizer.setVolume(volume);
         if (audioEl) audioEl.volume = 1.0;

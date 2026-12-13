@@ -11,7 +11,7 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
         const listeners = new Map();
         const classes = new Set();
         return {
-            style: {},
+            style: { setProperty(key, value) { this[key] = value; } },
             classList: {
                 contains: name => classes.has(name),
                 add: name => classes.add(name),

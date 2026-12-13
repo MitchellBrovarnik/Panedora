@@ -340,6 +340,8 @@ test('the classic volume slider matches the footer slider, remembers the level a
     slider.value = '35'; fire(slider, 'input');
     fire(slider, 'change'); await tick();
     assert.deepEqual(saves, [35], 'The classic slider saves automatically');
+    assert.equal(slider.style.getPropertyValue('--volume-fill'), '35%');
+    assert.equal(s.node('volume-slider').style.getPropertyValue('--volume-fill'), '35%');
     assert.equal(popover.textContent, '35%');
     assert.equal(popover.classList.contains('visible'), true);
     assert.equal(s.node('volume-slider').value, '35', 'Both sliders show the same level');

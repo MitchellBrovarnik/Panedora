@@ -42,7 +42,7 @@ async function setup(t, reduced = false) {
         src.set.call(this, value); queueMicrotask(() => this.onload?.(new w.Event('load')));
     } });
     // Browser classic scripts share lexical bindings. Evaluate together here too.
-    w.eval(read('docs/demo/app.js') + '\n' + read('docs/demo/demo.js') + '\nwindow.demoTest = { AppState, THEMES, BG_EFFECTS, renderPage, applyBgEffect, seekToFraction };');
+    w.eval(read('docs/demo/app.js') + '\n' + read('docs/demo/demo.js') + '\nwindow.demoTest = { AppState, THEMES, BG_EFFECTS, artworkPalette, renderPage, applyBgEffect, seekToFraction };');
     await tick();
     return { w, document: w.document, messages, app: w.demoTest.AppState, get state() { return w.demoTest.AppState.playerState; }, api: w.demoTest,
         advance: n => { time += n; }, forbidden: () => forbidden, draws: () => draws };
@@ -311,4 +311,20 @@ test('Adaptive+ samples separate colors and leaves fixed themes untouched', asyn
     assert.equal(w.localStorage.getItem('panedora-theme'), 'ocean');
     assert.equal(root.style.getPropertyValue('--accent'), api.THEMES.ocean.vars['--accent']);
     assert.ok(!root.classList.contains('adaptive-plus'));
+});
+
+test('Adaptive+ keeps dominant reds deep, uses nearby pinks and ignores transparent pixels', async t => {
+    const { api } = await setup(t);
+    const red = [217, 25, 40, 255], pink = [216, 81, 146, 255];
+    const pixels = new Uint8ClampedArray([
+        ...Array(32).fill([0, 255, 0, 0]).flat(), ...Array(14).fill(red).flat(), ...pink,
+        ...Array(40).fill([125, 125, 125, 255]).flat()
+    ]);
+    const [a, b] = api.artworkPalette(pixels);
+    assert.deepEqual([...a], red.slice(0, 3));
+    assert.deepEqual([...b], pink.slice(0, 3));
+    const [, shade] = api.artworkPalette(red);
+    assert.ok(shade[0] > shade[2] && shade[2] > shade[1], 'A single red gets another red shade');
+    const [dark, light] = api.artworkPalette([0, 0, 0, 255, 255, 255, 255, 255]);
+    assert.ok([dark, light].every(rgb => Math.max(...rgb) - Math.min(...rgb) < 50));
 });

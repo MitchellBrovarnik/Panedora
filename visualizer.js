@@ -294,6 +294,7 @@ class AudioVisualizer {
 
     const secondary = document.documentElement.classList?.contains('adaptive-plus')
       ? computedStyle.getPropertyValue('--palette-b').trim() : '';
+    if (secondary) accentColor = computedStyle.getPropertyValue('--palette-a').trim() || accentColor;
     if (secondary && this.style !== 'bars') {
       const gradient = this.ctx.createLinearGradient(0, 0, width, height);
       gradient.addColorStop(0, accentColor);
@@ -339,7 +340,10 @@ class AudioVisualizer {
 
       const gradient = this.ctx.createLinearGradient(0, height - barHeight, 0, height);
       gradient.addColorStop(0, accentColor);
-      if (secondary) gradient.addColorStop(.52, secondary);
+      if (secondary) {
+        gradient.addColorStop(.32, accentColor);
+        gradient.addColorStop(.72, secondary);
+      }
       gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
       this.ctx.fillStyle = gradient;

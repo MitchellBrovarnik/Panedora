@@ -36,7 +36,7 @@ Panedora is designed to provide the absolute best desktop listening experience f
 
 ### Immersive Glassmorphism Design
 *   **Theme-Driven Aesthetic:** The entire app background, accent colors, glows, and gradients are controlled by CSS custom properties that update at runtime. The look of the app is completely determined by whichever theme you have selected — there is no single fixed color scheme.
-*   **10 Built-In Themes:** Choose from Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, Adaptive (Dynamic), and Adaptive+ (Experimental). Adaptive+ uses two colors from the cover for gradients, controls, and visualizers. Themes set the app’s background and accent palette.
+*   **10 Built-In Themes:** Choose from Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, Adaptive (Dynamic), and Adaptive+ (Experimental). Adaptive+ uses the artwork’s dominant color and a second color or shade across the background, sidebar, cards, player, Waves and visualizers. Static keeps the artwork colors without animation. Themes set the app’s background and accent palette.
 *   **Adaptive (Dynamic) Theme.** Panedora samples the current track’s artwork and uses it to update the interface accent as songs change.
 *   **Frosted Glass Panels:** The side navigation and footer player bar render as floating, translucent islands using `backdrop-filter: blur()` on a fully transparent Electron window.
 *   **Detached Navigation & Player:** The sidebar and footer player render as separate floating panels with gap spacing between them, giving the interface a premium, native-app feel.
