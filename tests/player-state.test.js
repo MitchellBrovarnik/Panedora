@@ -28,7 +28,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
     const playlists = [];
     let activeMode = 0;
     const electron = {
-        app: { isPackaged: true, commandLine: { appendSwitch() {} }, on() {}, whenReady: () => new Promise(() => {}) },
+        app: { isPackaged: true, getVersion: () => '1.2.8', commandLine: { appendSwitch() {} }, on() {}, whenReady: () => new Promise(() => {}) },
         shell: { openExternal: async url => { calls.push(['openExternal', url]); } },
         ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
         screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
@@ -71,6 +71,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
                 getHighResArt: art => art?.[0]?.url || null,
                 getArtUrls: art => (art || []).map(image => image.url).filter(Boolean)
             };
+            if (name === './lyrics') return require('../lyrics');
             if (name === './update-checker') return require('../update-checker');
             if (name === './keyboard-shortcuts') return require('../keyboard-shortcuts');
             if (name === './discord-presence') return require('../discord-presence');

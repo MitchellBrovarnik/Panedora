@@ -134,7 +134,11 @@ function audioHarness({ fail = false } = {}) {
         disconnect(node) { if (node) this.connections.delete(node); else this.connections.clear(); }
     }
     class Meter extends Node {
-        constructor() { super(); this.port = { postMessage: m => { this.last = m; }, close() {} }; }
+        constructor(_ctx, name) {
+            super();
+            this.port = { postMessage: m => { this.last = m; }, close() {} };
+            if (name === 'panedora-eq-peak-guard') this.parameters = new Map([['active', gain().gain]]);
+        }
     }
     function gain() {
         const node = new Node();
@@ -242,12 +246,16 @@ test('a seek before the full estimate applies temporary attenuation and restarts
     assert.equal(v.gainNode.gain.value, 0.3);
 });
 
-test('EQ inserts one compensated path after normalization and preserves mute, custom bands and flat bypass', () => {
+test('EQ inserts one compensated path after normalization and preserves mute, custom bands and flat bypass', async () => {
     const v = audioHarness();
     assert.equal(v.setEqualizer(true,[9,9,9,9,9]),true);
     v.init({ volume:0 });
+    await v.eqGuardReady;
     const {trim, filters} = v.eqNodes;
-    assert.ok(trim.gain.value > .1 && trim.gain.value < 10 ** (-9 / 20));
+    assert.ok(trim.gain.value > .3 && trim.gain.value < .4);
+    assert.ok(v.gainNode.connections.has(v.eqGuard));
+    assert.equal(v.gainNode.connections.size, 1);
+    assert.ok(v.eqGuard.connections.has(v.audioContext.destination));
     assert.equal(filters.length,5);
     assert.ok(v.normalizationGain.connections.has(trim));
     assert.equal(v.normalizationGain.connections.size,1);
@@ -260,4 +268,65 @@ test('EQ inserts one compensated path after normalization and preserves mute, cu
     assert.equal(trim.gain.value,1);
     assert.equal(v.normalizationGain.gain.value,1);
     assert.equal(v.gainNode.gain.value,0);
+});
+
+test('a small boost no longer ducks the whole mix, and preset changes follow one ramp', async () => {
+    const v = audioHarness();
+    v.init({ volume: 0.3 });
+    v.setEqualizer(true, [0,0,0,0,0]);
+    assert.equal(v.eqGuardReady, null, 'Flat requires no peak processor');
+    v.setEqualizer(true, [1,0,0,0,0]);
+    await v.eqGuardReady;
+    const { trim, filters } = v.eqNodes;
+    const db = () => 20 * Math.log10(trim.gain.value);
+    assert.ok(db() > -0.3 && db() <= 0, 'no fixed 1 dB penalty on the first step');
+    v.setEqualizer(true, [6,3,0,0,0]);
+    assert.ok(db() > -2.5 && db() < -2, 'Bass Boost balances average power');
+    assert.ok(filters.every(node => node.gain.timeConstant === trim.gain.timeConstant));
+    v.setVolume(0.85);
+    v.setNormalizationTrack('next');
+    assert.equal(v.gainNode.gain.value, 0.85);
+    assert.equal(v.eqNodes.filters[0].gain.value, 6);
+    assert.equal(v.eqGuard.parameters.get('active').value, 1);
+    v.setEqualizer(true, [-2,0,-3,0,0]);
+    assert.equal(trim.gain.value, 1, 'a cut does not boost unrelated bands');
+    v.setEqualizer(false, [6,3,0,0,0]);
+    assert.equal(trim.gain.value, 1);
+    assert.equal(v.eqGuard.parameters.get('active').value, 0);
+    assert.ok(filters.every(node => node.gain.value === 0 && node.gain.timeConstant === trim.gain.timeConstant));
+});
+
+test('only the latest EQ edit applies if settings change while the audio module loads', async () => {
+    const v = audioHarness();
+    v.init({ volume: 0.4 });
+    v.setEqualizer(true, [6,3,0,0,0]);
+    const load = v.eqGuardReady;
+    v.setEqualizer(true, [0,0,0,0,4]);
+    assert.equal(v.eqGuardReady, load);
+    v.setEqualizer(false, [0,0,0,0,4]);
+    await load;
+    assert.equal(v.eqEnabled, false);
+    assert.equal(v.eqNodes, null);
+    assert.ok(v.normalizationGain.connections.has(v.gainNode));
+    v.setEqualizer(true, v.eqBands);
+    assert.equal(v.eqNodes.filters[4].gain.value, 4);
+    assert.equal(v.eqNodes.filters[0].gain.value, 0);
+    assert.equal(v.gainNode.connections.size, 1);
+});
+
+test('a failed peak processor restores direct output with conservative EQ headroom', async () => {
+    for (const fail of [true, false]) {
+        const v = audioHarness({ fail });
+        v.init({ volume: 0.9 });
+        v.setEqualizer(true, [6,0,0,0,0]);
+        await v.eqGuardReady;
+        if (!fail) v.eqGuard.onprocessorerror();
+        assert.equal(v.eqGuard, null);
+        assert.ok(v.gainNode.connections.has(v.audioContext.destination));
+        assert.equal(v.gainNode.connections.size, 1);
+        assert.equal(v.gainNode.gain.value, 0.9);
+        assert.ok(Math.abs(20 * Math.log10(v.eqNodes.trim.gain.value) + 7) < 0.02);
+        v.setEqualizer(false, v.eqBands);
+        assert.equal(v.eqNodes.trim.gain.value, 1);
+    }
 });

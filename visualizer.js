@@ -16,6 +16,9 @@ class AudioVisualizer {
     this.eqQ = .85;
     this.eqEnabled = false;
     this.eqNodes = null;
+    this.eqGuard = null;
+    this.eqGuardReady = null;
+    this.eqGuardFailed = false;
     this.normalizationEnabled = false;
     this.normalizationTrack = null;
     this.normalizationEpoch = 0;
@@ -84,9 +87,9 @@ class AudioVisualizer {
     }
   }
 
-  // Evaluate the peaking biquads' combined magnitude on a log grid. This
-  // includes overlap between adjacent bands. Reserve an extra dB on boosts.
-  // It is gain compensation, not a true-peak limiter.
+  // Match average power for an equal-energy-per-octave (pink noise) reference.
+  // Estimate the complete curve, including overlap, once per edit. Using the
+  // loudest frequency for every sample made Bass Boost drop the mix by 7 dB.
   equalizerTrim(bands) {
     if (!bands.some(gain => gain > 0)) return 1;
     const rate = this.audioContext.sampleRate;
@@ -96,7 +99,7 @@ class AudioVisualizer {
       const a = 10 ** (gain / 40);
       return [Math.cos(omega), (alpha * a) ** 2, (alpha / a) ** 2];
     });
-    let peak = 1;
+    let peak = 1, total = 0, count = 0;
     for (let i = 0; i <= 360; i++) {
       const frequency = 16 * (rate / 32) ** (i / 360);
       const w = 2 * Math.PI * frequency / rate;
@@ -107,8 +110,43 @@ class AudioVisualizer {
         power *= (d + numerator * y) / (d + denominator * y);
       }
       peak = Math.max(peak, power);
+      if (frequency >= 30 && frequency <= 16000) {
+        total += power;
+        count++;
+      }
     }
-    return 10 ** (-1 / 20) / Math.sqrt(peak);
+    // If the optional output guard failed, fall back to conservative headroom.
+    if (!this.eqGuard) return 10 ** (-1 / 20) / Math.sqrt(peak);
+    return 1 / Math.sqrt(Math.max(1, total / count));
+  }
+
+  async prepareEqGuard() {
+    const ctx = this.audioContext;
+    try {
+      await ctx.audioWorklet.addModule(new URL('eq-peak-worklet.js', document.baseURI));
+      const guard = new AudioWorkletNode(ctx, 'panedora-eq-peak-guard', {
+        channelCount: 2, channelCountMode: 'clamped-max'
+      });
+      guard.onprocessorerror = () => {
+        if (guard !== this.eqGuard) return;
+        this.eqGuardFailed = true;
+        this.eqGuard = null;
+        this.setEqualizer(this.eqEnabled, this.eqBands, true);
+        this.gainNode.disconnect(guard);
+        guard.disconnect();
+        this.gainNode.connect(ctx.destination);
+        console.warn('[Audio] EQ peak guard stopped, using fixed headroom.');
+      };
+      guard.connect(ctx.destination);
+      this.gainNode.connect(guard);
+      this.gainNode.disconnect(ctx.destination);
+      this.eqGuard = guard;
+    } catch (error) {
+      this.eqGuardFailed = true;
+      console.warn('[Audio] EQ peak guard unavailable, using fixed headroom.', error);
+    }
+    // The user may have moved another slider or switched EQ off while loading.
+    this.setEqualizer(this.eqEnabled, this.eqBands);
   }
 
   setEqualizer(enabled, gains, initial = false) {
@@ -118,6 +156,11 @@ class AudioVisualizer {
     this.eqBands = gains.slice();
     if (!this.audioContext || (!this.eqEnabled && !this.eqNodes)) return true;
     const ctx = this.audioContext;
+    const boosting = this.eqEnabled && gains.some(gain => gain > 0);
+    if (boosting && !this.eqGuard && !this.eqGuardFailed) {
+      this.eqGuardReady ||= this.prepareEqGuard();
+      return true;
+    }
     try {
       if (!this.eqNodes) {
         const trim = ctx.createGain();
@@ -144,13 +187,20 @@ class AudioVisualizer {
       const values = this.eqEnabled ? this.eqBands : [0,0,0,0,0];
       const target = this.equalizerTrim(values);
       const now = ctx.currentTime;
-      const set = (param, value, speed) => {
-        if (initial) param.value = value;
-        else param.setTargetAtTime(value, now, speed);
+      const active = this.eqGuard?.parameters.get('active');
+      if (active) {
+        active.cancelScheduledValues(now);
+        // Leave the guard engaged until boosted filters have faded to flat.
+        active.setValueAtTime(boosting ? 1 : 0, boosting ? now : now + 0.15);
+      }
+      const set = (param, value) => {
+        param.cancelScheduledValues(now);
+        if (initial) param.setValueAtTime(value, now);
+        else param.setTargetAtTime(value, now, 0.025);
       };
-      // Make room quickly before boosting, release slowly when flattening.
-      set(trim.gain, target, target < trim.gain.value ? .005 : .09);
-      filters.forEach((filter,i) => set(filter.gain, values[i], .025));
+      // Move trim and bands together so changing presets doesn't duck then rebound.
+      set(trim.gain, target);
+      filters.forEach((filter,i) => set(filter.gain, values[i]));
       return true;
     } catch (error) {
       if (this.eqNodes) {
@@ -375,11 +425,20 @@ class AudioVisualizer {
     this.ctx.clearRect(0, 0, width, height);
 
     const computedStyle = getComputedStyle(document.documentElement);
-    const accentColor = computedStyle.getPropertyValue('--accent').trim() || '#7c5bf5';
+    let accentColor = computedStyle.getPropertyValue('--accent').trim() || '#7c5bf5';
     const glowColor = computedStyle.getPropertyValue('--accent-glow').trim() || accentColor;
 
+    const secondary = document.documentElement.classList?.contains('adaptive-plus')
+      ? computedStyle.getPropertyValue('--palette-b').trim() : '';
+    if (secondary) accentColor = computedStyle.getPropertyValue('--palette-a').trim() || accentColor;
+    if (secondary && this.style !== 'bars') {
+      const gradient = this.ctx.createLinearGradient(0, 0, width, height);
+      gradient.addColorStop(0, accentColor);
+      gradient.addColorStop(1, secondary);
+      accentColor = gradient;
+    }
     if (this.style === 'bars') {
-      this.drawBars(bufferLength, width, height, accentColor);
+      this.drawBars(bufferLength, width, height, accentColor, secondary);
     } else if (this.style === 'circle') {
       this.drawCircle(bufferLength, width, height, accentColor, glowColor);
     } else if (this.style === 'wave') {
@@ -387,13 +446,13 @@ class AudioVisualizer {
     }
   }
 
-  drawBars(bufferLength, width, height, accentColor) {
+  drawBars(bufferLength, width, height, accentColor, secondary) {
     const barWidth = (width / bufferLength) * 2.5;
     let x = 0;
 
     const isMini = document.body.classList.contains('mini-mode');
-    // Normal mode can use 60% canvas height, mini mode peaks shorter at 50%
-    const heightMultiplier = isMini ? 0.5 : 0.6;
+    // Keep the fullscreen spectrum behind the controls and below most of the cover.
+    const heightMultiplier = isMini ? 0.5 : document.body.dataset?.stage ? 0.34 : 0.6;
 
     const minDb = this.analyser.minDecibels;
     const maxDb = this.analyser.maxDecibels;
@@ -417,6 +476,10 @@ class AudioVisualizer {
 
       const gradient = this.ctx.createLinearGradient(0, height - barHeight, 0, height);
       gradient.addColorStop(0, accentColor);
+      if (secondary) {
+        gradient.addColorStop(.32, accentColor);
+        gradient.addColorStop(.72, secondary);
+      }
       gradient.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
       this.ctx.fillStyle = gradient;
