@@ -1629,7 +1629,7 @@ app.whenReady().then(async () => {
     await run("document.getElementById('station-remove-confirm').click()");
     await waitFor(() => run("!document.getElementById('station-remove-dialog').open && !AppState.stations.some(station => station.id === 'removable-station')"), 'confirmed removal');
     assert.equal(await run("document.querySelector('#library-cards [data-id=\"removable-station\"]') === null && document.querySelector('#stations-list [data-id=\"removable-station\"]') === null"), true, 'Library and sidebar update immediately');
-    assert.equal(await run("document.getElementById('library-filter').value === 'Thunder' && document.activeElement.id === 'library-filter'"), true, 'Keep the filter and return focus to it after removal');
+    await waitFor(() => run("document.getElementById('library-filter').value === 'Thunder' && document.activeElement.id === 'library-filter'"), 'filter and focus restored after removal');
     assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBeforeRemoval, 'Removing stations must not start playback');
     await run("renderPage('home')");
     assert.equal(await run("document.querySelector('#home-recent [data-id=\"removable-station\"]') === null"), true, 'The removed station stays out of Home');

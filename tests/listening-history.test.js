@@ -30,6 +30,23 @@ test('record only opt-in metadata, isolate plays and exclude pauses and jumps', 
     assert.ok(!JSON.stringify(saved).includes('private'));
 });
 
+test('Wrapped separates years, ignores short skips in charts, and finds new artists', () => {
+    const totals = vm.runInNewContext(fs.readFileSync('listening-history.js', 'utf8') + '\nrecap(2027)');
+    for (const [year, artist, seconds] of [[2027,'A',60],[2027,'B',180],[2027,'C',5],[2026,'B',90]]) {
+        totals.visit({started:new Date(year,4,22,23).getTime(), artist, title:'Single', station:'Radio', seconds});
+    }
+    const summary = totals.result();
+    assert.equal(summary.previous,2);
+    assert.equal(summary.plays,2);
+    assert.equal(summary.unique,2);
+    assert.equal(summary.minutes,4);
+    assert.equal(summary.hours[23], 245, 'Short skips still contribute their listening seconds to the hourly totals');
+    assert.equal(summary.weekdays[5], 245, 'Saturday includes this year’s listening and short skips');
+    assert.equal(summary.weekdays[4], 0, 'Friday from the previous year is outside the recap');
+    assert.equal(summary.personality,'Night owl');
+    assert.equal(summary.discovery,'A');
+});
+
 test('History confirms retention and deletion inside the app and only applies accepted actions', async t => {
     const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
     t.after(() => window.close());
@@ -54,8 +71,8 @@ test('History confirms retention and deletion inside the app and only applies ac
     const days = root.querySelector('#archive-days');
     const dialog = root.querySelector('#archive-confirm');
     const choose = value => {
-        days.value = value;
-        days.dispatchEvent(new window.Event('change'));
+        days.click();
+        root.querySelector(`#archive-days-menu [value="${value}"]`).click();
     };
 
     choose('30');
@@ -143,4 +160,96 @@ test('History filters by the themed time presets and supports keyboard navigatio
     options[0].click();
     await settle();
     assert.deepEqual(results(), records.map(row => row.title));
+});
+
+test('Wrapped uses the themed year menu and displays the selected recap', async t => {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    const RealDate = window.Date;
+    window.Date = class extends RealDate {
+        constructor(...args) { super(...(args.length ? args : [2027, 5, 1])); }
+    };
+    const track = (year, title, seconds) => ({ title, artist: title, album: '', station: 'Radio', seconds,
+        started: new RealDate(year, 4, 22, 23).getTime() });
+    const tracks = [track(2027, 'Current artist', 180), track(2026, 'Previous artist', 60)];
+    const root = window.document.querySelector('main');
+    window.eval(source + '\nshowArchive')({ days: 'forever', scan: async visit => tracks.forEach(visit),
+        error: error => assert.fail(error) }, root);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const year = root.querySelector('#archive-year');
+    const panel = root.querySelector('#archive-recap');
+    assert.equal(year.parentElement.hidden, true);
+
+    root.querySelector('[data-view="stats"]').click();
+    await settle();
+    assert.match(panel.textContent, /4 minutes/);
+    assert.equal(year.parentElement.hidden, true);
+    const bars = [...panel.querySelectorAll('.recap-bar')];
+    const tooltip = panel.querySelector('.recap-chart-tooltip');
+    assert.equal(bars.length, 24);
+    assert.equal(bars[23].hasAttribute('title'), false);
+    assert.equal(tooltip.hidden, true);
+    bars[23].dispatchEvent(new window.Event('pointerenter'));
+    assert.equal(bars[23].hasAttribute('data-highlighted'), true);
+    assert.equal(tooltip.hidden, false);
+    assert.match(tooltip.textContent, /23:00–00:00.*4 min listened/);
+    bars[23].dispatchEvent(new window.Event('pointerleave'));
+    assert.equal(tooltip.hidden, true);
+    assert.equal(bars[23].hasAttribute('data-highlighted'), false);
+
+    bars[23].focus();
+    bars[23].dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    assert.equal(window.document.activeElement, bars[0]);
+    assert.match(tooltip.textContent, /00:00–01:00.*No listening/);
+
+    // A click on a keyboard-focused bar clears the keyboard highlight too.
+    bars[0].dispatchEvent(new window.Event('pointerenter'));
+    bars[0].dispatchEvent(new window.Event('pointerdown'));
+    bars[0].click();
+    bars[0].dispatchEvent(new window.Event('pointerleave'));
+    assert.equal(tooltip.hidden, true);
+    assert.equal(bars[0].hasAttribute('data-highlighted'), false);
+
+    const dayGrouping = panel.querySelector('[data-grouping="weekday"]');
+    dayGrouping.click();
+    assert.equal(dayGrouping.getAttribute('aria-pressed'), 'true');
+    const dayBars = [...panel.querySelectorAll('.recap-bar')];
+    assert.equal(dayBars.length, 7);
+    assert.equal(panel.querySelector('.recap-chart').classList.contains('recap-weekday-chart'), true);
+    assert.equal(panel.querySelector('.recap-weekdays').hidden, false);
+    assert.deepEqual([...panel.querySelectorAll('.recap-weekdays span')].map(label => label.textContent),
+        ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']);
+    dayBars[5].dispatchEvent(new window.Event('pointerenter'));
+    assert.match(panel.querySelector('.recap-chart-tooltip').textContent, /Saturday.*3 min listened/);
+    assert.match(dayBars[4].getAttribute('aria-label'), /Friday, 1 min listened/);
+    // jsdom's programmatic focus is keyboard-visible unless we simulate pointer focus.
+    dayBars[5].matches = selector => selector !== ':focus-visible';
+    dayBars[5].dispatchEvent(new window.Event('pointerdown'));
+    dayBars[5].focus();
+    dayBars[5].click();
+    dayBars[5].dispatchEvent(new window.Event('pointerleave'));
+    assert.equal(panel.querySelector('.recap-chart-tooltip').hidden, true);
+    assert.equal(dayBars[5].hasAttribute('data-highlighted'), false);
+
+    const wrapped = root.querySelector('[data-view="wrapped"]');
+    wrapped.click();
+    await settle();
+    assert.equal(wrapped.getAttribute('aria-pressed'), 'true');
+    assert.equal(year.parentElement.hidden, false);
+    assert.match(panel.textContent, /3 minutes/);
+    assert.equal(panel.querySelector('.archive-save-recap').textContent, 'Save recap as PNG');
+    assert.equal(panel.querySelectorAll('.recap-bar').length, 7, 'Keep weekday mode when changing views');
+    assert.match(panel.querySelectorAll('.recap-bar')[4].getAttribute('aria-label'), /Friday, No listening/);
+
+    year.click();
+    root.querySelector('#archive-year-menu [value="2026"]').click();
+    await settle();
+    assert.equal(year.value, '2026');
+    assert.match(panel.textContent, /1 minutes/);
+    assert.match(panel.textContent, /Previous artist/);
+    assert.doesNotMatch(panel.textContent, /Current artist/);
+    panel.querySelector('[data-grouping="hour"]').click();
+    assert.equal(panel.querySelector('.recap-weekdays').hidden, true);
+    assert.equal(panel.querySelectorAll('.recap-bar').length, 24);
+    assert.equal(panel.querySelector('.recap-chart').classList.contains('recap-weekday-chart'), false);
 });
