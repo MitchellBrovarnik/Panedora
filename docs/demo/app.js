@@ -2191,6 +2191,44 @@ function initDiagnostics() {
     });
 }
 
+async function bindTrayOptions() {
+    const container = document.getElementById('tray-options');
+    if (!container || !window.api.tray) return;
+    let options = await window.api.tray.get().catch(() => null);
+    if (!container.isConnected || !options) return;
+    const toggles = new Map();
+    for (const [key, label] of [
+        ['minimize', 'Minimize to system tray'],
+        ['close', 'Close to system tray'],
+        ['startHidden', 'Launch minimized'],
+        ['login', 'Start with Windows']
+    ]) {
+        if (key === 'login' && !options.loginSupported) continue;
+        const row = document.createElement('label');
+        row.className = 'setting-row setting-label';
+        const toggle = document.createElement('input');
+        toggle.className = 'setting-toggle';
+        toggle.type = 'checkbox';
+        toggle.setAttribute('role', 'switch');
+        toggle.checked = !!options[key];
+        toggle.onchange = async () => {
+            const enabled = toggle.checked;
+            for (const input of toggles.values()) input.disabled = true;
+            const saved = await window.api.tray.set(key, enabled).catch(() => null);
+            if (!container.isConnected) return;
+            if (!saved || !!saved[key] !== enabled) showErrorToast('Could not apply this startup or tray setting.');
+            options = saved || options;
+            for (const [name, input] of toggles) {
+                input.checked = !!options[name];
+                input.disabled = false;
+            }
+        };
+        toggles.set(key, toggle);
+        row.append(label, toggle);
+        container.append(row);
+    }
+}
+
 const EQ_PRESETS = {
     Flat: [0,0,0,0,0],
     'Bass Boost': [6,3,0,0,0],
@@ -2328,6 +2366,14 @@ function renderSettingsPage() {
           </div>
           <input class="setting-toggle" id="legacy-miniplayer-toggle" type="checkbox" role="switch" aria-describedby="legacy-miniplayer-description">
         </div>
+        ${window.api.tray ? `
+        <details class="tray-settings">
+          <summary class="setting-label">System tray and startup</summary>
+          <div class="tray-settings-content">
+            <p class="setting-help">Launch minimized starts Panedora ${window.api.platform === 'darwin' ? 'in the Dock' : 'on the taskbar'}. When hidden in the tray, use the icon to reopen or quit Panedora.</p>
+            <div id="tray-options"></div>
+          </div>
+        </details>` : ''}
       </section>
       <section class="settings-section">
         <h2 class="section-title">Accessibility</h2>
@@ -2424,6 +2470,7 @@ function renderSettingsPage() {
     </div>`;
 
     bindKeyboardShortcutsSettings();
+    void bindTrayOptions();
     bindEqualizer();
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
 

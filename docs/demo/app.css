@@ -3025,6 +3025,17 @@ body.mini-mode .stream-dialog-actions button { padding: 8px 10px; border-radius:
 .discord-sharing-toggle:disabled, .setting-toggle:disabled { opacity: 0.5; cursor: default; }
 .settings-section .setting-row + .setting-row { margin-top: 12px; }
 
+.tray-settings {
+    max-width: 640px;
+    margin-top: 18px;
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    background: var(--glass);
+}
+.tray-settings summary { padding: 16px 18px; }
+.tray-settings-content { padding: 0 18px 18px; }
+.tray-settings-content > .setting-help { margin: 0 0 14px; }
+
 .colorblind-setting { flex-wrap: wrap; gap: 14px 24px; }
 .colorblind-setting > div:first-child { flex: 1 1 230px; min-width: 0; }
 .colorblind-select {

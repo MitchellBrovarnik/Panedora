@@ -60,6 +60,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
         module.exports = { loadStations, playStation, showStreamConflict, getCurrentState, thumbUp, thumbDown, pausePlayer, resumePlayer, loadStationModes, changeStationMode, skipTrack,
             saveMiniBoundsNow, scheduleMiniBoundsSave, beginMiniPlayerMove, endMiniPlayerMove,
             seedUpdateChecker: checker => { updateChecker = checker; },
+            seedTray: tray => { desktopTray = tray; },
             seedDiscord: presence => { discordPresence = presence; discordPresence.setPlayerState(getCurrentState()); },
             seed: (tracks, station = {}) => { currentStations[0] = { ...currentStations[0], ...station }; currentStation = currentStations[0]; currentPlaylist = tracks; currentTrackIndex = 0; isPaused = false; tracks.forEach(rememberTrack); }
         };`;
@@ -1145,6 +1146,21 @@ test('normal pause and resume notify Pandora without forcing takeover', async ()
     assert.deepEqual(s.calls, [['pause'], ['resume', false]]);
     assert.equal(s.prompts.length, 0);
     assert.equal(s.getCurrentState().feedback, 'thumbUp');
+});
+
+test('the tray shows Play immediately even when Pandora is slow to acknowledge a pause', async () => {
+    const s = setup();
+    s.seed([track()]);
+    const updates = [];
+    s.seedTray({ update: state => updates.push(state.isPlaying) });
+    let acknowledge;
+    s.api.playbackPaused = () => new Promise(resolve => { acknowledge = resolve; });
+    const paused = s.handlers.get('PLAYER:CMD')({ sender: s.window.webContents }, { action: 'pause' });
+    assert.deepEqual(updates, [false]);
+    acknowledge(true);
+    await paused;
+    await s.resumePlayer();
+    assert.deepEqual(updates, [false, true]);
 });
 
 test('a pause during a slow resume keeps the player paused and concurrent resumes share a request', async () => {

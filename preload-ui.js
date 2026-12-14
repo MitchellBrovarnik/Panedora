@@ -32,6 +32,10 @@ contextBridge.exposeInMainWorld('api', {
         openIssues: () => ipcRenderer.invoke('DIAGNOSTICS:OPEN_ISSUES'),
         reportAppearance: report => { void ipcRenderer.invoke('DIAGNOSTICS:APPEARANCE', report).catch(() => {}); }
     },
+    tray: {
+        get: () => ipcRenderer.invoke('TRAY:GET'),
+        set: (key,value) => ipcRenderer.invoke('TRAY:SET', key, value)
+    },
     updates: {
         check: () => ipcRenderer.invoke('APP:CHECK_UPDATES'),
         respond: (version, action) => ipcRenderer.invoke('APP:UPDATE_RESPONSE', { version, action })

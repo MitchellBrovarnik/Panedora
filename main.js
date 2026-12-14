@@ -31,6 +31,7 @@ const { Diagnostics } = require('./diagnostics');
 const discordConfig = require('./discord-config.json');
 
 let uiWindow = null;
+let desktopTray = null;
 let api = null;
 let updateChecker = null;
 let updateResponsePending = false;
@@ -171,6 +172,12 @@ function createUIWindow() {
     }));
     uiWindow.webContents.on('unresponsive', () => diagnostics?.record('Window became unresponsive'));
     uiWindow.webContents.on('responsive', () => diagnostics?.record('Window recovered'));
+    const { SystemTray } = require('./system-tray');
+    desktopTray = new SystemTray({
+        electron:require('electron'), window:uiWindow, config,
+        execute:action => sendToUI('UI:PLAYBACK_SHORTCUT', action),
+        toggleMini:() => { if (!isMiniPlayer && !uiWindow.isFullScreen()) toggleMiniPlayer(); }
+    });
     uiWindow.loadFile(path.join(__dirname, 'index.html'));
 }
 
@@ -238,7 +245,8 @@ function sendMiniPlayerMode() {
     return mode;
 }
 
-ipcMain.handle('WINDOW:TOGGLE_MINI', async () => {
+ipcMain.handle('WINDOW:TOGGLE_MINI', toggleMiniPlayer);
+function toggleMiniPlayer() {
     if (!uiWindow) return { isMini: false };
     keyboardShortcuts?.record(null);
 
@@ -294,10 +302,14 @@ ipcMain.handle('WINDOW:TOGGLE_MINI', async () => {
 
     // Notify the renderer about the mode change
     return sendMiniPlayerMode();
-});
+}
 
 // Window control handlers for custom title bar
-ipcMain.handle('WINDOW:MINIMIZE', () => { if (uiWindow) uiWindow.minimize(); });
+ipcMain.handle('WINDOW:MINIMIZE', () => {
+    if (!uiWindow) return;
+    if (desktopTray) desktopTray.minimize();
+    else uiWindow.minimize();
+});
 ipcMain.handle('WINDOW:MAXIMIZE', () => {
     if (!uiWindow) return;
     if (uiWindow.isMaximized()) uiWindow.unmaximize();
@@ -317,6 +329,7 @@ function sendToUI(channel, data) {
 
 function sendLoginStatus(isLoggedIn, account) {
     if (!isLoggedIn) {
+        desktopTray?.update({});
         discordPresence?.setPlayerState(null);
         songNotifications?.dispose();
     }
@@ -327,6 +340,7 @@ function sendLoginStatus(isLoggedIn, account) {
 }
 
 function sendPlayerState(state) {
+    desktopTray?.update(state);
     discordPresence?.setPlayerState(state);
     sendToUI('UI:PLAYER_STATE', state);
 }
@@ -556,6 +570,8 @@ async function pausePlayer(position) {
     isPaused = true;
     const track = currentPlaylist[currentTrackIndex];
     if (wasPlaying && track?.trackToken) {
+        // The renderer has already paused. Refresh the tray before notifying Pandora.
+        desktopTray?.update(getCurrentState());
         if (catalogSession) await pauseCatalog(position?.elapsed);
         else if (currentStation) await api.playbackPaused(currentStation.stationId, track.trackToken);
     }
@@ -1190,6 +1206,8 @@ ipcMain.handle('NOTIFICATIONS:PLAYBACK', (event, report) =>
     isAppRenderer(event) && songNotifications?.report(report) === true);
 
 // Volume memory (stored in the same config file as the other installation settings)
+ipcMain.handle('TRAY:GET', event => isAppRenderer(event) ? desktopTray?.status() : null);
+ipcMain.handle('TRAY:SET', (event, key, value) => isAppRenderer(event) ? desktopTray?.change(key, value) : null);
 ipcMain.handle('SETTINGS:GET_VOLUME', event => isAppRenderer(event) ? config.getVolumeSettings() : null);
 ipcMain.handle('SETTINGS:GET_NORMALIZE_VOLUME', event => isAppRenderer(event) ? config.getNormalizeVolume() : null);
 ipcMain.handle('SETTINGS:SET_NORMALIZE_VOLUME', (event, enabled) => {
@@ -1593,7 +1611,12 @@ async function loadNotificationArtwork(value, signal) {
     }
 }
 
+const primaryInstance = !app.isPackaged || !app.requestSingleInstanceLock || app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
+app.on('second-instance', () => desktopTray?.show());
+
 app.whenReady().then(() => {
+    if (!primaryInstance) return;
     diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'diagnostics'), {
         version: app.getVersion(), electron: process.versions.electron,
         platform: process.platform, osRelease: os.release(), architecture: process.arch
@@ -1710,7 +1733,8 @@ app.whenReady().then(() => {
     }
 
     app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
+        if (uiWindow && !uiWindow.isDestroyed()) desktopTray?.show();
+        else if (BrowserWindow.getAllWindows().length === 0) {
             createUIWindow();
         }
     });
@@ -1723,6 +1747,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+    desktopTray?.dispose();
     keyboardShortcuts?.dispose();
     discordPresence?.dispose();
     songNotifications?.dispose();
