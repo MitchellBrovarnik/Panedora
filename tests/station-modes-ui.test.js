@@ -79,7 +79,7 @@ function setup(t, { keyboard = false } = {}) {
     window.eval(fs.readFileSync(path.join(root, 'components.js'), 'utf8') + '\n' +
         fs.readFileSync(path.join(root, 'renderer.js'), 'utf8') + `
         document.removeEventListener('DOMContentLoaded', init);
-        window.testUI = { state: AppState, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
+        window.testUI = { state: AppState, syncLyrics, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
             checkUpdates: checkForUpdateNotice, openRemoval: openStationRemoval, closeRemoval: closeStationRemoval };
         initEventListeners();
         initAPIListeners();
@@ -1073,7 +1073,6 @@ test('filtered Library removes the confirmed station ID when names repeat and up
     s.window.api.content.playItem = () => s.calls.push(['play']);
     s.window.api.content.removeStation = async id => {
         s.calls.push(['remove', id]);
-        s.events.Collection(stations.filter(station => station.id !== id));
         return true;
     };
     remove.click();
@@ -1082,8 +1081,13 @@ test('filtered Library removes the confirmed station ID when names repeat and up
     await tick();
     assert.deepEqual(s.calls, [['remove', 'station-a']]);
     assert.equal(s.node('station-remove-dialog').open, false);
+    assert.equal(s.window.document.activeElement, s.node('library-filter'));
+    s.node('library-filter').setSelectionRange(1, 4);
+    s.events.Collection(stations.filter(station => station.id !== 'station-a'));
     assert.equal(s.node('library-filter').value, '"Radio"', 'Keep the search after removing a result');
     assert.equal(s.window.document.activeElement, s.node('library-filter'));
+    assert.equal(s.node('library-filter').selectionStart, 1);
+    assert.equal(s.node('library-filter').selectionEnd, 4);
     assert.equal(s.node('library-cards').querySelector('[data-id="station-a"]'), null);
     assert.equal(s.node('stations-list').querySelector('[data-id="station-a"]'), null);
     assert.ok(s.node('library-cards').querySelector('[data-id="station-b"]'), 'Keep the other identically named station');
@@ -1232,4 +1236,83 @@ test('history thumbs escape track tokens and the list keeps its scroll position 
     s.window.document.querySelector('.history-list').scrollTop = 120;
     s.ui.update({ history: [...history, { trackToken: 'current' }] });
     assert.equal(s.window.document.querySelector('.history-list').scrollTop, 120);
+});
+
+test('F11 keeps playback in one window, opens panels, and restores the prior page', async t => {
+    const { window: w, ui, node } = setup(t);
+    const d = w.document;
+    w.api.window.toggleMini = () => {};
+    d.documentElement.requestFullscreen = async () => { d.fullscreenElement = d.documentElement; };
+    d.exitFullscreen = async () => { d.fullscreenElement = null; };
+    const press = key => d.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles:true }));
+    w.localStorage.setItem('stage-layout', 'visualizer');
+    const effect = ui.state.currentEffect;
+    press('F11');
+    await tick();
+    assert.equal(w.localStorage.getItem('stage-layout'), 'cinema');
+    assert.deepEqual(Array.from(node('stage-nav').querySelectorAll('option'), o => o.value),
+        ['cinema', 'studio']);
+    assert.equal(ui.state.currentEffect, effect);
+    assert.equal(node('mini-thumbs').style.display, '');
+    assert.equal(d.body.dataset.stage, 'cinema');
+    const openPanel = value => node('stage-nav').querySelector('[data-open="'+value+'"]').click();
+    openPanel('search');
+    assert.equal(d.activeElement, node('search-input'));
+    openPanel('library');
+    assert.equal(d.activeElement, node('library-filter'));
+    ui.update({ trackToken:'different', track:'New song', stationLoading:false });
+    assert.equal(ui.state.currentPage, 'library');
+    w.api.content.playShuffle = async () => ({success:true});
+    node('library-shuffle-card').click();
+    await tick();
+    assert.equal(ui.state.currentPage, 'nowplaying');
+    assert.equal(node('np-large-title').textContent, 'New song');
+    const select = node('stage-nav').querySelector('select');
+    select.value = 'studio';
+    select.dispatchEvent(new w.Event('change'));
+    assert.equal(d.body.dataset.stage, 'studio');
+    press('Escape');
+    assert.equal(ui.state.currentPage, 'home');
+    assert.equal(node('stage-nav'), null);
+    assert.equal(d.fullscreenElement, null);
+});
+
+test('timed lyrics follow repeated timestamps and rewind before the first line', async t => {
+    const { window: w, ui, node, open, events } = setup(t);
+    w.HTMLElement.prototype.scrollIntoView = () => {};
+    const calls = [];
+    w.api.content.fetchLyrics = async (...args) => {
+        calls.push(args);
+        return { success: true, lyrics: '[ar:Artist]\n[0:03][00:20.5]Repeat\n[00:12.123]Middle\n[0:30:01]End' };
+    };
+    const song = { track: 'Title (Part II)', artist: 'Artist', duration: 45, album: 'Album', trackToken: 'current' };
+    ui.update(song);
+    open();
+    node('lyrics-btn').click();
+    await tick();
+    assert.deepEqual(calls, [['Artist', song.track, 'Album', 45]]);
+    const active = () => node('lyrics-content').querySelector('.active')?.textContent;
+    for (const [seconds, expected] of [[0, undefined], [3, 'Repeat'], [13, 'Middle'], [21, 'Repeat'], [31, 'End'], [0, undefined]]) {
+        ui.syncLyrics(seconds);
+        assert.equal(active(), expected);
+    }
+    ui.syncLyrics(13);
+    events.State({ ...song, feedback: 'thumbDown', isPlaying: false });
+    assert.equal(active(), 'Middle');
+    await new Promise(resolve => setTimeout(resolve, 420));
+    assert.equal(calls.length, 1);
+});
+
+test('untimed lyrics are labeled, escaped and readable without highlighting', async t => {
+    const { window: w, ui, node, open } = setup(t);
+    w.api.content.fetchLyrics = async () => ({ success: true, lyrics: 'Text <br>\nMore text' });
+    ui.update({ artist: 'Artist' });
+    open();
+    node('lyrics-btn').click();
+    await tick();
+    const content = node('lyrics-content');
+    assert.match(content.querySelector('.lyrics-note').textContent, /No timing/);
+    assert.equal(content.querySelector('.lyrics-plain').textContent, 'Text <br>\nMore text');
+    assert.equal(content.querySelector('br'), null);
+    assert.equal(content.querySelector('.active'), null);
 });

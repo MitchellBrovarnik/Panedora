@@ -8,23 +8,30 @@ class SystemTray {
         this.execute = execute;
         this.toggleMini = toggleMini;
         this.platform = platform;
+        this.tray = null;
         this.state = {};
         this.loginSupported = platform === 'win32' && electron.app.isPackaged;
         this.options = config.getTrayOptions();
-        if (!this.sync()) this.options = {};
-        for (const action of ['close', 'minimize']) {
-            window.on(action, event => {
-                if (this.quitting || !this.tray || !this.options[action]) return;
-                event.preventDefault();
-                window.hide();
-            });
-        }
+        window.on('close', event => {
+            if (this.options.close && this.hideToTray()) event.preventDefault();
+        });
+        window.on('minimize', () => {
+            if (this.options.minimize) this.hideToTray();
+        });
+        window.on('show', () => this.remove());
+        window.on('restore', () => {
+            if (window.isVisible()) this.remove();
+        });
         window.on('query-session-end', () => { this.quitting = true; });
         window.on('closed', () => this.dispose());
         if (this.options.startHidden) {
-            if (this.tray) window.hide();
-            else window.minimize();
+            const useTray = this.options.close || this.options.minimize;
+            if (!useTray || !this.hideToTray()) window.minimize();
         }
+    }
+
+    minimize() {
+        if (!this.options.minimize || !this.hideToTray()) this.win.minimize();
     }
 
     show() {
@@ -32,6 +39,7 @@ class SystemTray {
         if (this.win.isMinimized()) this.win.restore();
         this.win.show();
         this.win.focus();
+        this.remove();
     }
 
     status() {
@@ -46,41 +54,47 @@ class SystemTray {
             return this.status();
         }
         if (!['close','minimize','startHidden'].includes(key)) return null;
-        const old = this.options;
-        this.options = { ...old, [key]:value };
-        if (!this.sync() || !this.config.setTrayOptions(this.options)) {
-            this.options = old;
-            this.sync();
-            return null;
-        }
+        const options = { ...this.options, [key]: value };
+        if (!this.config.setTrayOptions(options)) return null;
+        this.options = options;
+        if (this.tray && !options.close && !options.minimize) this.show();
         return this.status();
     }
 
-    sync() {
-        const { Tray, nativeImage } = this.electron;
-        if (!this.options.close && !this.options.minimize) {
-            if (this.tray && !this.win.isVisible()) this.show();
-            this.remove();
-            return true;
+    hideToTray() {
+        if (this.quitting || this.win.isDestroyed()) return false;
+        if (!this.tray) {
+            try {
+                const { Tray, nativeImage } = this.electron;
+                const file = this.platform === 'win32' ? 'icon.ico' : 'icon.png';
+                const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', file));
+                if (icon.isEmpty()) return false;
+                this.tray = new Tray(icon.resize({ width: 20, height: 20 }));
+                this.tray.on('click', () => this.show());
+                this.renderMenu();
+            } catch (error) {
+                this.remove();
+                console.warn('[Tray] Could not create tray icon:', error);
+                return false;
+            }
         }
-        if (this.tray) return true;
-        try {
-            const file = this.platform === 'win32' ? 'icon.ico' : 'icon.png';
-            const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', file));
-            if (icon.isEmpty()) return false;
-            this.tray = new Tray(icon.resize({width:20,height:20}));
-            this.tray.on('click', () => this.show());
-            this.update(this.state);
-            return true;
-        } catch {
-            this.remove();
-            return false;
-        }
+        this.win.hide();
+        return true;
     }
 
     update(state) {
         this.state = state;
         if (!this.tray) return;
+        try {
+            this.renderMenu();
+        } catch (error) {
+            this.show();
+            console.warn('[Tray] Could not update tray menu:', error);
+        }
+    }
+
+    renderMenu() {
+        const state = this.state;
         const label = [state.track, state.artist].filter(Boolean).join(' — ').slice(0,120) || 'Panedora';
         const key = JSON.stringify([label,state.isPlaying,state.trackToken,state.stationLoading,state.streamBlocked,
             state.onDemand,state.catalogCanSkip]);
