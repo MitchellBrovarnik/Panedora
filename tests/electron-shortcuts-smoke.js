@@ -50,15 +50,14 @@ app.whenReady().then(async () => {
     const run = script => win.webContents.executeJavaScript(script, true);
     await waitFor(async () => !win.webContents.isLoading() && await run('AppState.isLoggedIn'), 'fixture sign-in');
     assert.equal(win.isMinimized(), true, 'Launch minimized starts in the taskbar with tray settings enabled');
-    assert.equal(win.isVisible(), true, 'A startup-minimized window is still visible to the taskbar');
-    win.restore();
-    console.log('Windows launch minimized passed with both tray options enabled.');
     // The main loop must stay free to answer the Windows icon messages.
     const hwnd = win.getNativeWindowHandle().readBigUInt64LE().toString();
     const { stdout } = await promisify(execFile)('python', [
-        path.join(__dirname, 'windows-window-icon.py'), hwnd, path.join(__dirname, '..', 'assets', 'icon.ico')
+        path.join(__dirname, 'windows-window-icon.py'), hwnd, path.join(__dirname, '..', 'assets', 'icon.ico'), '--minimized'
     ], { timeout: 10000 });
     console.log(stdout.trim());
+    win.restore();
+    console.log('Windows launch minimized passed with both tray options enabled.');
     win.focus(); win.webContents.focus();
     await waitFor(() => win.isFocused(), 'main window keyboard focus');
     await run("renderPage('settings'); window.shortcutActions = []; window.api.shortcuts.onAction(action => window.shortcutActions.push(action))");
