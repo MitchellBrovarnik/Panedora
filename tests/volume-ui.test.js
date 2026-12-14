@@ -62,6 +62,54 @@ test('Panedora Settings has no volume-memory toggle', t => {
     assert.equal(s.window.document.querySelector('.settings-section .setting-label').textContent, 'Use legacy miniplayer');
 });
 
+test('the themed after-playback picker saves a selection and restores it if saving fails', async t => {
+    let saved = 'stop';
+    const s = setup(t, { settings: {
+        getNormalizeVolume: async () => false,
+        afterPlayback: async value => {
+            if (value === 'radio') return null;
+            if (value !== undefined) saved = value;
+            return saved;
+        }
+    } });
+    s.ui.render('settings');
+    await tick();
+    const row = s.node('after-playback-row');
+    assert.equal(row.hidden, false);
+    const trigger = s.node('after-playback');
+    assert.equal(trigger.tagName, 'BUTTON');
+    assert.equal(trigger.textContent.trim(), 'Stop playback');
+    const menu = s.node('after-playback-menu');
+    const key = value => s.window.document.activeElement.dispatchEvent(new s.window.KeyboardEvent('keydown', {
+        key: value, bubbles: true, cancelable: true
+    }));
+    trigger.focus();
+    key('ArrowDown');
+    assert.equal(menu.hidden, false);
+    assert.equal(s.window.document.activeElement.value, 'stop');
+    key('ArrowDown');
+    assert.equal(s.window.document.activeElement.value, 'return');
+    s.window.document.activeElement.click();
+    await tick();
+    assert.equal(trigger.textContent.trim(), 'Return to previous station');
+    assert.equal(saved, 'return');
+    assert.equal(s.window.document.activeElement, trigger);
+    assert.equal(menu.hidden, true);
+    trigger.click();
+    assert.equal(menu.querySelector('[aria-selected="true"]').value, 'return');
+    key('Escape');
+    assert.equal(menu.hidden, true);
+    assert.equal(s.window.document.activeElement, trigger);
+    trigger.click();
+    menu.querySelector('[value="radio"]').click();
+    await tick();
+    assert.equal(trigger.value, 'return');
+    assert.ok(s.window.document.querySelector('.error-toast'));
+    s.ui.render('settings');
+    await tick();
+    assert.equal(s.node('after-playback').value, 'return');
+});
+
 test('slider changes are always remembered, including mute', async t => {
     const s = setup(t);
     s.drag(35); s.fire(s.slider, 'change'); await tick();

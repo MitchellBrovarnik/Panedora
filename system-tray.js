@@ -1,0 +1,131 @@
+const path = require('node:path');
+
+class SystemTray {
+    constructor({ electron, window, config, execute, toggleMini, platform = process.platform }) {
+        this.electron = electron;
+        this.win = window;
+        this.config = config;
+        this.execute = execute;
+        this.toggleMini = toggleMini;
+        this.platform = platform;
+        this.tray = null;
+        this.state = {};
+        this.loginSupported = platform === 'win32' && electron.app.isPackaged;
+        this.options = config.getTrayOptions();
+        // The startup minimize may emit its native event after minimize() returns.
+        let startedMinimized = this.options.startHidden;
+        window.on('close', event => {
+            if (this.options.close && this.hideToTray()) event.preventDefault();
+        });
+        window.on('minimize', () => {
+            if (!startedMinimized && this.options.minimize) this.hideToTray();
+        });
+        window.on('show', () => this.remove());
+        window.on('restore', () => {
+            startedMinimized = false;
+            if (window.isVisible()) this.remove();
+        });
+        window.on('query-session-end', () => { this.quitting = true; });
+        window.on('closed', () => this.dispose());
+        if (startedMinimized) window.minimize();
+    }
+
+    minimize() {
+        if (!this.options.minimize || !this.hideToTray()) this.win.minimize();
+    }
+
+    show() {
+        if (this.win.isDestroyed()) return;
+        if (this.win.isMinimized()) this.win.restore();
+        this.win.show();
+        this.win.focus();
+        this.remove();
+    }
+
+    status() {
+        const login = this.loginSupported && this.electron.app.getLoginItemSettings({ name:'Panedora' }).openAtLogin;
+        return { ...this.options, loginSupported:this.loginSupported, login };
+    }
+
+    change(key, value) {
+        if (typeof value !== 'boolean') return null;
+        if (key === 'login' && this.loginSupported) {
+            this.electron.app.setLoginItemSettings({ name:'Panedora', openAtLogin:value });
+            return this.status();
+        }
+        if (!['close','minimize','startHidden'].includes(key)) return null;
+        const options = { ...this.options, [key]: value };
+        if (!this.config.setTrayOptions(options)) return null;
+        this.options = options;
+        if (this.tray && !options.close && !options.minimize) this.show();
+        return this.status();
+    }
+
+    hideToTray() {
+        if (this.quitting || this.win.isDestroyed()) return false;
+        if (!this.tray) {
+            try {
+                const { Tray, nativeImage } = this.electron;
+                const file = this.platform === 'win32' ? 'icon.ico' : 'icon.png';
+                const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', file));
+                if (icon.isEmpty()) return false;
+                this.tray = new Tray(icon.resize({ width: 20, height: 20 }));
+                this.tray.on('click', () => this.show());
+                this.renderMenu();
+            } catch (error) {
+                this.remove();
+                console.warn('[Tray] Could not create tray icon:', error);
+                return false;
+            }
+        }
+        this.win.hide();
+        return true;
+    }
+
+    update(state) {
+        this.state = state;
+        if (!this.tray) return;
+        try {
+            this.renderMenu();
+        } catch (error) {
+            this.show();
+            console.warn('[Tray] Could not update tray menu:', error);
+        }
+    }
+
+    renderMenu() {
+        const state = this.state;
+        const label = [state.track, state.artist].filter(Boolean).join(' — ').slice(0,120) || 'Panedora';
+        const key = JSON.stringify([label,state.isPlaying,state.trackToken,state.stationLoading,state.streamBlocked,
+            state.onDemand,state.catalogCanSkip]);
+        if (key === this.key) return;
+        const enabled = !!state.trackToken && !state.stationLoading && !state.streamBlocked;
+        const menu = this.electron.Menu.buildFromTemplate([
+            { label:label.replace(/&/g, '&&'), enabled:false },
+            { type:'separator' },
+            { label:state.isPlaying ? 'Pause' : 'Play', enabled, click:() => this.execute('toggle') },
+            { label:'Previous', enabled, click:() => this.execute('prev') },
+            { label:'Next', enabled:enabled && (!state.onDemand || state.catalogCanSkip), click:() => this.execute('next') },
+            { type:'separator' },
+            { label:'Show Panedora', click:() => this.show() },
+            { label:'Open mini player', enabled:!!state.trackToken, click:() => { this.show(); this.toggleMini(); } },
+            { label:'Quit Panedora', click:() => { this.quitting = true; this.electron.app.quit(); } }
+        ]);
+        this.tray.setToolTip(label);
+        this.tray.setContextMenu(menu);
+        this.key = key;
+    }
+
+    remove() {
+        this.tray?.destroy();
+        this.tray = null;
+        this.key = null;
+    }
+
+    dispose() {
+        this.quitting = true;
+        this.remove();
+    }
+}
+
+module.exports = { SystemTray };

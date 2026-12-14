@@ -32,6 +32,10 @@ contextBridge.exposeInMainWorld('api', {
         openIssues: () => ipcRenderer.invoke('DIAGNOSTICS:OPEN_ISSUES'),
         reportAppearance: report => { void ipcRenderer.invoke('DIAGNOSTICS:APPEARANCE', report).catch(() => {}); }
     },
+    tray: {
+        get: () => ipcRenderer.invoke('TRAY:GET'),
+        set: (key,value) => ipcRenderer.invoke('TRAY:SET', key, value)
+    },
     updates: {
         check: () => ipcRenderer.invoke('APP:CHECK_UPDATES'),
         respond: (version, action) => ipcRenderer.invoke('APP:UPDATE_RESPONSE', { version, action })
@@ -123,7 +127,7 @@ contextBridge.exposeInMainWorld('api', {
         artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),
         removeStation: (id) => ipcRenderer.invoke('CONTENT:REMOVE_STATION', id),
-        fetchLyrics: (artist, title) => ipcRenderer.invoke('CONTENT:FETCH_LYRICS', artist, title)
+        fetchLyrics: (artist, title, album, duration) => ipcRenderer.invoke('CONTENT:FETCH_LYRICS', artist, title, album, duration)
     },
 
     // ========================================

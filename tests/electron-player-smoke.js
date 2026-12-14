@@ -309,6 +309,9 @@ app.whenReady().then(async () => {
     }
     async function exerciseMiniMarqueeClipping() {
         const fullSize = win.getSize();
+        // A real track ending can replace the test labels during the resize sweep.
+        await run("document.querySelector('audio')?.pause()");
+        await waitFor(() => run('!AppState.playerState.isPlaying'), 'fixture playback paused before measuring mini layout');
         const saved = await run('({track: AppState.playerState.track, artist: AppState.playerState.artist})');
         await run("renderPage('home'); window.api.window.toggleMini()");
         await waitFor(() => run("document.body.classList.contains('mini-mode')"), 'mini marquee clipping');
@@ -822,6 +825,71 @@ app.whenReady().then(async () => {
         await run("document.getElementById('song-notifications-toggle').click()");
         await waitFor(() => !require('../config').getSongNotificationsEnabled(), 'song notifications disabled');
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference disabled');
+        assert.equal(await run("document.getElementById('eq-enabled').checked"), false);
+        await run(`(() => {
+            document.getElementById('eq-enabled').click();
+            const slider = document.querySelector('#eq-panel input');
+            slider.value = '5';
+            slider.dispatchEvent(new Event('input'));
+            renderPage('settings');
+        })()`);
+        assert.equal(await run("document.querySelector('#eq-panel select').value"), 'Custom');
+        assert.equal(await run("document.querySelector('#eq-panel input').value"), '5');
+        await run("document.getElementById('eq-enabled').click()");
+        // Render the production EQ and output processor, including the volume
+        // slider. Low-level material should keep its balance even at 100%.
+        const levels = await run(`(async () => {
+            const rate = 48000;
+            async function render(bands, volume, frequencies) {
+                const ctx = new OfflineAudioContext(1, rate, rate);
+                const eq = new AudioVisualizer();
+                eq.audioContext = ctx;
+                eq.normalizationGain = ctx.createGain();
+                eq.gainNode = ctx.createGain();
+                eq.normalizationGain.connect(eq.gainNode);
+                eq.gainNode.connect(ctx.destination);
+                eq.setVolume(volume);
+                eq.setEqualizer(true, bands);
+                await eq.eqGuardReady;
+                if (bands.some(g => g > 0) && !eq.eqGuard) throw new Error('EQ guard unavailable');
+                const source = ctx.createBufferSource();
+                source.buffer = ctx.createBuffer(1, rate, rate);
+                const pcm = source.buffer.getChannelData(0);
+                for (const hz of frequencies) {
+                    for (let i = 0; i < rate; i++) {
+                        pcm[i] += Math.sin(2 * Math.PI * hz * i / rate) / frequencies.length;
+                    }
+                }
+                source.connect(eq.normalizationGain);
+                source.start();
+                const data = (await ctx.startRendering()).getChannelData(0).subarray(rate / 2);
+                return {
+                    peak: data.reduce((max, x) => Math.max(max, Math.abs(x)), 0),
+                    rms: Math.sqrt(data.reduce((sum, x) => sum + x * x, 0) / data.length)
+                };
+            }
+            const bass = EQ_PRESETS['Bass Boost'];
+            const mix = [32,46,64,90,128,182,256,362,512,724,1024,1448,2048,2896,4096,5792,8192,11584,16000];
+            const presets = {};
+            for (const [name, bands] of Object.entries(EQ_PRESETS)) {
+                presets[name] = (await render(bands, 1, mix)).rms;
+            }
+            return {
+                presets,
+                bass: (await render(bass, 0.3, [60])).peak,
+                mid: (await render(bass, 0.3, [1000])).peak,
+                loud: (await render(bass, 1, [60])).peak,
+                muted: (await render(bass, 0, [60])).peak
+            };
+        })()`);
+        for (const [name, rms] of Object.entries(levels.presets)) {
+            assert.ok(Math.abs(20 * Math.log10(rms / levels.presets.Flat)) < 0.5, name + ' mixed level');
+        }
+        assert.ok(levels.bass > 0.45 && levels.bass < 0.5, 'Bass Boost raises bass at 30% volume');
+        assert.ok(levels.mid > 0.22 && levels.mid < 0.26, 'mids avoid the old 7 dB drop');
+        assert.ok(levels.loud > 0.97 && levels.loud <= 1.000001, 'loud bass stays within range');
+        assert.equal(levels.muted, 0);
+        console.log('Equalizer offline render passed', levels);
         // Exercise the actual settings IPC and local worklet module (not a fake analyzer).
         assert.equal(await run('window.api.settings.getNormalizeVolume()'), false);
         assert.equal(await run("document.getElementById('normalize-volume-toggle').checked"), false);
@@ -1231,6 +1299,85 @@ app.whenReady().then(async () => {
     assert.equal(calls.some(c => c.path.includes('interactiveradio')), false, 'Modes load only in the expanded view');
     await run("document.getElementById('now-playing-art').click()");
     await waitFor(() => run("document.getElementById('np-mode-select')?.value === '0'"), 'mode list');
+    // Use the real renderer and controls without relying on a window manager in CI.
+    await run(`Object.defineProperty(document.documentElement, 'requestFullscreen', {
+        configurable: true, value: async () => {}
+    }); enterImmersive()`);
+    const chooseLayout = layout => run(`(() => {
+        const select = document.querySelector('#stage-nav select');
+        select.value = '${layout}';
+        select.dispatchEvent(new Event('change'));
+    })()`);
+    const panel = name => run(`document.querySelector('#stage-nav [data-open="${name}"]').click()`);
+    await chooseLayout('cinema');
+    await capture('immersive-cinema');
+    assert.equal(await run(`(() => {
+        const rect = selector => document.querySelector(selector).getBoundingClientRect();
+        const cover = rect('.np-artwork');
+        const play = rect('#play-pause-btn');
+        const seek = rect('#progress-bar');
+        const volume = rect('#volume-slider');
+        const header = rect('#stage-nav time');
+        return cover.height > innerHeight * .35 && Math.abs(cover.width - cover.height) < 1 &&
+            header.height > innerHeight * .05 && cover.top >= header.bottom && cover.bottom < seek.top && seek.bottom < play.top &&
+            play.bottom < volume.top && volume.bottom <= innerHeight &&
+            Math.abs(cover.left + cover.width / 2 - innerWidth / 2) < 1 &&
+            rect('#mini-thumb-up').right < rect('#prev-btn').left &&
+            rect('#mini-thumb-down').left > rect('#next-btn').right &&
+            !rect('#now-playing-art').width && !rect('#np-thumbup').width;
+    })()`), true, 'Cinematic fits a single cover and distinct playback controls');
+    await panel('details');
+    await run("document.getElementById('np-mode-select').click()");
+    assert.equal(await run("document.getElementById('np-mode-menu').getBoundingClientRect().height > 0"), true);
+    await run("document.getElementById('np-mode-select').click()");
+    await run(`updatePlayerUI({ history:
+        Array.from({ length: 15 }, (_, i) => ({
+            trackToken: 'history-' + i, songTitle: 'Recent song ' + i, artistName: 'Artist ' + i
+        })) })`);
+    await capture('immersive-details');
+    assert.equal(await run(`(() => {
+        const list = document.querySelector('.np-history .history-list');
+        const row = list.querySelector('.history-art');
+        return row.height >= 48 && list.clientHeight >= 3 * row.height &&
+            list.scrollHeight > list.clientHeight && list.getBoundingClientRect().bottom <= innerHeight;
+    })()`), true, 'Large history rows scroll separately from the station picker');
+    assert.equal(await run("document.querySelector('.np-right').getBoundingClientRect().left > document.querySelector('.np-artwork').getBoundingClientRect().right"), true);
+    // Exercise long current lines without contacting a lyrics provider.
+    await run(`window.savedLyricsFetch = fetchLyrics;
+        fetchLyrics = async () => ({ success: true, lyrics: [
+            '[00:00.00]A long highlighted lyric with enough words to wrap across multiple lines without clipping the start or end',
+            '[00:35]The next line',
+            '[00:40]And another line',
+            '[00:49]A final line'
+        ].join('\\n') });
+        void 0;`);
+    await chooseLayout('studio');
+    await run('applyLyricsStyle("glow")');
+    await capture('immersive-studio');
+    for (const style of ['glow', 'pill', 'bar']) {
+        assert.equal(await run(`(() => {
+            applyLyricsStyle('${style}');
+            const overlay = document.getElementById('lyrics-overlay');
+            const line = overlay.querySelector('.lyrics-line.active');
+            const box = overlay.getBoundingClientRect();
+            const bounds = line.getBoundingClientRect();
+            const cover = document.querySelector('.np-artwork').getBoundingClientRect();
+            return Math.abs(bounds.top - cover.top) < 2 && box.width > 0 && bounds.left >= box.left && bounds.right <= box.right &&
+                overlay.scrollWidth === overlay.clientWidth && getComputedStyle(line).transform === 'none';
+        })()`), true, 'Cinematic with Lyrics keeps ' + style + ' inside the lyrics column');
+    }
+    await run('fetchLyrics = window.savedLyricsFetch; delete window.savedLyricsFetch; applyLyricsStyle("glow")');
+    for (const name of ['search', 'library']) {
+        await panel(name);
+        await capture('immersive-' + name);
+        assert.equal(await run(`(() => {
+            const main = document.querySelector('.main-content');
+            return main.clientWidth > innerWidth * .85 && getComputedStyle(main).backgroundImage === 'none' &&
+                getComputedStyle(main).backgroundColor === 'rgba(0, 0, 0, 0)';
+        })()`), true, name + ' uses the full background');
+    }
+    await run("closeImmersive(); delete document.documentElement.requestFullscreen; localStorage.removeItem('stage-layout')");
+    await waitFor(() => run("document.getElementById('np-mode-select')?.value === '0'"), 'mode list on return');
     const footerThumbsHidden = () => run("getComputedStyle(document.getElementById('mini-thumbs')).display === 'none'");
     assert.equal(await footerThumbsHidden(), true, 'Expanded player hides duplicate bottom-bar thumbs');
     await run('window.api.window.toggleMini()');
@@ -1394,6 +1541,15 @@ app.whenReady().then(async () => {
     // Upgrade the same fixture account, then reload the modes through real IPC.
     premiumAccount = true;
     assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
+    await run("renderPage('settings')");
+    await waitFor(() => run("!document.getElementById('after-playback-row').hidden"), 'Premium after-playback settings');
+    await run("document.getElementById('after-playback').scrollIntoView({ block: 'center' }); document.getElementById('after-playback').click()");
+    assert.equal(await run("document.querySelector('#after-playback-menu [aria-selected=true]').value"), 'stop');
+    await capture('after-playback-dropdown');
+    await run('document.querySelector(\'#after-playback-menu [value="return"]\').click()');
+    await waitFor(() => run("document.getElementById('after-playback').value === 'return' && !document.getElementById('after-playback').hasAttribute('aria-disabled')"), 'after-playback preference saved');
+    assert.equal(await run("window.api.settings.afterPlayback()"), 'return');
+    assert.equal(await run("window.api.settings.afterPlayback('stop')"), 'stop');
     // Sign-in returns the renderer to Home, so its expanded-player Back button is gone.
     await run("document.getElementById('now-playing-art').click()");
     await waitFor(() => run("!!document.querySelector('#np-mode-option-5')"), 'eligible Artist Only');
@@ -1547,7 +1703,7 @@ app.whenReady().then(async () => {
     await run("document.getElementById('station-remove-confirm').click()");
     await waitFor(() => run("!document.getElementById('station-remove-dialog').open && !AppState.stations.some(station => station.id === 'removable-station')"), 'confirmed removal');
     assert.equal(await run("document.querySelector('#library-cards [data-id=\"removable-station\"]') === null && document.querySelector('#stations-list [data-id=\"removable-station\"]') === null"), true, 'Library and sidebar update immediately');
-    assert.equal(await run("document.getElementById('library-filter').value === 'Thunder' && document.activeElement.id === 'library-filter'"), true, 'Keep the filter and return focus to it after removal');
+    await waitFor(() => run("document.getElementById('library-filter').value === 'Thunder' && document.activeElement.id === 'library-filter'"), 'filter and focus restored after removal');
     assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBeforeRemoval, 'Removing stations must not start playback');
     await run("renderPage('home')");
     assert.equal(await run("document.querySelector('#home-recent [data-id=\"removable-station\"]') === null"), true, 'The removed station stays out of Home');
@@ -1675,7 +1831,7 @@ app.whenReady().then(async () => {
     for (const theme of await demoRun('Object.keys(THEMES)')) {
         await demoRun(`document.querySelector('[data-theme="${theme}"]').click()`);
         assert.equal(await demoRun('AppState.currentTheme'), theme);
-        if (theme === 'adaptive') await waitFor(() => demoRun('window._lastExtractedArt === AppState.playerState.coverArt'), 'demo Adaptive color');
+        if (theme.startsWith('adaptive')) await waitFor(() => demoRun('window._lastExtractedArt === AppState.playerState.coverArt'), 'demo Adaptive color');
         else assert.equal(await demoRun("document.documentElement.style.getPropertyValue('--accent')"), await demoRun(`THEMES['${theme}'].vars['--accent']`));
         if (theme === 'midnight' || theme === 'ocean') fixedThemeSurfaces[theme] = await readThemeSurfaces();
     }
@@ -1695,6 +1851,29 @@ app.whenReady().then(async () => {
     assert.notEqual(nextAdaptiveSurfaces.panel, initialAdaptiveSurfaces.panel, 'The main glow follows Adaptive artwork with Static selected');
     assert.notEqual(nextAdaptiveSurfaces.nav, initialAdaptiveSurfaces.nav, 'The active sidebar button follows Adaptive artwork');
     await captureDemo('website-demo-settings');
+    // Exercise the real Chromium canvas and CSS pipeline with a synthetic red/pink sleeve.
+    await demoRun(`(async () => {
+        document.querySelector('[data-theme="adaptivePlus"]').click();
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 50;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#d91928'; ctx.fillRect(0, 0, 50, 50);
+        ctx.fillStyle = '#d85192'; ctx.fillRect(0, 0, 50, 5);
+        await refreshArtworkTheme(canvas.toDataURL());
+    })()`);
+    await waitFor(() => demoRun(`(() => {
+        const style = getComputedStyle(document.documentElement);
+        return style.getPropertyValue('--palette-a').trim() === 'rgb(217, 25, 40)' &&
+            style.getPropertyValue('--palette-b').trim() === 'rgb(216, 81, 146)';
+    })()`), 'deep red and pink settle after the transition');
+    assert.match(await demoRun("getComputedStyle(document.querySelector('.player-footer')).backgroundImage"), /linear-gradient/);
+    assert.match(await demoRun("getComputedStyle(document.querySelector('.sidebar')).backgroundImage"), /linear-gradient/);
+    await captureDemo('adaptive-plus-static');
+    await demoRun("applyBgEffect('waves')");
+    assert.equal(await demoRun(`new Set(Array.from(document.querySelectorAll('.parallax-waves use'), el => getComputedStyle(el).fill)).size`), 2);
+    await captureDemo('adaptive-plus-waves');
+    await demoRun(`document.querySelector('[data-theme="adaptive"]').click()`);
+    assert.equal(await demoRun("getComputedStyle(document.querySelector('.player-footer')).backgroundImage"), 'none');
     for (const effect of await demoRun('Object.keys(BG_EFFECTS)')) {
         await demoRun(`renderPage('settings'); document.querySelector('[data-effect="${effect}"]').click()`);
         assert.equal(await demoRun('AppState.currentEffect'), effect);

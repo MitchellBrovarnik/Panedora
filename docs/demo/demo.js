@@ -64,8 +64,7 @@
             stationModes: modes(), isShuffle: shuffling, stationLoading: false, streamBlocked: false,
             isPlaying: playing, feedback: ratings.get(song.id) || null, history: [...history],
             time, duration: song.duration, volume, upcomingArtwork: [], audioURL: null });
-        if (AppState.currentTheme === 'adaptive') applyTheme('adaptive');
-        if (AppState.currentPage === 'nowplaying') renderPage('nowplaying');
+        if (['adaptive','adaptivePlus'].includes(AppState.currentTheme)) applyTheme(AppState.currentTheme);
         if (isLyricsMode) void toggleLyricsLogic();
         syncSampleProgress();
         updateMotion();

@@ -20,6 +20,7 @@ app.commandLine.appendSwitch('disable-gpu-disk-cache');
 
 const PandoraAPI = require('./pandora-api');
 const config = require('./config');
+const { createLyricsLookup } = require('./lyrics');
 const { KeyboardShortcuts } = require('./keyboard-shortcuts');
 const { PandoraVerification } = require('./pandora-verification');
 const verification = new PandoraVerification();
@@ -30,6 +31,7 @@ const { Diagnostics } = require('./diagnostics');
 const discordConfig = require('./discord-config.json');
 
 let uiWindow = null;
+let desktopTray = null;
 let api = null;
 let updateChecker = null;
 let updateResponsePending = false;
@@ -170,6 +172,12 @@ function createUIWindow() {
     }));
     uiWindow.webContents.on('unresponsive', () => diagnostics?.record('Window became unresponsive'));
     uiWindow.webContents.on('responsive', () => diagnostics?.record('Window recovered'));
+    const { SystemTray } = require('./system-tray');
+    desktopTray = new SystemTray({
+        electron:require('electron'), window:uiWindow, config,
+        execute:action => sendToUI('UI:PLAYBACK_SHORTCUT', action),
+        toggleMini:() => { if (!isMiniPlayer && !uiWindow.isFullScreen()) toggleMiniPlayer(); }
+    });
     uiWindow.loadFile(path.join(__dirname, 'index.html'));
 }
 
@@ -237,7 +245,8 @@ function sendMiniPlayerMode() {
     return mode;
 }
 
-ipcMain.handle('WINDOW:TOGGLE_MINI', async () => {
+ipcMain.handle('WINDOW:TOGGLE_MINI', toggleMiniPlayer);
+function toggleMiniPlayer() {
     if (!uiWindow) return { isMini: false };
     keyboardShortcuts?.record(null);
 
@@ -293,10 +302,14 @@ ipcMain.handle('WINDOW:TOGGLE_MINI', async () => {
 
     // Notify the renderer about the mode change
     return sendMiniPlayerMode();
-});
+}
 
 // Window control handlers for custom title bar
-ipcMain.handle('WINDOW:MINIMIZE', () => { if (uiWindow) uiWindow.minimize(); });
+ipcMain.handle('WINDOW:MINIMIZE', () => {
+    if (!uiWindow) return;
+    if (desktopTray) desktopTray.minimize();
+    else uiWindow.minimize();
+});
 ipcMain.handle('WINDOW:MAXIMIZE', () => {
     if (!uiWindow) return;
     if (uiWindow.isMaximized()) uiWindow.unmaximize();
@@ -314,15 +327,20 @@ function sendToUI(channel, data) {
     }
 }
 
-function sendLoginStatus(isLoggedIn) {
+function sendLoginStatus(isLoggedIn, account) {
     if (!isLoggedIn) {
+        desktopTray?.update({});
         discordPresence?.setPlayerState(null);
         songNotifications?.dispose();
     }
-    sendToUI('UI:LOGIN_STATUS', { isLoggedIn });
+    const status = { isLoggedIn };
+    if (isLoggedIn && account) status.historyKey = require('node:crypto').createHash('sha256')
+        .update(String(account).trim().toLowerCase()).digest('hex');
+    sendToUI('UI:LOGIN_STATUS', status);
 }
 
 function sendPlayerState(state) {
+    desktopTray?.update(state);
     discordPresence?.setPlayerState(state);
     sendToUI('UI:PLAYER_STATE', state);
 }
@@ -552,6 +570,8 @@ async function pausePlayer(position) {
     isPaused = true;
     const track = currentPlaylist[currentTrackIndex];
     if (wasPlaying && track?.trackToken) {
+        // The renderer has already paused. Refresh the tray before notifying Pandora.
+        desktopTray?.update(getCurrentState());
         if (catalogSession) await pauseCatalog(position?.elapsed);
         else if (currentStation) await api.playbackPaused(currentStation.stationId, track.trackToken);
     }
@@ -566,7 +586,7 @@ async function login(username, password) {
     const result = await api.login(username, password);
 
     if (result.success) {
-        sendLoginStatus(true);
+        sendLoginStatus(true, username);
         await loadStations();
     }
     // Don't sendLoginStatus(false) on failure — the UI already shows the
@@ -1226,6 +1246,8 @@ ipcMain.handle('SETTINGS:AFTER_PLAYBACK', (event, value) => {
     if (value !== undefined && !config.setAfterPlayback(value)) return null;
     return config.getAfterPlayback();
 });
+ipcMain.handle('TRAY:GET', event => isAppRenderer(event) ? desktopTray?.status() : null);
+ipcMain.handle('TRAY:SET', (event, key, value) => isAppRenderer(event) ? desktopTray?.change(key, value) : null);
 ipcMain.handle('SETTINGS:GET_VOLUME', event => isAppRenderer(event) ? config.getVolumeSettings() : null);
 ipcMain.handle('SETTINGS:GET_NORMALIZE_VOLUME', event => isAppRenderer(event) ? config.getNormalizeVolume() : null);
 ipcMain.handle('SETTINGS:SET_NORMALIZE_VOLUME', (event, enabled) => {
@@ -1571,58 +1593,9 @@ ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {
     return success;
 });
 
-// Fetch lyrics via Node env to bypass CORS
-ipcMain.handle('CONTENT:FETCH_LYRICS', async (event, artist, title) => {
-    try {
-        const getUrl = `https://lrclib.net/api/get?artist_name=${encodeURIComponent(artist)}&track_name=${encodeURIComponent(title)}`;
-
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 10000);
-
-        let response = await fetch(getUrl, {
-            headers: { 'User-Agent': 'Panedora/1.0.0' },
-            signal: controller.signal
-        });
-        clearTimeout(timeout);
-
-        if (response.ok) {
-            const json = await response.json();
-            return { success: true, lyrics: json.syncedLyrics || json.plainLyrics || 'Lyrics not found.' };
-        }
-
-        // Fallback to fuzzy search if exact match fails
-        if (response.status === 404) {
-            const searchUrl = `https://lrclib.net/api/search?q=${encodeURIComponent(artist + ' ' + title)}`;
-
-            const searchController = new AbortController();
-            const searchTimeout = setTimeout(() => searchController.abort(), 10000);
-
-            let searchResponse = await fetch(searchUrl, {
-                headers: { 'User-Agent': 'Panedora/1.0.0' },
-                signal: searchController.signal
-            });
-            clearTimeout(searchTimeout);
-
-            if (searchResponse.ok) {
-                const results = await searchResponse.json();
-                if (results && results.length > 0) {
-                    // Find the best match that actually has lyrics attached
-                    const bestMatch = results.find(r => r.syncedLyrics || r.plainLyrics);
-                    if (bestMatch) {
-                        return { success: true, lyrics: bestMatch.syncedLyrics || bestMatch.plainLyrics };
-                    }
-                }
-            }
-            return { success: false, error: 'Lyrics not found for this track.' };
-        }
-
-        return { success: false, error: `Lyrics service unavailable (Error ${response.status}).` };
-
-    } catch (e) {
-        console.error('[Main] Lyrics fetch error:', e);
-        return { success: false, error: 'Network error while fetching lyrics.' };
-    }
-});
+const lookupLyrics = createLyricsLookup(app.getVersion());
+ipcMain.handle('CONTENT:FETCH_LYRICS', (event, artist, title, album, duration) =>
+    isAppRenderer(event) ? lookupLyrics(artist, title, album, duration) : null);
 
 // Get more tracks
 ipcMain.handle('PLAYER:GET_MORE_TRACKS', async () => {
@@ -1682,7 +1655,12 @@ async function loadNotificationArtwork(value, signal) {
     }
 }
 
+const primaryInstance = !app.isPackaged || !app.requestSingleInstanceLock || app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
+app.on('second-instance', () => desktopTray?.show());
+
 app.whenReady().then(() => {
+    if (!primaryInstance) return;
     diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'diagnostics'), {
         version: app.getVersion(), electron: process.versions.electron,
         platform: process.platform, osRelease: os.release(), architecture: process.arch
@@ -1799,7 +1777,8 @@ app.whenReady().then(() => {
     }
 
     app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) {
+        if (uiWindow && !uiWindow.isDestroyed()) desktopTray?.show();
+        else if (BrowserWindow.getAllWindows().length === 0) {
             createUIWindow();
         }
     });
@@ -1812,6 +1791,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+    desktopTray?.dispose();
     keyboardShortcuts?.dispose();
     discordPresence?.dispose();
     songNotifications?.dispose();
