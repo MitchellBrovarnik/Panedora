@@ -3028,7 +3028,19 @@ body.mini-mode .stream-dialog-actions button { padding: 8px 10px; border-radius:
 #after-playback-row { flex-wrap: wrap; gap: 12px 18px; }
 #after-playback-row > div:first-child { flex: 1 1 220px; min-width: 0; }
 .after-playback-picker { width: 224px; max-width: 100%; user-select: none; }
+.after-playback-picker .station-mode-select,
+.after-playback-picker .station-mode-menu { border-radius: 6px; }
+.after-playback-picker .station-mode-select:not(:disabled):hover,
+.after-playback-picker .station-mode-select[aria-expanded="true"] {
+    background: var(--glass-active);
+    border-color: var(--glass-border-hover);
+}
+.after-playback-picker .station-mode-select:focus-visible { outline-offset: 2px; }
 .after-playback-picker .station-mode-select[aria-disabled="true"] { opacity: 0.65; cursor: default; }
+.after-playback-picker .station-mode-menu {
+    background: linear-gradient(var(--glass-active), var(--glass-active)), var(--bg-base);
+}
+.after-playback-picker .station-mode-option { border-radius: 4px; color: var(--text-1); }
 
 .tray-settings {
     max-width: 640px;

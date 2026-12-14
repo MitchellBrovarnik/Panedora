@@ -102,7 +102,7 @@ function themedPicker(id, label, choices, className) {
       </div>`;
 }
 
-function bindThemedPicker(picker, initialValue, onSelect) {
+function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
     const trigger = picker.querySelector('.station-mode-select');
     const menu = picker.querySelector('[role="listbox"]');
     const options = [...menu.querySelectorAll('[role="option"]')];
@@ -119,7 +119,10 @@ function bindThemedPicker(picker, initialValue, onSelect) {
         if (open && trigger.getAttribute('aria-disabled') === 'true') return;
         menu.hidden = !open;
         trigger.setAttribute('aria-expanded', String(open));
-        if (open) selected.focus({ preventScroll: true });
+        if (open) {
+            positionMenu?.();
+            if (!menu.hidden) selected.focus({ preventScroll: true });
+        }
     };
     const close = () => {
         trigger.focus({ preventScroll: true });

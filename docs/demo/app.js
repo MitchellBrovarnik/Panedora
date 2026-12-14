@@ -103,7 +103,7 @@ function themedPicker(id, label, choices, className) {
       </div>`;
 }
 
-function bindThemedPicker(picker, initialValue, onSelect) {
+function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
     const trigger = picker.querySelector('.station-mode-select');
     const menu = picker.querySelector('[role="listbox"]');
     const options = [...menu.querySelectorAll('[role="option"]')];
@@ -120,7 +120,10 @@ function bindThemedPicker(picker, initialValue, onSelect) {
         if (open && trigger.getAttribute('aria-disabled') === 'true') return;
         menu.hidden = !open;
         trigger.setAttribute('aria-expanded', String(open));
-        if (open) selected.focus({ preventScroll: true });
+        if (open) {
+            positionMenu?.();
+            if (!menu.hidden) selected.focus({ preventScroll: true });
+        }
     };
     const close = () => {
         trigger.focus({ preventScroll: true });
@@ -2403,8 +2406,19 @@ async function bindAfterPlayback() {
         choice = saved || choice;
         setValue(choice);
         trigger.removeAttribute('aria-disabled');
-    });
+    }, positionAfterPlaybackMenu);
     row.hidden = false;
+}
+
+function positionAfterPlaybackMenu() {
+    const menu = document.getElementById('after-playback-menu');
+    if (!menu || menu.hidden) return;
+    const trigger = document.getElementById('after-playback');
+    const viewport = document.getElementById('main-scroll').getBoundingClientRect();
+    if (!positionPickerMenu(menu, trigger, viewport)) {
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+    }
 }
 
 function renderSettingsPage() {
@@ -3134,18 +3148,19 @@ function positionStationModeMenu() {
     const menu = document.getElementById('np-mode-menu');
     const trigger = document.getElementById('np-mode-select');
     if (!menu || menu.hidden || !trigger) return;
-    const anchor = trigger.getBoundingClientRect();
-    if (!anchor.width) return;
     // Fullscreen flattens the scroll wrapper into the player grid.
     const viewport = immersive
         ? { top: immersive.bar.getBoundingClientRect().bottom, bottom: window.innerHeight }
         : document.getElementById('main-scroll').getBoundingClientRect();
+    if (!positionPickerMenu(menu, trigger, viewport)) closeStationModeMenu();
+}
+
+function positionPickerMenu(menu, trigger, viewport) {
+    const anchor = trigger.getBoundingClientRect();
+    if (!anchor.width) return true;
     const top = Math.max(0, viewport.top) + 8;
     const bottom = Math.min(window.innerHeight, viewport.bottom) - 8;
-    if (anchor.bottom <= top || anchor.top >= bottom) {
-        closeStationModeMenu();
-        return;
-    }
+    if (anchor.bottom <= top || anchor.top >= bottom) return false;
     const below = Math.max(0, bottom - anchor.bottom - 6);
     const above = Math.max(0, anchor.top - top - 6);
     const height = Math.min(282, menu.scrollHeight + 2);
@@ -3153,6 +3168,7 @@ function positionStationModeMenu() {
     menu.dataset.placement = opensAbove ? 'above' : 'below';
     menu.style.maxHeight = Math.min(282, opensAbove ? above : below) + 'px';
     if (menu.contains(document.activeElement)) focusStationModeOption(document.activeElement);
+    return true;
 }
 
 function closeStationModeMenu(restoreFocus = false) {
@@ -4122,7 +4138,10 @@ function initEventListeners() {
         if (!event.target.closest('.station-mode-picker')) closeStationModeMenu();
     });
     window.addEventListener('resize', positionStationModeMenu);
-    document.getElementById('main-scroll').addEventListener('scroll', positionStationModeMenu);
+    window.addEventListener('resize', positionAfterPlaybackMenu);
+    const mainScroll = document.getElementById('main-scroll');
+    mainScroll.addEventListener('scroll', positionStationModeMenu);
+    mainScroll.addEventListener('scroll', positionAfterPlaybackMenu);
     // Navigation
     DOM.navItems.forEach(item => {
         item.addEventListener('click', (e) => {

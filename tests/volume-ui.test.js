@@ -110,6 +110,32 @@ test('the themed after-playback picker saves a selection and restores it if savi
     assert.equal(s.node('after-playback').value, 'return');
 });
 
+test('the after-playback menu stays inside the settings viewport while scrolling', async t => {
+    const s = setup(t, { settings: {
+        getNormalizeVolume: async () => false,
+        afterPlayback: async () => 'stop'
+    } });
+    s.ui.render('settings');
+    await tick();
+    const scroll = s.node('main-scroll');
+    const trigger = s.node('after-playback');
+    const menu = s.node('after-playback-menu');
+    scroll.getBoundingClientRect = () => ({ top: 50, bottom: 450 });
+    let triggerTop = 390;
+    trigger.getBoundingClientRect = () => ({ width: 224, top: triggerTop, bottom: triggerTop + 38 });
+    Object.defineProperty(menu, 'scrollHeight', { value: 102 });
+
+    trigger.click();
+    assert.equal(menu.dataset.placement, 'above');
+    triggerTop = 120;
+    s.fire(scroll, 'scroll');
+    assert.equal(menu.dataset.placement, 'below');
+    triggerTop = 460;
+    s.fire(scroll, 'scroll');
+    assert.equal(menu.hidden, true);
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+});
+
 test('slider changes are always remembered, including mute', async t => {
     const s = setup(t);
     s.drag(35); s.fire(s.slider, 'change'); await tick();
