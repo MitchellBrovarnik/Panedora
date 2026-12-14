@@ -4145,3 +4145,9 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
     #stage-nav time { display: none; }
     body[data-stage="cinema"][data-panel=""] #stage-nav time { display: block; }
 }
+
+#eq-panel { background:var(--glass); border:1px solid var(--glass-border); border-radius:16px; padding:18px 24px; }
+#eq-panel label { display:grid; align-items:center; grid-template-columns:72px 1fr 64px; gap:16px; margin-top:16px; }
+#eq-panel input { width:100%; accent-color:var(--accent); cursor:pointer; }
+#eq-panel output { text-align:right; font-variant-numeric:tabular-nums; }
+#eq-panel select { max-width:230px; }

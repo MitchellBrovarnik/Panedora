@@ -24,6 +24,7 @@ const filesToCopy = [
     'renderer.js',
     'visualizer.js',
     'loudness-worklet.js',
+    'eq-peak-worklet.js',
     'components.js',
     'package.json',
     'index.html',

@@ -825,6 +825,71 @@ app.whenReady().then(async () => {
         await run("document.getElementById('song-notifications-toggle').click()");
         await waitFor(() => !require('../config').getSongNotificationsEnabled(), 'song notifications disabled');
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference disabled');
+        assert.equal(await run("document.getElementById('eq-enabled').checked"), false);
+        await run(`(() => {
+            document.getElementById('eq-enabled').click();
+            const slider = document.querySelector('#eq-panel input');
+            slider.value = '5';
+            slider.dispatchEvent(new Event('input'));
+            renderPage('settings');
+        })()`);
+        assert.equal(await run("document.querySelector('#eq-panel select').value"), 'Custom');
+        assert.equal(await run("document.querySelector('#eq-panel input').value"), '5');
+        await run("document.getElementById('eq-enabled').click()");
+        // Render the production EQ and output processor, including the volume
+        // slider. Low-level material should keep its balance even at 100%.
+        const levels = await run(`(async () => {
+            const rate = 48000;
+            async function render(bands, volume, frequencies) {
+                const ctx = new OfflineAudioContext(1, rate, rate);
+                const eq = new AudioVisualizer();
+                eq.audioContext = ctx;
+                eq.normalizationGain = ctx.createGain();
+                eq.gainNode = ctx.createGain();
+                eq.normalizationGain.connect(eq.gainNode);
+                eq.gainNode.connect(ctx.destination);
+                eq.setVolume(volume);
+                eq.setEqualizer(true, bands);
+                await eq.eqGuardReady;
+                if (bands.some(g => g > 0) && !eq.eqGuard) throw new Error('EQ guard unavailable');
+                const source = ctx.createBufferSource();
+                source.buffer = ctx.createBuffer(1, rate, rate);
+                const pcm = source.buffer.getChannelData(0);
+                for (const hz of frequencies) {
+                    for (let i = 0; i < rate; i++) {
+                        pcm[i] += Math.sin(2 * Math.PI * hz * i / rate) / frequencies.length;
+                    }
+                }
+                source.connect(eq.normalizationGain);
+                source.start();
+                const data = (await ctx.startRendering()).getChannelData(0).subarray(rate / 2);
+                return {
+                    peak: data.reduce((max, x) => Math.max(max, Math.abs(x)), 0),
+                    rms: Math.sqrt(data.reduce((sum, x) => sum + x * x, 0) / data.length)
+                };
+            }
+            const bass = EQ_PRESETS['Bass Boost'];
+            const mix = [32,46,64,90,128,182,256,362,512,724,1024,1448,2048,2896,4096,5792,8192,11584,16000];
+            const presets = {};
+            for (const [name, bands] of Object.entries(EQ_PRESETS)) {
+                presets[name] = (await render(bands, 1, mix)).rms;
+            }
+            return {
+                presets,
+                bass: (await render(bass, 0.3, [60])).peak,
+                mid: (await render(bass, 0.3, [1000])).peak,
+                loud: (await render(bass, 1, [60])).peak,
+                muted: (await render(bass, 0, [60])).peak
+            };
+        })()`);
+        for (const [name, rms] of Object.entries(levels.presets)) {
+            assert.ok(Math.abs(20 * Math.log10(rms / levels.presets.Flat)) < 0.5, name + ' mixed level');
+        }
+        assert.ok(levels.bass > 0.45 && levels.bass < 0.5, 'Bass Boost raises bass at 30% volume');
+        assert.ok(levels.mid > 0.22 && levels.mid < 0.26, 'mids avoid the old 7 dB drop');
+        assert.ok(levels.loud > 0.97 && levels.loud <= 1.000001, 'loud bass stays within range');
+        assert.equal(levels.muted, 0);
+        console.log('Equalizer offline render passed', levels);
         // Exercise the actual settings IPC and local worklet module (not a fake analyzer).
         assert.equal(await run('window.api.settings.getNormalizeVolume()'), false);
         assert.equal(await run("document.getElementById('normalize-volume-toggle').checked"), false);

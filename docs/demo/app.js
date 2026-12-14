@@ -101,6 +101,13 @@ class AudioVisualizer {
     this.ctx = null;
     this.gainNode = null;
     this.normalizationGain = null;
+    this.eqFrequencies = [60, 250, 1000, 4000, 12000];
+    this.eqQ = .85;
+    this.eqEnabled = false;
+    this.eqNodes = null;
+    this.eqGuard = null;
+    this.eqGuardReady = null;
+    this.eqGuardFailed = false;
     this.normalizationEnabled = false;
     this.normalizationTrack = null;
     this.normalizationEpoch = 0;
@@ -157,6 +164,7 @@ class AudioVisualizer {
       this.analyser.connect(this.normalizationGain);
       this.normalizationGain.connect(this.gainNode);
       this.gainNode.connect(this.audioContext.destination);
+      if (this.eqEnabled) this.setEqualizer(true, this.eqBands, true);
 
       // Force internal element to max volume so the analyser gets the full signal range
       audioElement.volume = 1.0;
@@ -165,6 +173,134 @@ class AudioVisualizer {
       console.log("[Visualizer] AudioContext initialized and connected.");
     } catch (error) {
       console.error("[Visualizer] Failed to initialize AudioContext:", error);
+    }
+  }
+
+  // Match average power for an equal-energy-per-octave (pink noise) reference.
+  // Estimate the complete curve, including overlap, once per edit. Using the
+  // loudest frequency for every sample made Bass Boost drop the mix by 7 dB.
+  equalizerTrim(bands) {
+    if (!bands.some(gain => gain > 0)) return 1;
+    const rate = this.audioContext.sampleRate;
+    const coefficients = bands.map((gain, index) => {
+      const omega = 2 * Math.PI * this.eqFrequencies[index] / rate;
+      const alpha = Math.sin(omega) / (2 * this.eqQ);
+      const a = 10 ** (gain / 40);
+      return [Math.cos(omega), (alpha * a) ** 2, (alpha / a) ** 2];
+    });
+    let peak = 1, total = 0, count = 0;
+    for (let i = 0; i <= 360; i++) {
+      const frequency = 16 * (rate / 32) ** (i / 360);
+      const w = 2 * Math.PI * frequency / rate;
+      const x = Math.cos(w), y = Math.sin(w) ** 2;
+      let power = 1;
+      for (const [center, numerator, denominator] of coefficients) {
+        const d = (x - center) ** 2;
+        power *= (d + numerator * y) / (d + denominator * y);
+      }
+      peak = Math.max(peak, power);
+      if (frequency >= 30 && frequency <= 16000) {
+        total += power;
+        count++;
+      }
+    }
+    // If the optional output guard failed, fall back to conservative headroom.
+    if (!this.eqGuard) return 10 ** (-1 / 20) / Math.sqrt(peak);
+    return 1 / Math.sqrt(Math.max(1, total / count));
+  }
+
+  async prepareEqGuard() {
+    const ctx = this.audioContext;
+    try {
+      await ctx.audioWorklet.addModule(new URL('eq-peak-worklet.js', document.baseURI));
+      const guard = new AudioWorkletNode(ctx, 'panedora-eq-peak-guard', {
+        channelCount: 2, channelCountMode: 'clamped-max'
+      });
+      guard.onprocessorerror = () => {
+        if (guard !== this.eqGuard) return;
+        this.eqGuardFailed = true;
+        this.eqGuard = null;
+        this.setEqualizer(this.eqEnabled, this.eqBands, true);
+        this.gainNode.disconnect(guard);
+        guard.disconnect();
+        this.gainNode.connect(ctx.destination);
+        console.warn('[Audio] EQ peak guard stopped, using fixed headroom.');
+      };
+      guard.connect(ctx.destination);
+      this.gainNode.connect(guard);
+      this.gainNode.disconnect(ctx.destination);
+      this.eqGuard = guard;
+    } catch (error) {
+      this.eqGuardFailed = true;
+      console.warn('[Audio] EQ peak guard unavailable, using fixed headroom.', error);
+    }
+    // The user may have moved another slider or switched EQ off while loading.
+    this.setEqualizer(this.eqEnabled, this.eqBands);
+  }
+
+  setEqualizer(enabled, gains, initial = false) {
+    if (!Array.isArray(gains) || gains.length !== 5 ||
+        !gains.every(g => Number.isFinite(g) && Math.abs(g) <= 9)) return false;
+    this.eqEnabled = enabled === true;
+    this.eqBands = gains.slice();
+    if (!this.audioContext || (!this.eqEnabled && !this.eqNodes)) return true;
+    const ctx = this.audioContext;
+    const boosting = this.eqEnabled && gains.some(gain => gain > 0);
+    if (boosting && !this.eqGuard && !this.eqGuardFailed) {
+      this.eqGuardReady ||= this.prepareEqGuard();
+      return true;
+    }
+    try {
+      if (!this.eqNodes) {
+        const trim = ctx.createGain();
+        const filters = this.eqFrequencies.map(frequency => {
+          const filter = ctx.createBiquadFilter();
+          filter.type = 'peaking';
+          filter.frequency.value = frequency;
+          filter.Q.value = this.eqQ;
+          filter.gain.value = 0;
+          return filter;
+        });
+        let previous = trim;
+        for (const filter of filters) {
+          previous.connect(filter);
+          previous = filter;
+        }
+        previous.connect(this.gainNode);
+        this.normalizationGain.disconnect(this.gainNode);
+        try { this.normalizationGain.connect(trim); }
+        catch (error) { this.normalizationGain.connect(this.gainNode); throw error; }
+        this.eqNodes = { trim, filters };
+      }
+      const { trim, filters } = this.eqNodes;
+      const values = this.eqEnabled ? this.eqBands : [0,0,0,0,0];
+      const target = this.equalizerTrim(values);
+      const now = ctx.currentTime;
+      const active = this.eqGuard?.parameters.get('active');
+      if (active) {
+        active.cancelScheduledValues(now);
+        // Leave the guard engaged until boosted filters have faded to flat.
+        active.setValueAtTime(boosting ? 1 : 0, boosting ? now : now + 0.15);
+      }
+      const set = (param, value) => {
+        param.cancelScheduledValues(now);
+        if (initial) param.setValueAtTime(value, now);
+        else param.setTargetAtTime(value, now, 0.025);
+      };
+      // Move trim and bands together so changing presets doesn't duck then rebound.
+      set(trim.gain, target);
+      filters.forEach((filter,i) => set(filter.gain, values[i]));
+      return true;
+    } catch (error) {
+      if (this.eqNodes) {
+        this.normalizationGain.disconnect(this.eqNodes.trim);
+        this.normalizationGain.connect(this.gainNode);
+        this.eqNodes = null;
+      }
+      this.eqEnabled = false;
+      console.warn('[Audio] Equalizer unavailable', error);
+      window.dispatchEvent(new Event('panedora-eq-error'));
+      return false;
     }
   }
 
@@ -2055,6 +2191,83 @@ function initDiagnostics() {
     });
 }
 
+const EQ_PRESETS = {
+    Flat: [0,0,0,0,0],
+    'Bass Boost': [6,3,0,0,0],
+    'Vocal Clarity': [-2,-1,2,4,1],
+    Rock: [4,1,-2,3,4],
+    Electronic: [5,2,-1,1,4]
+};
+const eqSettings = { enabled:false, preset:'Flat', custom:[0,0,0,0,0] };
+function applyEqSettings() {
+    const values = eqSettings.preset === 'Custom' ? eqSettings.custom : EQ_PRESETS[eqSettings.preset];
+    window.visualizer?.setEqualizer?.(eqSettings.enabled, values);
+}
+
+function loadEqualizer() {
+    try {
+        const saved = JSON.parse(localStorage.getItem('panedora-equalizer'));
+        if (!saved || !Array.isArray(saved.custom) || saved.custom.length !== 5 ||
+            !saved.custom.every(v => Number.isInteger(v) && Math.abs(v) <= 9) ||
+            !(Object.hasOwn(EQ_PRESETS,saved.preset) || saved.preset === 'Custom')) return;
+        eqSettings.enabled = saved.enabled === true;
+        eqSettings.preset = saved.preset;
+        eqSettings.custom = saved.custom;
+        applyEqSettings();
+    } catch { /* Malformed preferences leave the EQ off. */ }
+}
+
+function bindEqualizer() {
+    const container = document.getElementById('eq-controls');
+    if (!container || !window.visualizer?.setEqualizer) return;
+    container.innerHTML = `<div class="setting-row">
+        <div><label class="setting-label" for="eq-enabled">Equalizer</label>
+        <p class="setting-help">Choose a preset or adjust five bands. Panedora balances the level as you boost frequencies.</p></div>
+        <input class="setting-toggle" id="eq-enabled" type="checkbox" role="switch"></div>
+        <div id="eq-panel">
+          <select class="colorblind-select" aria-label="Equalizer preset">
+            ${[...Object.keys(EQ_PRESETS),'Custom'].map(name => '<option>' + name + '</option>').join('')}
+          </select>
+          ${['60 Hz','250 Hz','1 kHz','4 kHz','12 kHz'].map(label =>
+            '<label>' + label + '<input aria-label="' + label + '" type="range" min="-9" max="9" step="1"><output></output></label>'
+          ).join('')}
+        </div>`;
+    const toggle = container.querySelector('#eq-enabled'), panel = container.querySelector('#eq-panel');
+    const preset = panel.querySelector('select'), sliders = [...panel.querySelectorAll('input')];
+    function render() {
+        toggle.checked = eqSettings.enabled;
+        panel.hidden = !toggle.checked;
+        preset.value = eqSettings.preset;
+        const gains = EQ_PRESETS[preset.value] || eqSettings.custom;
+        sliders.forEach((slider,i) => {
+            slider.value = gains[i];
+            const label = (gains[i] > 0 ? '+' : '') + gains[i] + ' dB';
+            slider.nextElementSibling.textContent = label;
+            slider.setAttribute('aria-valuetext',label);
+        });
+    }
+    function save() {
+        applyEqSettings();
+        render();
+        try { localStorage.setItem('panedora-equalizer', JSON.stringify(eqSettings)); }
+        catch { showErrorToast('Equalizer changes will only apply in this session.'); }
+    }
+    toggle.onchange = () => { eqSettings.enabled = toggle.checked; save(); };
+    preset.onchange = () => { eqSettings.preset = preset.value; save(); };
+    for (const slider of sliders) slider.oninput = () => {
+        eqSettings.custom = sliders.map(input => input.valueAsNumber);
+        eqSettings.preset = 'Custom';
+        save();
+    };
+    render();
+}
+
+window.addEventListener('panedora-eq-error', () => {
+    eqSettings.enabled = false;
+    bindEqualizer();
+    showErrorToast('Equalizer unavailable. Playing without EQ.');
+});
+
 function renderSettingsPage() {
     const currentTheme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
     const currentEffect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'aurora';
@@ -2167,6 +2380,7 @@ function renderSettingsPage() {
           </div>
           <input class="setting-toggle" id="normalize-volume-toggle" type="checkbox" role="switch" aria-describedby="normalize-volume-description normalize-volume-status">
         </div>
+        <div id="eq-controls"></div>
       </section>` : ''}
       <section class="settings-section">
         <h2 class="section-title">Color Theme</h2>
@@ -2210,6 +2424,7 @@ function renderSettingsPage() {
     </div>`;
 
     bindKeyboardShortcutsSettings();
+    bindEqualizer();
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
 
     document.getElementById('colorblind-mode').addEventListener('change', event => {
@@ -4495,6 +4710,7 @@ async function init() {
     initEventListeners();
     initAPIListeners();
     await loadVolumeSettings();
+    loadEqualizer();
     await loadNormalizeVolumeSettings();
     await loadMiniplayerSettings();
     await loadSongNotificationSettings();

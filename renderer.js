@@ -1465,6 +1465,83 @@ function initDiagnostics() {
     });
 }
 
+const EQ_PRESETS = {
+    Flat: [0,0,0,0,0],
+    'Bass Boost': [6,3,0,0,0],
+    'Vocal Clarity': [-2,-1,2,4,1],
+    Rock: [4,1,-2,3,4],
+    Electronic: [5,2,-1,1,4]
+};
+const eqSettings = { enabled:false, preset:'Flat', custom:[0,0,0,0,0] };
+function applyEqSettings() {
+    const values = eqSettings.preset === 'Custom' ? eqSettings.custom : EQ_PRESETS[eqSettings.preset];
+    window.visualizer?.setEqualizer?.(eqSettings.enabled, values);
+}
+
+function loadEqualizer() {
+    try {
+        const saved = JSON.parse(localStorage.getItem('panedora-equalizer'));
+        if (!saved || !Array.isArray(saved.custom) || saved.custom.length !== 5 ||
+            !saved.custom.every(v => Number.isInteger(v) && Math.abs(v) <= 9) ||
+            !(Object.hasOwn(EQ_PRESETS,saved.preset) || saved.preset === 'Custom')) return;
+        eqSettings.enabled = saved.enabled === true;
+        eqSettings.preset = saved.preset;
+        eqSettings.custom = saved.custom;
+        applyEqSettings();
+    } catch { /* Malformed preferences leave the EQ off. */ }
+}
+
+function bindEqualizer() {
+    const container = document.getElementById('eq-controls');
+    if (!container || !window.visualizer?.setEqualizer) return;
+    container.innerHTML = `<div class="setting-row">
+        <div><label class="setting-label" for="eq-enabled">Equalizer</label>
+        <p class="setting-help">Choose a preset or adjust five bands. Panedora balances the level as you boost frequencies.</p></div>
+        <input class="setting-toggle" id="eq-enabled" type="checkbox" role="switch"></div>
+        <div id="eq-panel">
+          <select class="colorblind-select" aria-label="Equalizer preset">
+            ${[...Object.keys(EQ_PRESETS),'Custom'].map(name => '<option>' + name + '</option>').join('')}
+          </select>
+          ${['60 Hz','250 Hz','1 kHz','4 kHz','12 kHz'].map(label =>
+            '<label>' + label + '<input aria-label="' + label + '" type="range" min="-9" max="9" step="1"><output></output></label>'
+          ).join('')}
+        </div>`;
+    const toggle = container.querySelector('#eq-enabled'), panel = container.querySelector('#eq-panel');
+    const preset = panel.querySelector('select'), sliders = [...panel.querySelectorAll('input')];
+    function render() {
+        toggle.checked = eqSettings.enabled;
+        panel.hidden = !toggle.checked;
+        preset.value = eqSettings.preset;
+        const gains = EQ_PRESETS[preset.value] || eqSettings.custom;
+        sliders.forEach((slider,i) => {
+            slider.value = gains[i];
+            const label = (gains[i] > 0 ? '+' : '') + gains[i] + ' dB';
+            slider.nextElementSibling.textContent = label;
+            slider.setAttribute('aria-valuetext',label);
+        });
+    }
+    function save() {
+        applyEqSettings();
+        render();
+        try { localStorage.setItem('panedora-equalizer', JSON.stringify(eqSettings)); }
+        catch { showErrorToast('Equalizer changes will only apply in this session.'); }
+    }
+    toggle.onchange = () => { eqSettings.enabled = toggle.checked; save(); };
+    preset.onchange = () => { eqSettings.preset = preset.value; save(); };
+    for (const slider of sliders) slider.oninput = () => {
+        eqSettings.custom = sliders.map(input => input.valueAsNumber);
+        eqSettings.preset = 'Custom';
+        save();
+    };
+    render();
+}
+
+window.addEventListener('panedora-eq-error', () => {
+    eqSettings.enabled = false;
+    bindEqualizer();
+    showErrorToast('Equalizer unavailable. Playing without EQ.');
+});
+
 function renderSettingsPage() {
     const currentTheme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
     const currentEffect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'aurora';
@@ -1577,6 +1654,7 @@ function renderSettingsPage() {
           </div>
           <input class="setting-toggle" id="normalize-volume-toggle" type="checkbox" role="switch" aria-describedby="normalize-volume-description normalize-volume-status">
         </div>
+        <div id="eq-controls"></div>
       </section>` : ''}
       <section class="settings-section">
         <h2 class="section-title">Color Theme</h2>
@@ -1620,6 +1698,7 @@ function renderSettingsPage() {
     </div>`;
 
     bindKeyboardShortcutsSettings();
+    bindEqualizer();
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
 
     document.getElementById('colorblind-mode').addEventListener('change', event => {
@@ -3905,6 +3984,7 @@ async function init() {
     initEventListeners();
     initAPIListeners();
     await loadVolumeSettings();
+    loadEqualizer();
     await loadNormalizeVolumeSettings();
     await loadMiniplayerSettings();
     await loadSongNotificationSettings();
