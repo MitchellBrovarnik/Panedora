@@ -43,11 +43,16 @@ app.whenReady().then(async () => {
     });
     const config = require('../config');
     config.setCredentials('fixture@example.invalid', 'fixture-password');
+    assert.equal(config.setTrayOptions({ startHidden: true, minimize: true, close: true }), true);
     require('../main');
     await waitFor(() => BrowserWindow.getAllWindows().length, 'main window');
     const win = BrowserWindow.getAllWindows()[0];
     const run = script => win.webContents.executeJavaScript(script, true);
     await waitFor(async () => !win.webContents.isLoading() && await run('AppState.isLoggedIn'), 'fixture sign-in');
+    assert.equal(win.isMinimized(), true, 'Launch minimized starts in the taskbar with tray settings enabled');
+    assert.equal(win.isVisible(), true, 'A startup-minimized window is still visible to the taskbar');
+    win.restore();
+    console.log('Windows launch minimized passed with both tray options enabled.');
     // The main loop must stay free to answer the Windows icon messages.
     const hwnd = win.getNativeWindowHandle().readBigUInt64LE().toString();
     const { stdout } = await promisify(execFile)('python', [
@@ -112,9 +117,13 @@ app.whenReady().then(async () => {
     try {
         await run("renderPage('settings'); document.querySelector('.tray-settings').open = true");
         await waitFor(() => run("document.querySelectorAll('#tray-options input').length === 3"), 'tray settings load');
-        for (const [i, key, button] of [[0, 'minimize', 'minimize'], [1, 'close', 'close']]) {
-            await run(`document.querySelectorAll('#tray-options input')[${i}].click()`);
-            await waitFor(() => config.getTrayOptions()[key], 'tray setting saves: ' + key);
+        assert.equal(await run("Array.from(document.querySelectorAll('#tray-options input')).every(input => input.checked)"), true);
+        for (const [i, button] of [[0, 'minimize'], [1, 'close']]) {
+            for (const enabled of [false, true]) {
+                await run(`document.querySelectorAll('#tray-options input')[${i}].click()`);
+                await waitFor(async () => config.getTrayOptions()[button] === enabled &&
+                    await run(`!document.querySelectorAll('#tray-options input')[${i}].disabled`), 'tray option saves: ' + button);
+            }
             await run(`document.getElementById('titlebar-${button}').click()`);
             await waitFor(() => icon && !icon.isDestroyed() && !win.isVisible(), button + ' hides the window and creates the tray');
             menu.items.find(item => item.label === 'Show Panedora').click({}, win, win.webContents);

@@ -88,9 +88,7 @@ test('custom and native minimize can hide to the tray and the menu restores the 
 });
 
 test('missing icon and unknown preferences never trap a hidden window', () => {
-    const {window,tray} = create({fail:true, options:{ close:true, minimize:true, startHidden:true }});
-    assert.ok(window.isMinimized(), 'Startup falls back to normal minimize');
-    window.restore();
+    const {window,tray} = create({fail:true, options:{ close:true, minimize:true }});
     assert.equal(tray.change('unknown',true),null);
     window.emit('close',{preventDefault:() => assert.fail()});
     assert.ok(window.isVisible(), 'Close remains available if there is no tray');
@@ -99,8 +97,23 @@ test('missing icon and unknown preferences never trap a hidden window', () => {
     assert.equal(tray.tray, null);
 });
 
-test('launch minimized honors a saved tray preference and restores if that preference is disabled', () => {
-    const { window, tray } = create({ options: { close: true, startHidden: true } });
+test('launch minimized stays on the taskbar until the window is opened and minimized again', () => {
+    for (const trayOptions of [{}, { minimize: true }, { close: true }, { close: true, minimize: true }]) {
+        const { window, tray } = create({ options: { startHidden: true, ...trayOptions } });
+        assert.equal(window.isMinimized(), true);
+        assert.equal(window.isVisible(), true, 'The taskbar can still restore the window');
+        assert.equal(tray.tray, null);
+        window.emit('minimize'); // A delayed native startup event must still leave it on the taskbar.
+        assert.equal(tray.tray, null);
+        window.restore();
+        window.minimize();
+        assert.equal(!!tray.tray, !!trayOptions.minimize, 'After restore, the minimize setting takes effect');
+    }
+});
+
+test('disabling the last tray preference restores the window, and failed saves leave preferences as they were', () => {
+    const { window, tray } = create({ options: { close: true } });
+    window.emit('close', { preventDefault() {} });
     assert.equal(window.isVisible(), false);
     const icon = tray.tray;
     assert.ok(icon);

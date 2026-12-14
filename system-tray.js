@@ -12,22 +12,22 @@ class SystemTray {
         this.state = {};
         this.loginSupported = platform === 'win32' && electron.app.isPackaged;
         this.options = config.getTrayOptions();
+        // The startup minimize may emit its native event after minimize() returns.
+        let startedMinimized = this.options.startHidden;
         window.on('close', event => {
             if (this.options.close && this.hideToTray()) event.preventDefault();
         });
         window.on('minimize', () => {
-            if (this.options.minimize) this.hideToTray();
+            if (!startedMinimized && this.options.minimize) this.hideToTray();
         });
         window.on('show', () => this.remove());
         window.on('restore', () => {
+            startedMinimized = false;
             if (window.isVisible()) this.remove();
         });
         window.on('query-session-end', () => { this.quitting = true; });
         window.on('closed', () => this.dispose());
-        if (this.options.startHidden) {
-            const useTray = this.options.close || this.options.minimize;
-            if (!useTray || !this.hideToTray()) window.minimize();
-        }
+        if (startedMinimized) window.minimize();
     }
 
     minimize() {

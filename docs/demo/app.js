@@ -2370,7 +2370,7 @@ function renderSettingsPage() {
         <details class="tray-settings">
           <summary class="setting-label">System tray and startup</summary>
           <div class="tray-settings-content">
-            <p class="setting-help">While Panedora is hidden, use the tray icon to reopen it or choose Quit Panedora.</p>
+            <p class="setting-help">Launch minimized starts Panedora ${window.api.platform === 'darwin' ? 'in the Dock' : 'on the taskbar'}. When hidden in the tray, use the icon to reopen or quit Panedora.</p>
             <div id="tray-options"></div>
           </div>
         </details>` : ''}
