@@ -15,6 +15,17 @@ function setup(t) {
     return () => loadModule(path.join(__dirname, '..', 'config.js'), { electron });
 }
 
+test('the installed version survives restart and sign-out without marking an empty profile as an upgrade', t => {
+    const reopen = setup(t);
+    const config = reopen();
+    assert.equal(config.hasProfile(), false);
+    config.setWhatsNewVersion('1.3.0');
+    config.setCredentials('listener@example.invalid', 'fixture-password');
+    config.clearAll();
+    assert.equal(reopen().hasProfile(), true);
+    assert.equal(reopen().getWhatsNewVersion(), '1.3.0');
+});
+
 test('update snooze survives app restart and account changes without storing account details', t => {
     const reopen = setup(t);
     const first = reopen();

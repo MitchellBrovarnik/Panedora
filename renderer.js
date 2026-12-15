@@ -1802,7 +1802,10 @@ function renderSettingsPage() {
     DOM.pageContent.innerHTML = `
     <div class="fade-in" style="display: flex; flex-direction: column; gap: 32px;">
       <section class="settings-section">
-        <h2 class="section-title">Panedora Settings</h2>
+        <div class="settings-heading">
+          <h2 class="section-title">Panedora Settings</h2>
+          ${whatsNew ? '<button class="shortcut-button" type="button" id="show-whats-new">What’s new</button>' : ''}
+        </div>
         <div class="setting-row">
           <div>
             <label class="setting-label" for="legacy-miniplayer-toggle">Use legacy miniplayer</label>
@@ -1920,6 +1923,7 @@ function renderSettingsPage() {
       </section>` : ''}
     </div>`;
 
+    document.getElementById('show-whats-new')?.addEventListener('click', () => showWhatsNew());
     bindKeyboardShortcutsSettings();
     void bindAfterPlayback();
     void bindTrayOptions();
@@ -2668,6 +2672,51 @@ function renderStationsList() {
 }
 
 let stationRemoval = null;
+let whatsNew = null;
+
+function showWhatsNew() {
+    if (!whatsNew || !AppState.isLoggedIn || document.hidden || immersive ||
+        document.body.classList.contains('mini-mode') || document.querySelector('dialog[open]')) return;
+
+    const dialog = document.getElementById('whats-new');
+    dialog.querySelector('.release-version').textContent = whatsNew.version ? 'v' + whatsNew.version : 'Preview';
+    dialog.querySelector('details').open = false;
+    dialog.querySelector('.release-error').hidden = true;
+    dialog.showModal();
+    dialog.querySelector('.release-body').scrollTop = 0;
+    if (whatsNew.pending) {
+        whatsNew.pending = false;
+        void window.api.updates.whatsNewShown().catch(() => {});
+    }
+}
+
+function showPendingWhatsNew() {
+    if (whatsNew?.pending) showWhatsNew();
+}
+
+function initWhatsNew() {
+    const dialog = document.getElementById('whats-new');
+    if (!dialog || !window.api.updates?.whatsNewShown) return;
+    const more = dialog.querySelector('details');
+    more.addEventListener('toggle', () => {
+        if (more.open) more.scrollIntoView({ block: 'nearest' });
+        else dialog.querySelector('.release-body').scrollTop = 0;
+    });
+    dialog.querySelector('.release-notes').addEventListener('click', async () => {
+        const error = dialog.querySelector('.release-error');
+        error.hidden = true;
+        try {
+            if (await window.api.updates.releaseNotes()) return;
+        } catch { /* Leave the highlights open for a retry. */ }
+        error.hidden = false;
+    });
+    // A minimized launch, a player prompt or the mini player can delay the
+    // first visible opportunity. Never record the version while it is hidden.
+    document.addEventListener('visibilitychange', showPendingWhatsNew);
+    document.addEventListener('close', showPendingWhatsNew, true);
+    document.addEventListener('fullscreenchange', showPendingWhatsNew);
+}
+
 let updateNotice = null;
 let updateNoticeEventRevision = 0;
 
@@ -3638,6 +3687,7 @@ function initEventListeners() {
 // ============================================================================
 
 function initAPIListeners() {
+    initWhatsNew();
     const shortcuts = window.api.shortcuts;
     if (shortcuts) {
         const applySettings = settings => {
@@ -4083,6 +4133,7 @@ function initAPIListeners() {
     window.api.onLoginStatus((status) => {
 
         AppState.isLoggedIn = status.isLoggedIn;
+        whatsNew = status.isLoggedIn && status.whatsNew ? { ...status.whatsNew } : null;
         if (!status.isLoggedIn) closeImmersive();
         const archiveError = () => showErrorToast('Local listening history is unavailable.');
         if (archive) void archive.close().catch(archiveError);
@@ -4098,7 +4149,9 @@ function initAPIListeners() {
 
             AppState.isLoading = false;
             renderPage('home');
+            showPendingWhatsNew();
         } else {
+            document.querySelector('#whats-new[open]')?.close();
             document.getElementById('mix-editor')?.close();
             // Logged out — clear data, pause audio, and show login form
             closeStationRemoval(true);
@@ -4147,9 +4200,11 @@ function initAPIListeners() {
         updateFooterThumbVisibility();
         // Collapse volume slider by default in mini mode, reset when leaving
         if (data.isMini) {
+            document.querySelector('#whats-new[open]')?.close();
             DOM.volumeSlider.classList.add('collapsed');
         } else {
             DOM.volumeSlider.classList.remove('collapsed');
+            showPendingWhatsNew();
         }
         updateMiniPlayerLayout();
         if (classic) {

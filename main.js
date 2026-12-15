@@ -35,6 +35,7 @@ let desktopTray = null;
 let api = null;
 let updateChecker = null;
 let updateResponsePending = false;
+let whatsNew = null;
 let discordPresence = null;
 let songNotifications = null;
 let keyboardShortcuts = null;
@@ -43,6 +44,7 @@ let diagnostics = null;
 const APPEARANCE_STATUSES = new Set(['saved', 'missing', 'invalid', 'unavailable']);
 const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
 const MY_STATION_MODE_ID = 0;
+const WHATS_NEW_RELEASE_VERSION = '1.2.9';
 
 // Current state
 let currentStations = [];
@@ -336,6 +338,7 @@ function sendLoginStatus(isLoggedIn, account) {
         songNotifications?.dispose();
     }
     const status = { isLoggedIn };
+    if (isLoggedIn && whatsNew) status.whatsNew = { ...whatsNew };
     if (isLoggedIn && account) status.historyKey = require('node:crypto').createHash('sha256')
         .update(String(account).trim().toLowerCase()).digest('hex');
     sendToUI('UI:LOGIN_STATUS', status);
@@ -1372,6 +1375,35 @@ ipcMain.handle('DISCORD:PLAYBACK', (event, report) => {
     return discordPresence?.reportPlayback(report) || false;
 });
 
+// Older installed builds have a profile but no version marker. A brand-new
+// install gets a baseline immediately. Upgrades wait for the visible player.
+function prepareWhatsNew() {
+    if (!app.isPackaged) return { version: null, pending: process.argv.includes('--preview-whats-new') };
+    const version = app.getVersion();
+    if (version !== WHATS_NEW_RELEASE_VERSION) return null;
+    if (!config.hasProfile()) {
+        config.setWhatsNewVersion(version);
+        return { version, pending: false };
+    }
+    return { version, pending: config.getWhatsNewVersion() !== version };
+}
+
+ipcMain.handle('APP:WHATS_NEW_SHOWN', event => {
+    if (!isAppRenderer(event) || !whatsNew?.pending) return;
+    whatsNew.pending = false;
+    if (whatsNew.version) config.setWhatsNewVersion(whatsNew.version);
+});
+
+ipcMain.handle('APP:RELEASE_NOTES', async event => {
+    if (!isAppRenderer(event) || !whatsNew) return false;
+    // Only the installed build supplies the tag. Source previews have no release yet.
+    const tag = whatsNew.version ? '/tag/v' + encodeURIComponent(whatsNew.version) : '';
+    try {
+        await shell.openExternal('https://github.com/MitchellBrovarnik/Panedora/releases' + tag);
+        return true;
+    } catch { return false; }
+});
+
 ipcMain.handle('APP:CHECK_UPDATES', async event => {
     if (event.sender !== uiWindow?.webContents || !app.isPackaged || !updateChecker) return null;
     return updateChecker.check();
@@ -1822,6 +1854,7 @@ app.on('second-instance', () => desktopTray?.show());
 
 app.whenReady().then(() => {
     if (!primaryInstance) return;
+    whatsNew = prepareWhatsNew();
     diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'diagnostics'), {
         version: app.getVersion(), electron: process.versions.electron,
         platform: process.platform, osRelease: os.release(), architecture: process.arch

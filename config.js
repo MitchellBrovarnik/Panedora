@@ -223,6 +223,11 @@ module.exports = {
     },
     clearCredentials: () => setConfig('credentials', null),
 
+    // Read before the API initializes a new profile with its first CSRF token.
+    hasProfile: () => fs.existsSync(getConfigPath()),
+    getWhatsNewVersion: () => getConfig().whatsNewVersion,
+    setWhatsNewVersion: version => setConfig('whatsNewVersion', version),
+
     // Update reminders belong to this installation and survive account sign-out.
     getUpdateSnooze: () => getConfig().updateSnooze || null,
     setUpdateSnooze: value => setConfig('updateSnooze', value),

@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('api', {
         set: (key,value) => ipcRenderer.invoke('TRAY:SET', key, value)
     },
     updates: {
+        whatsNewShown: () => ipcRenderer.invoke('APP:WHATS_NEW_SHOWN'),
+        releaseNotes: () => ipcRenderer.invoke('APP:RELEASE_NOTES'),
         check: () => ipcRenderer.invoke('APP:CHECK_UPDATES'),
         respond: (version, action) => ipcRenderer.invoke('APP:UPDATE_RESPONSE', { version, action })
     },

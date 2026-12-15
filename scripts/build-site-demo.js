@@ -19,6 +19,7 @@ let html = read('index.html')
     .replaceAll('role="progressbar"', 'role="slider" aria-label="Sample song position"')
     .replace(/<div class="titlebar-controls">[\s\S]*?<\/div>\s*<\/div>\s*<div id="bg-effects">/, `<div class="demo-toolbar"><span>Demo · No audio</span><button id="demo-motion" type="button" aria-pressed="false">Pause motion</button><button id="demo-reset" type="button">Reset</button></div></div><div id="bg-effects">`)
     .replace(/<div class="sidebar-logo">([\s\S]*?)<\/div>/, '<button class="sidebar-logo" id="demo-menu" type="button" aria-label="Expand navigation" aria-expanded="false">$1</button>')
+    .replace(/    <dialog id="whats-new"[\s\S]*?<\/dialog>\n\n/, '')
     .replace(/<script src="(?:components|visualizer|listening-history|renderer)\.js"><\/script>/g, '')
     .replace('</body>', `<script src="app.js?v=${revision}" defer></script>\n    <script src="demo.js?v=${revision}" defer></script>\n</body>`);
 if (html.includes('titlebar-minimize') || renderer.includes("document.addEventListener('DOMContentLoaded', init);")) throw new Error('App markup changed; update the demo adapter.');

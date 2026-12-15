@@ -13,8 +13,9 @@ const { app, BrowserWindow, session, screen, powerMonitor, globalShortcut } = re
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-player-test-'));
 app.setPath('userData', testData);
 app.disableHardwareAcceleration();
-// Exercise the release-only update checker with intercepted network fixtures.
+// Exercise the v1.2.9 highlights and the update checker with intercepted network fixtures.
 Object.defineProperty(app, 'isPackaged', { value: true });
+Object.defineProperty(app, 'getVersion', { value: () => '1.2.9' });
 // Allow the interactive website demo, window movement, artwork deadlines and Discord rate limits;
 // each individual waitFor check still has its own short timeout.
 const deadline = setTimeout(() => { console.error('Native player test timed out'); app.exit(1); }, 180000);
@@ -271,6 +272,8 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(diagnosticsDir, `${earlier.getTime()}-00000000-0000-0000-0000-000000000000.json`),
         JSON.stringify({ pid: 0, startedAt: earlier.toISOString(), closedAt: null,
             events: [{ at: earlier.toISOString(), event: 'Window became unresponsive' }] }));
+    // Simulate an install from before What’s new had a version marker.
+    fs.writeFileSync(path.join(testData, 'panedora-config.json'), '{}');
     require('../main');
     updates.UpdateChecker = RealUpdateChecker;
     discord.DiscordPresence = RealPresence;
@@ -1239,6 +1242,13 @@ app.whenReady().then(async () => {
     await waitFor(() => run("!document.body.classList.contains('mini-mode') && !document.getElementById('update-banner').hidden"), 'full app restores update banner');
     assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
     await waitFor(() => run('AppState.stations.length === 2'), 'station collection');
+    await waitFor(() => run("document.getElementById('whats-new').open"), 'first sign-in after an upgrade');
+    assert.equal(await run("document.querySelector('.release-version').textContent"), 'v' + app.getVersion());
+    await waitFor(() => require('../config').getWhatsNewVersion() === app.getVersion(), 'installed version recorded');
+    await capture('whats-new');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await waitFor(() => run("!document.getElementById('whats-new').open"), 'Escape closes highlights');
     // The empty test profile emits a startup sign-in toast before fixture login.
     await run("document.querySelectorAll('.error-toast').forEach(toast => toast.remove())");
     await capture('update-banner');
@@ -1645,6 +1655,7 @@ app.whenReady().then(async () => {
         win.reload(); await loaded;
         await waitFor(() => run("AppState.isLoggedIn && document.querySelector('#home-recent .card')?.dataset.id === 'removable-station'"), 'Ctrl+R preserves the recent Home station despite stale collection dates');
         assert.equal(await run("document.querySelector('#stations-list .station-item[data-id]').dataset.id"), 'removable-station');
+        assert.equal(await run("document.getElementById('whats-new').open"), false, 'Reloading does not repeat What’s new');
         assert.equal(require('../config').getStationRecency()['removable-station'], rememberedPlay, 'Reloading does not promote a station again');
     }
     await run("document.querySelector('#home-recent [data-id=\"fixture-station\"]').click()");

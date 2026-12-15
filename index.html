@@ -385,6 +385,67 @@
         </div>
     </dialog>
 
+    <dialog id="whats-new" aria-labelledby="whats-new-title">
+        <form method="dialog">
+            <header>
+                <p>Panedora <span class="release-version"></span></p>
+                <h2 id="whats-new-title">What’s new</h2>
+                <div class="release-record" aria-hidden="true">
+                    <svg viewBox="0 0 64 64" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="4">
+                        <path d="M11 29v6m7-13v20m7-25v30m7-37v44m7-33v22m7-18v14m7-10v6"/>
+                    </svg>
+                </div>
+                <button class="stream-dialog-close" aria-label="Close What’s new">
+                    <svg viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
+            </header>
+            <div class="release-body" tabindex="0" role="region" aria-label="Update highlights">
+                <ul>
+                    <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c2 0 3.5-1.5 5-3.5m4-5C15.5 7.5 17 6 19 6h2m-3-3 3 3-3 3"/></svg>
+                        <div><h3>Custom Shuffle</h3>
+                            <p>On the <b>Shuffle Stations</b> card in Home or Library, choose <b>Edit mix</b> to pick stations and save mixes on this device.</p>
+                        </div>
+                    </li>
+                    <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></svg>
+                        <div><h3>Cinematic fullscreen</h3>
+                            <p>Press <b>F11</b> to go fullscreen. In the <b>Layout</b> menu, choose <b>Cinematic</b> for large album art or <b>Cinematic with Lyrics</b> to see synced lyrics beside it.</p>
+                        </div>
+                    </li>
+                    <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v9m0 5v4m8-18v4m0 5v9m8-18v11m0 5v2"/><circle cx="4" cy="14.5" r="2.5"/><circle cx="12" cy="9.5" r="2.5"/><circle cx="20" cy="16.5" r="2.5"/></svg>
+                        <div><h3>Five-band equalizer</h3>
+                            <p>Go to <b>Settings → Playback</b> to turn on the equalizer. Try a preset or adjust the bass, mids and treble yourself.</p>
+                        </div>
+                    </li>
+                    <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l4 2"/></svg>
+                        <div><h3>Listening history &amp; Wrapped</h3>
+                            <p>Turn on <b>History</b> in the sidebar to save plays on this device. Search past songs, see your stats and save a yearly recap.</p>
+                        </div>
+                    </li>
+                </ul>
+                <details>
+                    <summary>More in this update</summary>
+                    <p><b>Adaptive+</b> uses two colors from the current cover throughout the player. Try it in Settings → Color Theme.</p>
+                    <p><b>System tray and startup</b> in Settings lets you launch minimized or keep listening when you close the window.</p>
+                    <p><b>Artist search</b> lets you start artist radio from Search. Premium listeners can also browse top songs and albums.</p>
+                    <p><b>After on-demand playback</b> in Settings → Playback lets Premium listeners stop, return to their station or start song radio.</p>
+                </details>
+            </div>
+            <footer>
+                <div>
+                    <button class="release-notes" type="button">Full release notes
+                        <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12l8-8M4 4h8v8"/></svg>
+                    </button>
+                    <p class="release-error" role="alert" hidden>Couldn’t open GitHub. Try again.</p>
+                </div>
+                <button class="release-done" autofocus>Got it</button>
+            </footer>
+        </form>
+    </dialog>
+
     <script src="components.js"></script>
     <script src="visualizer.js"></script>
     <script src="listening-history.js"></script>

@@ -14,7 +14,7 @@ function modes(currentModeId = 0, extra = {}) {
     ], ...extra };
 }
 
-function setup(t, { keyboard = false } = {}) {
+function setup(t, { keyboard = false, updates } = {}) {
     const root = path.join(__dirname, '..');
     const dom = new JSDOM(fs.readFileSync(path.join(root, 'index.html'), 'utf8'), {
         url: 'https://panedora.test/', runScripts: 'outside-only', pretendToBeVisual: true
@@ -47,7 +47,7 @@ function setup(t, { keyboard = false } = {}) {
         }
     };
     const events = {};
-    window.api = { player, window: {}, content: {} };
+    window.api = { player, window: {}, content: {}, updates };
     let shortcuts;
     if (keyboard) {
         const { KeyboardShortcuts } = require('../keyboard-shortcuts');
@@ -500,6 +500,52 @@ test('a preload finishing after the song changes replaces the pending mini cover
     clock.advance(60000);
     assert.equal(queued.src, url);
     assert.equal(clock.timers.size, 0);
+});
+
+test('What’s new defers in mini mode and behind other dialogs, then reopens from Settings without changing playback', async t => {
+    let shown = 0;
+    const s = setup(t, { updates: { whatsNewShown: async () => shown++, releaseNotes: async () => false } });
+    const dialog = s.node('whats-new');
+    s.events.MiniMode({ isMini: true });
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '1.3.0', pending: true } });
+    assert.equal(dialog.open, false);
+    s.ui.update({ streamPrompt: { id: 1, pending: false } });
+    s.events.MiniMode({ isMini: false });
+    assert.equal(dialog.open, false);
+    assert.equal(shown, 0);
+    s.ui.update({ streamPrompt: null });
+    s.node('stream-conflict-dialog').dispatchEvent(new s.window.Event('close'));
+    assert.equal(dialog.open, true);
+    assert.equal(dialog.querySelector('.release-version').textContent, 'v1.3.0');
+    assert.equal(shown, 1);
+    dialog.close();
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '1.3.0', pending: false } });
+    assert.equal(dialog.open, false);
+    s.ui.render('settings');
+    s.node('show-whats-new').click();
+    assert.equal(dialog.open, true);
+    assert.equal(shown, 1);
+    dialog.querySelector('.release-notes').click();
+    await tick();
+    assert.equal(dialog.querySelector('.release-error').hidden, false);
+    assert.equal(s.ui.state.playerState.isPlaying, true);
+    assert.equal(s.ui.state.currentPage, 'settings');
+});
+
+test('What’s new waits for a minimized window to become visible', t => {
+    let shown = 0;
+    const s = setup(t, { updates: { whatsNewShown: async () => shown++ } });
+    const d = s.window.document;
+    Object.defineProperty(d, 'hidden', { value: true, configurable: true });
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: null, pending: true } });
+    assert.equal(shown, 0);
+    Object.defineProperty(d, 'hidden', { value: false });
+    d.dispatchEvent(new s.window.Event('visibilitychange'));
+    assert.equal(shown, 1);
+    assert.equal(s.node('whats-new').querySelector('.release-version').textContent, 'Preview');
+    s.node('whats-new').close();
+    d.dispatchEvent(new s.window.Event('visibilitychange'));
+    assert.equal(s.node('whats-new').open, false);
 });
 
 test('update banner escapes versions and leaves focus, navigation and playback alone', async t => {
