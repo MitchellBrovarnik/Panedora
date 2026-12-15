@@ -91,3 +91,30 @@ test('station recency survives restart, stays account-specific and forgets remov
     restarted.setCredentials('other@example.invalid', 'fixture-password');
     assert.equal(Object.keys(reopen().getStationRecency()).length, 0);
 });
+
+test('saved mixes stay with the current account', t => {
+    const reopen = setup(t);
+    const cfg = reopen();
+    cfg.setCredentials('one@example.invalid','fixture');
+    assert.ok(cfg.setLocalMix({mode:'custom',ids:['A'],presets:[{name:'Study',ids:['A']}],activePreset:'Study'}));
+    const restored = reopen().getLocalMix();
+    assert.equal(restored.presets[0].name,'Study');
+    assert.equal(restored.activePreset,'Study');
+    cfg.clearAll();
+    assert.equal(reopen().getLocalMix().mode,'pandora');
+});
+
+test('a tune retained for shuffle can be recovered after restart by the same account', t => {
+    const reopen = setup(t);
+    const config = reopen();
+    config.setCredentials('first@example.invalid', 'fixture');
+    assert.equal(config.setShuffleReturnMode('station-1', 5), true);
+    const restarted = reopen();
+    assert.equal(restarted.getShuffleReturnMode('station-1'), 5);
+    restarted.setCredentials('second@example.invalid', 'fixture');
+    assert.equal(restarted.getShuffleReturnMode('station-1'), null);
+    restarted.setCredentials('first@example.invalid', 'fixture');
+    assert.equal(restarted.getShuffleReturnMode('station-1'), 5);
+    assert.equal(restarted.setShuffleReturnMode('station-1', null), true);
+    assert.equal(reopen().getShuffleReturnMode('station-1'), null);
+});

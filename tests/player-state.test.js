@@ -18,8 +18,12 @@ function modes(currentModeId = 0) {
 }
 
 function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {} }, timers = { setTimeout, clearTimeout }) {
+    const shuffleReturnModes = new Map();
     config = { getStationRecency: () => ({}), rememberStationPlayed() {}, forgetStationRecency() {},
-        getClassicMiniBounds: () => null, setClassicMiniBounds() {}, ...config };
+        getClassicMiniBounds: () => null, setClassicMiniBounds() {},
+        getShuffleReturnMode: id => shuffleReturnModes.get(id) ?? null,
+        setShuffleReturnMode: (id, mode) => { shuffleReturnModes.set(id, mode); return true; },
+        ...config };
     const handlers = new Map();
     const prompts = [];
     const messages = [];
@@ -1700,4 +1704,223 @@ test('song radio after completion uses the last recording, never taking over a n
         await end;
         assert.equal(s.getCurrentState().stationId,cancel ? 'station-2' : 'radio');
     }
+});
+
+test('return to previous station restarts local shuffle after an on-demand song', async () => {
+    const s = catalogPlayer({
+        getAfterPlayback: () => 'return',
+        getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'] })
+    });
+    s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().isShuffle, true);
+    await s.select('catalog-track:TR:21');
+    assert.equal(s.getCurrentState().isShuffle, false);
+    await s.command('next', { ...s.position(100), natural: true });
+    assert.equal(s.getCurrentState().isShuffle, true);
+    assert.ok(['station-1', 'station-2'].includes(s.getCurrentState().stationId));
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('local shuffle cycles eligible stations without changing Pandora Shuffle, and manual selection ends it', async () => {
+    const s = setup({getLocalMix: () => ({mode:'custom',ids:['station-1','station-2','missing']})});
+    s.api.getPlaylist = async id => ({ tracks:[track(0,id),track(0,id+'-next')] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')({});
+    const first = s.getCurrentState().stationId;
+    assert.equal(s.getCurrentState().isShuffle,true);
+    await s.skipTrack();
+    assert.notEqual(s.getCurrentState().stationId,first);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().stationId,first);
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().isShuffle,false);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken,'station-1-next');
+});
+
+test('local shuffle resets a tuned station and discards its old queue before playing', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'] }) });
+    const modeByStation = new Map([['station-1', 5], ['station-2', 0]]);
+    const operations = [];
+    s.api.getPlaylist = async (id, start) => {
+        operations.push(['playlist', id, start]);
+        const token = modeByStation.get(id) ? 'artist-only' : id + '-my-station';
+        return { tracks: [track(0, token)] };
+    };
+    s.api.getStationModes = async id => modes(modeByStation.get(id));
+    s.api.setStationMode = async (id, mode) => {
+        operations.push(['mode', id, mode]);
+        modeByStation.set(id, mode);
+        return modes(mode);
+    };
+
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await s.skipTrack();
+
+    assert.deepEqual(operations.filter(call => call[1] === 'station-1'), [
+        ['playlist', 'station-1', true], ['mode', 'station-1', 0], ['playlist', 'station-1', false]
+    ]);
+    assert.deepEqual(operations.filter(call => call[1] === 'station-2'), [['playlist', 'station-2', true]]);
+    assert.deepEqual(s.started.map(([, token]) => token).sort(), ['station-1-my-station', 'station-2-my-station']);
+});
+
+test('local shuffle waits for confirmation of My Station, while direct playback can use Artist Only', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+    s.api.getPlaylist = async () => ({ tracks: [track(0, 'artist-only')] });
+    s.api.getStationModes = async () => modes(5);
+    s.api.setStationMode = async () => modes(0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.deepEqual(s.started, []);
+    assert.ok(s.messages.some(message => message.name === 'UI:ERROR' && /My Station/.test(message.data.message)));
+
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.deepEqual(s.started, [['station-1', 'artist-only']]);
+});
+
+test('opening a station directly restores its pre-shuffle tune after Pandora starts a fresh default session', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+    let mode = 0;
+    const available = () => ({ ...modes(mode), modes: [
+        { id: 0, name: 'My Station', available: true }, { id: 5, name: 'Artist Only', available: true }
+    ] });
+    s.api.getPlaylist = async (_id, freshStation) => {
+        if (freshStation) mode = 0;
+        return { tracks: [track(0, mode === 5 ? 'artist-only' : 'my-station')] };
+    };
+    s.api.getStationModes = async () => available();
+    s.api.setStationMode = async (_id, next) => { mode = next; return available(); };
+
+    await s.playStation('station-1');
+    await s.loadStationModes('station-1');
+    assert.equal((await s.changeStationMode('station-1', 5)).success, true);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().isShuffle, true);
+    assert.equal(s.getCurrentState().trackToken, 'my-station');
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().trackToken, 'artist-only');
+    assert.equal(s.getCurrentState().isShuffle, false);
+});
+
+test('shuffle discards a first fragment built before a station start reset and restores the original mode', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+    let current = 5;
+    const available = () => {
+        const result = modes(current);
+        result.modes.find(m => m.id === 5).available = true;
+        return result;
+    };
+    s.api.getStationModes = async () => available();
+    s.api.setStationMode = async (_, id) => { current = id; return available(); };
+    s.api.getPlaylist = async (_, start) => {
+        const song = track(0, current === 5 ? 'artist-only' : 'my-station');
+        if (start) current = 0;
+        return { tracks: [song] };
+    };
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().trackToken, 'my-station');
+    assert.deepEqual(s.started, [['station-1', 'my-station']]);
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().trackToken, 'artist-only');
+});
+
+test('local shuffle also verifies My Station on queue refill and expired audio recovery', async () => {
+    for (const recovery of [false, true]) {
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+        let current = 0;
+        s.api.getStationModes = async () => modes(current);
+        s.api.setStationMode = async (_, id) => { current = id; return modes(id); };
+        s.api.getPlaylist = async (_, start) => ({
+            tracks: [track(0, start ? 'first' : current === 5 ? 'artist-only' : 'fresh')]
+        });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        current = 5;
+        if (recovery) await recoverAudio(s);
+        else await s.skipTrack();
+        assert.equal(s.getCurrentState().trackToken, 'fresh');
+        assert.deepEqual(s.started, [['station-1', 'first'], ['station-1', 'fresh']]);
+    }
+});
+
+test('missing mode information cannot silently pass a previously tuned station through shuffle', async () => {
+    for (const offered of [false, true]) {
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+        const reads = [modes(5), offered ? modes(null) : { success: true, available: false, currentModeId: null }];
+        s.api.getStationModes = async () => reads.shift() || modes(0);
+        s.api.getPlaylist = async (_, start) => ({ tracks: [track(0, start ? 'artist-only' : 'fresh')] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        assert.deepEqual(s.started, offered ? [['station-1', 'fresh']] : []);
+    }
+});
+
+test('local shuffle never plays a fragment when confirmation failed, even after a lost mode response', async () => {
+    for (const accepted of [false, true]) {
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+        let current = 5;
+        s.api.getStationModes = async () => modes(current);
+        s.api.setStationMode = async () => {
+            if (accepted) current = 0;
+            return { success: false, modeRequestSent: true };
+        };
+        s.api.getPlaylist = async () => ({ tracks: [track(0, current ? 'artist-only' : 'fresh')] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        assert.deepEqual(s.started, accepted ? [['station-1', 'fresh']] : []);
+    }
+});
+
+test('leaving local shuffle while checking the old tuning prevents a late station start', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+    let finish;
+    s.api.getStationModes = () => new Promise(resolve => { finish = resolve; });
+    const requests = [];
+    s.api.getPlaylist = async id => { requests.push(id); return { tracks: [track(0, id)] }; };
+    const pending = s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await tick();
+    await s.playStation('station-2');
+    finish(modes(5));
+    await pending;
+    assert.deepEqual(requests, ['station-2']);
+    assert.deepEqual(s.started, [['station-2', 'station-2']]);
+    assert.equal(s.getCurrentState().isShuffle, false);
+});
+
+test('taking over a local shuffle stream checks the mode before starting audio', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'all' }) });
+    let activeMode = 5;
+    s.api.getPlaylist = async () => {
+        if (!s.calls.some(call => call[0] === 'resume' && call[1] === true)) return { streamConflict: true };
+        return { tracks: [track(0, activeMode ? 'artist-only' : 'my-station')] };
+    };
+    s.api.getStationModes = async () => modes(activeMode);
+    s.api.setStationMode = async (_id, mode) => {
+        activeMode = mode;
+        return modes(mode);
+    };
+    const pending = s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await tick();
+    assert.equal(s.prompts.length, 1);
+    assert.deepEqual(s.started, []);
+    s.prompts[0].choose(true);
+    await pending;
+    assert.equal(s.getCurrentState().trackToken, 'my-station');
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('mix editing rejects invalid station selections and imports only known ids', async () => {
+    const saved = [];
+    const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});
+    const event = {sender:s.window.webContents};
+    const save = s.handlers.get('MIX:SAVE');
+    assert.equal(save(event,{mode:'custom',ids:['bad'],presets:[]}),false);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets:[]}),true);
+    const presets = [{ name: 'Test 1', ids: ['station-1'] }, { name: 'Test 2', ids: ['station-1'] }];
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets,activePreset:'Test 1'}),true);
+    assert.equal(saved.at(-1).activePreset, 'Test 1');
+    assert.equal(save(event,{mode:'custom',ids:['station-2'],presets,activePreset:'Test 1'}),true);
+    assert.equal(saved.at(-1).activePreset, null);
+    assert.equal(save(event,{mode:'all',ids:[],presets:[]}),false);
+    assert.equal(save({},{mode:'custom',ids:['station-1'],presets:[]}),false);
+    s.api.getShuffleStation = async () => ({shuffleStationIds:['station-1','absent']});
+    assert.deepEqual(Array.from(await s.handlers.get('MIX:IMPORT')(event)),['station-1']);
 });

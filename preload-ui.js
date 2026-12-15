@@ -123,6 +123,9 @@ contextBridge.exposeInMainWorld('api', {
     content: {
         getStations: () => ipcRenderer.invoke('APP:INIT'),
         playItem: (item) => ipcRenderer.invoke('NAV:PLAY_URI', { uri: `${item.type}:${item.id}`, ...item }),
+        getMix: () => ipcRenderer.invoke('MIX:GET'),
+        importMix: () => ipcRenderer.invoke('MIX:IMPORT'),
+        saveMix: options => ipcRenderer.invoke('MIX:SAVE', options),
         playShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE'),
         artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),

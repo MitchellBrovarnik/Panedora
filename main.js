@@ -42,10 +42,12 @@ let diagnostics = null;
 
 const APPEARANCE_STATUSES = new Set(['saved', 'missing', 'invalid', 'unavailable']);
 const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
+const MY_STATION_MODE_ID = 0;
 
 // Current state
 let currentStations = [];
 let currentStation = null;
+let activeMix = null;
 let catalogSession = null;
 let selectionRevision = 0;
 let searchRevision = 0;
@@ -358,6 +360,7 @@ function sendStations(stations) {
         stationId: s.stationId,
         name: s.name,
         isShuffle: isShuffleStation(s),
+        canShuffleStation: s.canShuffleStation !== false,
         type: 'station',
         image: PandoraAPI.getHighResArt(s.art),
         lastUpdated: s.lastPlayed || s.lastUpdated || s.dateCreated
@@ -380,7 +383,7 @@ function getCurrentState() {
         catalogCanSeek: !!track?.interactions?.includes('SEEK'),
         catalogCanSkip: !!catalogSession && catalogSession.position + 1 < catalogSession.selection.ids.length &&
             !!track?.interactions?.includes('SKIP'),
-        isShuffle: isShuffleStation(currentStation),
+        isShuffle: !!activeMix || isShuffleStation(currentStation),
         stationLoading,
         audioRecovery: audioRecovery?.generation === playbackGeneration,
         stationModes: { ...stationModes, changing: stationModeChange?.generation === playbackGeneration },
@@ -461,7 +464,7 @@ function showStreamConflict(stationId, generation = playbackGeneration) {
                 sendToUI('UI:ERROR', { message: resumed.error });
                 return;
             }
-            const result = await api.getPlaylist(stationId, true);
+            const result = await getStationPlaylist(stationId, generation, { start: true });
             if (generation !== playbackGeneration) return;
             if (result.streamConflict || result.error || !result.tracks?.length) {
                 sendToUI('UI:ERROR', { message: result.error || 'No tracks available. Please try playing the station again.' });
@@ -525,7 +528,7 @@ async function resumePlayer() {
         return { success: !streamReclaimed && !isPaused };
     }
     if (!currentPlaylist[currentTrackIndex]?.audioURL) {
-        await playStation(currentStation.stationId);
+        await playStation(currentStation.stationId, null, activeMix);
         return { success: !isPaused && !streamReclaimed };
     }
     if (!isPaused) return { success: true };
@@ -756,9 +759,10 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
         }
         if (!isCurrent()) return { success: false };
         const returnStation = previous?.returnStation || (currentStation && {
-            id: currentStation.stationId, shuffle: isShuffleStation(currentStation)
+            id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation)
         });
         catalogSession = { selection, position, elapsed: resumeAt, finished: false, returnStation };
+        activeMix = null;
         currentStation = null;
         currentPlaylist = [track];
         currentTrackIndex = 0;
@@ -784,11 +788,100 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
     }
 }
 
-async function playStation(stationId, startingAtTrackId = null) {
+function rememberShuffleReturnMode(stationId, modeId) {
+    return config.getShuffleReturnMode(stationId) !== null || config.setShuffleReturnMode(stationId, modeId);
+}
+
+// All local shuffle fragments go through the same check, including refills,
+// expired audio, session renewal and device takeover.
+async function getStationPlaylist(stationId, generation, { start = false, startingAtTrackId = null } = {}) {
+    const localShuffle = !!activeMix;
+    const restoreMode = start && !localShuffle ? config.getShuffleReturnMode(stationId) : null;
+    const targetMode = localShuffle ? MY_STATION_MODE_ID : restoreMode;
+    const isCurrent = () => generation === playbackGeneration;
+    const saveError = { error: 'Could not save the station’s previous tune mode. Try Play again.' };
+
+    // A new session can reset the mode before we can read it back. Preserve
+    // the old choice first, even when this station wasn't open in the UI.
+    let before;
+    if (start && localShuffle) {
+        before = await api.getStationModes(stationId, { isCurrent });
+        if (!isCurrent() || before.streamConflict || before.cancelled) return before;
+        if (before.success && before.currentModeId > MY_STATION_MODE_ID &&
+            !rememberShuffleReturnMode(stationId, before.currentModeId)) return saveError;
+    }
+
+    const playlist = start ? await api.getPlaylist(stationId, true, startingAtTrackId)
+        : await api.getPlaylist(stationId, false);
+    if (targetMode === null || !isCurrent() || playlist.error || playlist.streamConflict) return playlist;
+
+    const modes = await api.getStationModes(stationId, { isCurrent });
+    if (!isCurrent() || modes.streamConflict) return modes;
+    const modeError = { error: localShuffle ? 'Could not switch this shuffle station to My Station. Try Play again.'
+        : 'Could not restore the previous tune mode. Try Play again.' };
+    if (!modes.success) return modeError;
+    // A station without interactive radio has no tuning to reset. An empty
+    // reply after observing a tuned station isn't proof that it was reset.
+    if (localShuffle && !modes.available && modes.currentModeId === null) {
+        return before?.currentModeId > MY_STATION_MODE_ID ? modeError : playlist;
+    }
+
+    // The first songs may have been picked before the session reset.
+    const alreadyTuned = !before || (before.success && before.currentModeId === targetMode);
+    if (modes.currentModeId === targetMode && alreadyTuned) {
+        if (!localShuffle && playlist.tracks?.length) config.setShuffleReturnMode(stationId, null);
+        return playlist;
+    }
+
+    const offersTarget = result => result.available && result.modes?.some(mode => mode.id === targetMode && mode.available);
+    if (modes.currentModeId !== targetMode) {
+        if (!offersTarget(modes)) {
+            if (localShuffle) return modeError;
+            config.setShuffleReturnMode(stationId, null);
+            sendToUI('UI:ERROR', { message: 'The previous tune mode is no longer available for this station.' });
+            return playlist;
+        }
+        if (localShuffle) {
+            // If the current ID disappeared during station start, only change
+            // modes when the prior choice was known before the reset.
+            const prior = modes.currentModeId ?? before?.currentModeId;
+            if (prior == null) return modeError;
+            if (prior > MY_STATION_MODE_ID && !rememberShuffleReturnMode(stationId, prior)) return saveError;
+        }
+        const changed = await api.setStationMode(stationId, targetMode, { isCurrent });
+        if (!isCurrent() || changed.streamConflict || changed.cancelled) return changed;
+        if (!changed.success) {
+            // A lost response is recoverable only if the request was sent and
+            // Pandora independently confirms the mode. Never retry a rejection.
+            if (!changed.modeRequestSent || changed.modes) return modeError;
+            const actual = await api.getStationModes(stationId, { isCurrent });
+            if (!isCurrent() || actual.streamConflict) return actual;
+            if (!actual.success || actual.currentModeId !== targetMode || !offersTarget(actual)) return modeError;
+        }
+    }
+
+    const fresh = await api.getPlaylist(stationId, false);
+    if (!isCurrent() || fresh.error || fresh.streamConflict) return fresh;
+    const confirmed = await api.getStationModes(stationId, { isCurrent });
+    if (!isCurrent() || confirmed.streamConflict) return confirmed;
+    if (!confirmed.success || confirmed.currentModeId !== targetMode) return modeError;
+    if (!localShuffle && fresh.tracks?.length) config.setShuffleReturnMode(stationId, null);
+    return fresh;
+}
+
+async function playStation(stationId, startingAtTrackId = null, mix = null) {
+    const previousStationId = currentStation?.stationId;
+    const previousMode = stationModes.status === 'ready' ? stationModes.currentModeId : null;
+    if (mix && !activeMix && previousMode > MY_STATION_MODE_ID &&
+        mixCandidates(mix.all ? null : mix.ids).includes(previousStationId) &&
+        !rememberShuffleReturnMode(previousStationId, previousMode)) {
+        return { error: 'Could not save the current station’s tune mode. Try starting Shuffle again.' };
+    }
+    activeMix = mix;
     const generation = ++playbackGeneration;
     const pauseAtStart = pauseRevision;
     const selected = currentStations.find(station => station.stationId === stationId);
-    if (selected && !isShuffleStation(selected)) {
+    if (!mix && selected && !isShuffleStation(selected)) {
         // Save at selection time, before a slow pause/playlist request can yield
         // or Ctrl+R can replace the renderer that initiated it.
         selected.lastPlayed = new Date().toISOString();
@@ -813,7 +906,7 @@ async function playStation(stationId, startingAtTrackId = null) {
     currentPlaylist = [];
     currentTrackIndex = 0;
     sendPlayerState(getCurrentState());
-    const result = await api.getPlaylist(stationId, true, startingAtTrackId);
+    const result = await getStationPlaylist(stationId, generation, { start: true, startingAtTrackId });
     if (generation !== playbackGeneration) return getCurrentState();
     stationLoading = false;
     if (result.streamConflict) {
@@ -845,6 +938,14 @@ function skipTrack() {
         }
         if (operation.generation !== playbackGeneration || streamReclaimed ||
             currentPlaylist[currentTrackIndex] !== operation.track) return getCurrentState();
+        if (activeMix) {
+            const next = nextMixStation(activeMix);
+            if (!next) {
+                sendToUI('UI:ERROR', { message:'No stations left in your local mix. Edit Shuffle Stations.' });
+                return pausePlayer();
+            }
+            if (next !== currentStation?.stationId) return playStation(next, null, activeMix);
+        }
         return advanceTrack(operation.generation, operation.pauseRevision);
     })().finally(() => {
         if (skipOperation === operation) skipOperation = null;
@@ -860,7 +961,7 @@ function refillPlaylist(generation = playbackGeneration) {
     playlistRefill = operation;
     operation.promise = (async () => {
         try {
-            const result = await api.getPlaylist(operation.stationId);
+            const result = await getStationPlaylist(operation.stationId, generation);
             if (generation !== playbackGeneration || streamReclaimed) return { tracks: [] };
             if (result.streamConflict) {
                 await showStreamConflict(operation.stationId, generation);
@@ -908,7 +1009,7 @@ function recoverAudio(expected) {
     operation.promise = (async () => {
         try {
             // Continue the selected mode; starting the station again can reset it.
-            const result = await api.getPlaylist(stationId, false);
+            const result = await getStationPlaylist(stationId, operation.generation);
             if (!isCurrent()) return { success: false };
             stationLoading = false;
             if (result.streamConflict) {
@@ -968,7 +1069,7 @@ async function advanceTrack(generation, requestedPauseRevision) {
 
 // Modes are loaded only when the expanded song/history view requests them.
 async function loadStationModes(stationId) {
-    if (!currentStation || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed) {
+    if (!currentStation || activeMix || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed) {
         return { success: false };
     }
     if (stationModeChange?.generation === playbackGeneration) return { success: false };
@@ -1004,7 +1105,7 @@ async function loadStationModes(stationId) {
 }
 
 function changeStationMode(stationId, modeId) {
-    if (!currentStation || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed ||
+    if (!currentStation || activeMix || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed ||
         stationModeChange?.generation === playbackGeneration || stationModes.status !== 'ready') {
         return Promise.resolve({ success: false, error: 'Wait for the station to be ready, then try again.' });
     }
@@ -1356,6 +1457,7 @@ ipcMain.handle('AUTH:LOGOUT', async () => {
 
     // Clear playback state
     catalogSession = null;
+    activeMix = null;
     currentPlaylist = [];
     currentStation = null;
     streamReclaimed = false;
@@ -1532,7 +1634,66 @@ ipcMain.handle('NAV:PLAY_URI', async (event, payload) => {
     return { error: 'Unknown URI type' };
 });
 
+// A local mix owns no synthetic tracks. Start one eligible station at a time
+// through the normal session, pause, takeover and feedback paths.
+function mixCandidates(ids) {
+    return currentStations.filter(s => !isShuffleStation(s) && s.canShuffleStation !== false &&
+        (!ids || ids.includes(s.stationId))).map(s => s.stationId);
+}
+
+function nextMixStation(mix) {
+    const candidates = mixCandidates(mix.all ? null : mix.ids);
+    mix.bag = mix.bag.filter(id => candidates.includes(id));
+    if (!mix.bag.length) {
+        mix.bag = [...candidates];
+        for (let i = mix.bag.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [mix.bag[i], mix.bag[j]] = [mix.bag[j], mix.bag[i]];
+        }
+        const last = mix.bag.length - 1;
+        if (last > 0 && mix.bag[last] === currentStation?.stationId) {
+            [mix.bag[0], mix.bag[last]] = [mix.bag[last], mix.bag[0]];
+        }
+    }
+    return mix.bag.pop();
+}
+
+ipcMain.handle('MIX:GET', event => isAppRenderer(event) ? config.getLocalMix() : null);
+ipcMain.handle('MIX:IMPORT', async event => {
+    if (!isAppRenderer(event)) return null;
+    const revision = selectionRevision;
+    const shuffle = await api.getShuffleStation();
+    if (revision !== selectionRevision || !Array.isArray(shuffle?.shuffleStationIds)) return null;
+    return mixCandidates(shuffle.shuffleStationIds);
+});
+ipcMain.handle('MIX:SAVE', (event, options) => {
+    if (!isAppRenderer(event) || !['pandora','custom'].includes(options?.mode) ||
+        !Array.isArray(options.ids) || options.ids.length > currentStations.length) return false;
+    const ids = mixCandidates(options.ids);
+    if (options.mode === 'custom' && !ids.length) return false;
+    if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
+    const presets = [];
+    for (const item of options.presets) {
+        if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
+            !Array.isArray(item.ids) || item.ids.length > 250) return false;
+        presets.push({ name:item.name.trim(), ids:mixCandidates(item.ids) });
+    }
+    const activePreset = options.mode === 'custom' && presets.find(preset =>
+        preset.name === options.activePreset && preset.ids.length === ids.length &&
+        preset.ids.every((id, index) => id === ids[index]));
+    return config.setLocalMix({ mode:options.mode, ids, presets, activePreset:activePreset?.name ?? null });
+});
+
 async function playShuffle(expectedPause = null) {
+    const saved = config.getLocalMix?.();
+    if (saved && ['all','custom'].includes(saved.mode)) {
+        ++selectionRevision;
+        sendToUI('UI:LOADING', { isLoading:false });
+        const mix = { ids:saved.ids, all:saved.mode === 'all', bag:[] };
+        const id = nextMixStation(mix);
+        if (!id) return { error:'No eligible stations. Open Edit mix on the Shuffle Stations card.' };
+        return playStation(id, null, mix);
+    }
     const selection = ++selectionRevision;
     const generation = playbackGeneration;
     sendToUI('UI:LOADING', { isLoading: true });
@@ -1738,7 +1899,7 @@ app.whenReady().then(() => {
                         const generation = playbackGeneration;
                         const stationId = currentStation.stationId;
                         console.log('[Main] Refreshing playlist for current station...');
-                        const playlistResult = await api.getPlaylist(stationId);
+                        const playlistResult = await getStationPlaylist(stationId, generation);
                         if (generation === playbackGeneration && !streamReclaimed && playlistResult.streamConflict) {
                             await showStreamConflict(stationId, generation);
                         } else if (generation === playbackGeneration && !streamReclaimed && playlistResult.tracks?.length > 0) {

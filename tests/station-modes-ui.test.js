@@ -1052,6 +1052,99 @@ test('sidebar and Library removal use confirmation; Cancel, close and Escape nev
     assert.deepEqual(s.calls, []);
 });
 
+test('Home and Library can edit a local shuffle without starting playback', async t => {
+    const s = setup(t);
+    const { document, Event } = s.window;
+    s.window.api.content.getMix = async () => ({
+        mode: 'custom', ids: ['station-1'], presets: [{ name: 'Evening', ids: ['station-1'] }], activePreset: null
+    });
+    s.window.api.content.playItem = () => s.calls.push(['play']);
+    s.window.api.content.playShuffle = () => s.calls.push(['shuffle']);
+    s.events.Collection([
+        { id: 'shuffle', name: 'Shuffle', isShuffle: true, lastPlayed: '2026-01-01T00:00:00Z' },
+        { id: 'station-1', stationId: 'station-1', name: 'First Radio' }
+    ]);
+
+    for (const page of ['home', 'library']) {
+        s.ui.render(page);
+        document.querySelector('.mix-edit').click();
+        await tick();
+        const dialog = s.node('mix-editor');
+        const source = dialog.querySelector('[aria-label="Shuffle source"]');
+        const picker = dialog.querySelector('[aria-label="Saved mixes"]');
+        assert.equal(dialog.open, true);
+        assert.equal(source.value, 'custom');
+        assert.equal(s.node('mix-delete').disabled, true);
+
+        picker.value = 'Evening';
+        picker.dispatchEvent(new Event('change', { bubbles: true }));
+        assert.equal(s.node('mix-delete').disabled, false);
+        s.node('mix-delete').click();
+        assert.equal(s.node('mix-delete').disabled, true);
+
+        source.value = 'pandora';
+        source.dispatchEvent(new Event('change', { bubbles: true }));
+        assert.match(s.node('mix-source-description').textContent, /account’s Shuffle station/);
+        assert.equal(dialog.querySelector('section').hidden, true);
+        s.node('mix-cancel').click();
+        assert.equal(dialog.open, false);
+        dialog.dispatchEvent(new Event('close'));
+    }
+    assert.deepEqual(s.calls, []);
+});
+
+test('the editor opens a legacy local-all mix as Custom with all eligible stations selected', async t => {
+    const s = setup(t);
+    s.window.api.content.getMix = async () => ({ mode: 'all', ids: [] });
+    s.window.api.content.saveMix = async settings => {
+        s.calls.push([settings.mode, ...settings.ids]);
+        return true;
+    };
+    s.events.Collection([
+        { id: 'station-1', stationId: 'station-1', name: 'First Radio' },
+        { id: 'station-2', stationId: 'station-2', name: 'Second Radio', canShuffleStation: false }
+    ]);
+    s.ui.render('library');
+    s.window.document.querySelector('.mix-edit').click();
+    await tick();
+    const dialog = s.node('mix-editor');
+    const source = dialog.querySelector('[aria-label="Shuffle source"]');
+    assert.deepEqual(Array.from(source.options, option => option.value), ['pandora', 'custom']);
+    assert.equal(source.value, 'custom');
+    assert.equal(dialog.querySelectorAll('input[type="checkbox"]:checked').length, 1);
+    s.node('mix-save').click();
+    await tick();
+    assert.deepEqual(s.calls, [['custom', 'station-1']]);
+});
+
+test('the shuffle editor reopens on the active named preset, including older saved mixes', async t => {
+    const s = setup(t);
+    const firstPreset = { name: 'Test 1', ids: ['station-1'] };
+    let settings = { mode: 'custom', ids: ['station-1'], presets: [firstPreset] };
+    s.window.api.content.getMix = async () => JSON.parse(JSON.stringify(settings));
+    s.window.api.content.saveMix = async updated => { settings = updated; return true; };
+    s.events.Collection([{ id: 'station-1', stationId: 'station-1', name: 'First Radio' }]);
+    s.ui.render('library');
+    const open = async () => {
+        s.window.document.querySelector('.mix-edit').click();
+        await tick();
+        return s.node('mix-editor');
+    };
+    let dialog = await open();
+    assert.equal(dialog.querySelector('[aria-label="Saved mixes"]').value, 'Test 1');
+    assert.equal(dialog.querySelector('[aria-label="Mix name"]').value, 'Test 1');
+    assert.equal(dialog.querySelector('input[type="checkbox"]').checked, true);
+    s.node('mix-save').click();
+    await tick();
+    assert.equal(settings.activePreset, 'Test 1');
+    dialog.dispatchEvent(new s.window.Event('close'));
+
+    settings = { ...settings, presets: [firstPreset, { name: 'Test 2', ids: ['station-1'] }] };
+    dialog = await open();
+    assert.equal(dialog.querySelector('[aria-label="Saved mixes"]').value, 'Test 1');
+    assert.equal(dialog.querySelector('[aria-label="Mix name"]').value, 'Test 1');
+});
+
 test('filtered Library removes the confirmed station ID when names repeat and updates both views', async t => {
     const s = setup(t);
     const name = 'Thunder <Live> "Radio"';
@@ -1236,6 +1329,27 @@ test('history thumbs escape track tokens and the list keeps its scroll position 
     s.window.document.querySelector('.history-list').scrollTop = 120;
     s.ui.update({ history: [...history, { trackToken: 'current' }] });
     assert.equal(s.window.document.querySelector('.history-list').scrollTop, 120);
+});
+
+test('F11 shows Shuffle Stations across source changes and restores the direct station and mode', async t => {
+    const { window: w, ui, node } = setup(t);
+    const d = w.document;
+    w.api.window.toggleMini = () => {};
+    d.documentElement.requestFullscreen = async () => { d.fullscreenElement = d.documentElement; };
+    d.exitFullscreen = async () => { d.fullscreenElement = null; };
+    ui.update({ isShuffle: true, stationName: 'Alice Merton Radio', stationModes: modes(5) });
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'F11', bubbles: true }));
+    await tick();
+    const label = () => node('stage-nav').querySelector('strong').textContent;
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ stationId: 'station-2', stationName: 'Alessia Cara Radio', stationLoading: true });
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ stationLoading: false, trackToken: 'next', track: 'Next song' });
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ stationId: 'native', stationName: 'QuickMix' });
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ isShuffle: false, stationId: 'station-1', stationName: 'Alice Merton Radio', stationModes: modes(5) });
+    assert.equal(label(), 'Alice Merton Radio  ·  Artist Only');
 });
 
 test('F11 keeps playback in one window, opens panels, and restores the prior page', async t => {

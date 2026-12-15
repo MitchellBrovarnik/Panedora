@@ -505,6 +505,7 @@ function updateHomeGrids() {
                 temp.innerHTML = createCard(img, title, station.type === 'playlist' ? 'Playlist' : 'Station', dataId,
                     { removable: !isShuffleCollectionStation(station) });
                 card = temp.firstElementChild;
+                if (isShuffleCollectionStation(station)) addMixEditButton(card);
                 card.addEventListener('click', () => {
                     const current = AppState.stations.find(s => String(s.id || s.stationId) === dataId);
                     if (current) playStation(current);
@@ -630,6 +631,134 @@ function renderSearchPage() {
         id: station.stationId || station.stationFactoryPandoraId || station.pandoraId || station.id }));
 }
 
+function addMixEditButton(card) {
+    if (!window.api.content.getMix) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'mix-edit';
+    button.setAttribute('aria-label', 'Edit Shuffle Stations');
+    button.textContent = 'Edit mix';
+    button.addEventListener('click', event => {
+        event.stopPropagation();
+        void editLocalMix();
+    });
+    card.querySelector('.card-subtitle').replaceWith(button);
+}
+
+async function editLocalMix() {
+    if (document.getElementById('mix-editor')) return;
+    const settings = await window.api.content.getMix();
+    if (!settings || !AppState.isLoggedIn || document.getElementById('mix-editor')) return;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'mix-editor';
+    dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
+    dialog.innerHTML = `<h2>Shuffle Stations</h2>
+        <select aria-label="Shuffle source" aria-describedby="mix-source-description">
+          <option value="pandora">Pandora Shuffle</option>
+          <option value="custom">Custom · Local</option>
+        </select>
+        <p id="mix-source-description"></p>
+        <section><div class="mix-presets"><select aria-label="Saved mixes"><option value="">New mix</option></select>
+          <input type="text" placeholder="Optional mix name" aria-label="Mix name" maxlength="40">
+          <button type="button" id="mix-delete" disabled>Remove mix</button></div>
+          <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
+          <button type="button" id="mix-none">Clear selection</button>
+          <button type="button" id="mix-import">Copy from Pandora</button></div>
+          <div class="mix-options"></div></section>
+        <p role="status"></p>
+        <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
+          <button type="button" id="mix-save">Save</button>
+          <button type="button" id="mix-play">Save and play</button></div>`;
+    document.body.append(dialog);
+    const find = selector => dialog.querySelector(selector);
+    const select = find('select'), status = find('[role=status]');
+    const description = find('#mix-source-description');
+    const sourceDescriptions = {
+        pandora: 'Plays your Pandora account’s Shuffle station. Edit that mix on Pandora.',
+        custom: 'Plays one song from each selected station per round, using My Station mode. Mixes are saved on this device.'
+    };
+    const boxes = [];
+    for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
+        .sort((a,b) => a.name.localeCompare(b.name))) {
+        const label = document.createElement('label');
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.value = station.stationId;
+        box.checked = settings.mode === 'all' || settings.ids.includes(box.value);
+        boxes.push(box);
+        label.append(box, station.name);
+        find('.mix-options').append(label);
+    }
+    const presets = settings.presets || [];
+    const picker = find('.mix-presets select'), name = find('.mix-presets input');
+    const listPresets = () => {
+        picker.length = 1;
+        for (const preset of presets) picker.add(new Option(preset.name, preset.name));
+    };
+    listPresets();
+    const savedName = settings.activePreset === undefined && settings.mode === 'custom'
+        ? presets.findLast(preset => preset.ids.length === settings.ids.length &&
+            preset.ids.every(id => settings.ids.includes(id)))?.name
+        : settings.activePreset;
+    picker.value = presets.some(preset => preset.name === savedName) ? savedName : '';
+    name.value = picker.value;
+    picker.onchange = () => {
+        const preset = presets.find(item => item.name === picker.value);
+        name.value = preset?.name || '';
+        for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
+        update();
+    };
+    const removeMix = find('#mix-delete');
+    removeMix.onclick = () => {
+        const index = presets.findIndex(item => item.name === picker.value);
+        if (index < 0) return;
+        presets.splice(index, 1);
+        name.value = '';
+        listPresets();
+        update();
+        status.textContent = 'Save to confirm removal.';
+    };
+    select.value = settings.mode === 'all' ? 'custom' : settings.mode;
+    function update() {
+        const custom = select.value === 'custom';
+        description.textContent = sourceDescriptions[select.value];
+        find('section').hidden = !custom;
+        removeMix.disabled = !picker.value;
+        const count = boxes.filter(box => box.checked).length;
+        status.textContent = custom ? count + ' selected · Applies next time you start Shuffle' : 'Applies next time you start Shuffle';
+        find('#mix-play').disabled = find('#mix-save').disabled = custom && !count;
+    }
+    dialog.onchange = update;
+    update();
+    for (const id of ['#mix-all','#mix-none']) find(id).onclick = () => {
+        for (const box of boxes) box.checked = id === '#mix-all';
+        update();
+    };
+    find('#mix-import').onclick = async () => {
+        const ids = await window.api.content.importMix().catch(() => null);
+        if (!ids?.length) { status.textContent = 'Pandora did not return a selection. Your choices are unchanged.'; return; }
+        for (const box of boxes) box.checked = ids.includes(box.value);
+        update();
+    };
+    find('#mix-cancel').onclick = () => dialog.close();
+    for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
+        const ids = boxes.filter(box => box.checked).map(box => box.value);
+        const activePreset = select.value === 'custom' ? name.value.trim() || null : null;
+        const saved = presets.filter(item => item.name !== activePreset);
+        if (activePreset) saved.push({ name:activePreset, ids });
+        const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved, activePreset }).catch(() => false);
+        if (!ok) { status.textContent = 'Could not save your mix. Check the selected stations.'; return; }
+        if (!dialog.open) return;
+        dialog.close();
+        if (id === '#mix-play') {
+            const result = await window.api.content.playShuffle();
+            if (result?.error) showErrorToast(result.error);
+        }
+    };
+    dialog.onclose = () => dialog.remove();
+    dialog.showModal();
+}
+
 function renderLibraryPage() {
     const filterQuery = AppState.libraryFilter || '';
 
@@ -715,6 +844,7 @@ function renderLibraryPage() {
     // Attach click handlers
     const shuffleCard = document.getElementById('library-shuffle-card');
     if (shuffleCard) {
+        addMixEditButton(shuffleCard);
         shuffleCard.addEventListener('click', async () => {
             const result = await returnAfterSelection(window.api.content.playShuffle());
             if (result && result.error) {
@@ -2014,6 +2144,10 @@ let immersive = null;
 function refreshImmersive() {
     if (!immersive) return;
     const state = AppState.playerState;
+    if (state.isShuffle) {
+        immersive.station.textContent = 'Shuffle Stations';
+        return;
+    }
     const mode = state.stationModes?.modes?.find(m => m.id === state.stationModes.currentModeId);
     immersive.station.textContent = [state.stationName || state.album || 'Panedora', mode?.name].filter(Boolean).join('  ·  ');
 }
@@ -3965,6 +4099,7 @@ function initAPIListeners() {
             AppState.isLoading = false;
             renderPage('home');
         } else {
+            document.getElementById('mix-editor')?.close();
             // Logged out — clear data, pause audio, and show login form
             closeStationRemoval(true);
             AppState.isLoading = false;
