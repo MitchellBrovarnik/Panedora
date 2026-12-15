@@ -655,7 +655,6 @@ async function editLocalMix() {
     dialog.innerHTML = `<h2>Shuffle Stations</h2>
         <select aria-label="Shuffle source" aria-describedby="mix-source-description">
           <option value="pandora">Pandora Shuffle</option>
-          <option value="all">Shuffle all · Local</option>
           <option value="custom">Custom · Local</option>
         </select>
         <p id="mix-source-description"></p>
@@ -676,7 +675,6 @@ async function editLocalMix() {
     const description = find('#mix-source-description');
     const sourceDescriptions = {
         pandora: 'Plays your Pandora account’s Shuffle station. Edit that mix on Pandora.',
-        all: 'Plays one song from every eligible station per round, using My Station mode.',
         custom: 'Plays one song from each selected station per round, using My Station mode. Mixes are saved on this device.'
     };
     const boxes = [];
@@ -686,7 +684,7 @@ async function editLocalMix() {
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.value = station.stationId;
-        box.checked = settings.ids.includes(box.value);
+        box.checked = settings.mode === 'all' || settings.ids.includes(box.value);
         boxes.push(box);
         label.append(box, station.name);
         find('.mix-options').append(label);
@@ -714,7 +712,7 @@ async function editLocalMix() {
         update();
         status.textContent = 'Save to confirm removal.';
     };
-    select.value = settings.mode;
+    select.value = settings.mode === 'all' ? 'custom' : settings.mode;
     function update() {
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[select.value];

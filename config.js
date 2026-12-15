@@ -332,6 +332,25 @@ module.exports = {
         configCache = next;
         return true;
     },
+    getShuffleReturnMode: stationId => {
+        const stored = getConfig();
+        const account = stored.credentials?.email?.trim().toLowerCase();
+        const remembered = stored.shuffleReturnModes;
+        const modeId = account && remembered?.account === account ? remembered.modes?.[stationId] : null;
+        return Number.isSafeInteger(modeId) && modeId > 0 ? modeId : null;
+    },
+    setShuffleReturnMode: (stationId, modeId) => {
+        const stored = getConfig();
+        const account = stored.credentials?.email?.trim().toLowerCase();
+        if (!account || !stationId || (modeId !== null && (!Number.isSafeInteger(modeId) || modeId <= 0))) return false;
+        const previous = stored.shuffleReturnModes?.account === account ? stored.shuffleReturnModes.modes : {};
+        const modes = { ...previous, [stationId]: modeId };
+        if (modeId === null) delete modes[stationId];
+        const next = { ...stored, shuffleReturnModes: Object.keys(modes).length ? { account, modes } : null };
+        if (!writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
     getRememberedShuffle: () => {
         const stored = getConfig();
         const account = stored.credentials?.email?.trim().toLowerCase();
@@ -393,6 +412,7 @@ module.exports = {
         setConfig('afterPlayback', null);
         setConfig('shuffleStation', null);
         setConfig('localMix', null);
+        setConfig('shuffleReturnModes', null);
         setConfig('stationRecency', null);
     }
 };

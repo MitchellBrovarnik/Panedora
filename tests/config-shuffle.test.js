@@ -101,3 +101,18 @@ test('saved mixes stay with the current account', t => {
     cfg.clearAll();
     assert.equal(reopen().getLocalMix().mode,'pandora');
 });
+
+test('a tune retained for shuffle can be recovered after restart by the same account', t => {
+    const reopen = setup(t);
+    const config = reopen();
+    config.setCredentials('first@example.invalid', 'fixture');
+    assert.equal(config.setShuffleReturnMode('station-1', 5), true);
+    const restarted = reopen();
+    assert.equal(restarted.getShuffleReturnMode('station-1'), 5);
+    restarted.setCredentials('second@example.invalid', 'fixture');
+    assert.equal(restarted.getShuffleReturnMode('station-1'), null);
+    restarted.setCredentials('first@example.invalid', 'fixture');
+    assert.equal(restarted.getShuffleReturnMode('station-1'), 5);
+    assert.equal(restarted.setShuffleReturnMode('station-1', null), true);
+    assert.equal(reopen().getShuffleReturnMode('station-1'), null);
+});

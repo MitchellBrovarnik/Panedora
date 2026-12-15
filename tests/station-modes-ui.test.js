@@ -1082,15 +1082,39 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
         s.node('mix-delete').click();
         assert.equal(s.node('mix-delete').disabled, true);
 
-        source.value = 'all';
+        source.value = 'pandora';
         source.dispatchEvent(new Event('change', { bubbles: true }));
-        assert.match(s.node('mix-source-description').textContent, /every eligible station/);
+        assert.match(s.node('mix-source-description').textContent, /account’s Shuffle station/);
         assert.equal(dialog.querySelector('section').hidden, true);
         s.node('mix-cancel').click();
         assert.equal(dialog.open, false);
         dialog.dispatchEvent(new Event('close'));
     }
     assert.deepEqual(s.calls, []);
+});
+
+test('the editor opens a legacy local-all mix as Custom with all eligible stations selected', async t => {
+    const s = setup(t);
+    s.window.api.content.getMix = async () => ({ mode: 'all', ids: [] });
+    s.window.api.content.saveMix = async settings => {
+        s.calls.push([settings.mode, ...settings.ids]);
+        return true;
+    };
+    s.events.Collection([
+        { id: 'station-1', stationId: 'station-1', name: 'First Radio' },
+        { id: 'station-2', stationId: 'station-2', name: 'Second Radio', canShuffleStation: false }
+    ]);
+    s.ui.render('library');
+    s.window.document.querySelector('.mix-edit').click();
+    await tick();
+    const dialog = s.node('mix-editor');
+    const source = dialog.querySelector('[aria-label="Shuffle source"]');
+    assert.deepEqual(Array.from(source.options, option => option.value), ['pandora', 'custom']);
+    assert.equal(source.value, 'custom');
+    assert.equal(dialog.querySelectorAll('input[type="checkbox"]:checked').length, 1);
+    s.node('mix-save').click();
+    await tick();
+    assert.deepEqual(s.calls, [['custom', 'station-1']]);
 });
 
 test('filtered Library removes the confirmed station ID when names repeat and updates both views', async t => {
