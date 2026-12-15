@@ -125,6 +125,7 @@ contextBridge.exposeInMainWorld('api', {
     content: {
         getStations: () => ipcRenderer.invoke('APP:INIT'),
         playItem: (item) => ipcRenderer.invoke('NAV:PLAY_URI', { uri: `${item.type}:${item.id}`, ...item }),
+        queue: (action, item) => ipcRenderer.invoke('CONTENT:QUEUE', action, item),
         getMix: () => ipcRenderer.invoke('MIX:GET'),
         importMix: () => ipcRenderer.invoke('MIX:IMPORT'),
         saveMix: options => ipcRenderer.invoke('MIX:SAVE', options),

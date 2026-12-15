@@ -1015,7 +1015,7 @@ function nextPlayerTrack(natural = false) {
     const position = catalogPosition();
     if (position) return window.api.player.next({ ...position, natural });
     return window.api.player.next({ trackToken: AppState.playerState.trackToken,
-        playbackGeneration: AppState.playerState.playbackGeneration });
+        playbackGeneration: AppState.playerState.playbackGeneration, natural });
 }
 
 function pausePlayerPlayback() {
@@ -1232,6 +1232,8 @@ function renderHomePage() {
         return;
     }
 
+    if (window.RadioHome?.enabled()) return window.RadioHome.mount();
+
     // Dynamic greeting based on time of day
     const hour = new Date().getHours();
     let greeting = 'Good Evening';
@@ -1269,6 +1271,7 @@ function isShuffleCollectionStation(station) {
 }
 
 function updateHomeGrids() {
+    if (document.getElementById('radio-home')) return window.RadioHome.sync();
     const recentContainer = document.getElementById('home-recent');
     const moreContainer = document.getElementById('home-more');
     const moreSection = document.getElementById('home-more-section');
@@ -1424,6 +1427,11 @@ function renderSearchPage() {
             });
         });
     };
+    if (onDemand) {
+        DOM.pageContent.querySelectorAll('#search-songs .track-row').forEach((row, index) => {
+            window.SongQueue?.addButton(row, songs[index]);
+        });
+    }
     bindRows('#search-songs .track-row', songs, (song, button) => play({ ...song,
         type: button ? 'song-radio' : onDemand ? 'catalog-track' : 'song' }));
     bindRows('#search-albums .card', albums, album => play(album));
@@ -1446,10 +1454,11 @@ function addMixEditButton(card) {
     card.querySelector('.card-subtitle').replaceWith(button);
 }
 
-async function editLocalMix() {
+async function editLocalMix(fresh = false) {
     if (document.getElementById('mix-editor')) return;
-    const settings = await window.api.content.getMix();
-    if (!settings || !AppState.isLoggedIn || document.getElementById('mix-editor')) return;
+    const savedMix = await window.api.content.getMix().catch(() => null);
+    if (!savedMix || !AppState.isLoggedIn || document.getElementById('mix-editor')) return;
+    const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null } : savedMix;
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
@@ -1465,6 +1474,7 @@ async function editLocalMix() {
           <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
           <button type="button" id="mix-none">Clear selection</button>
           <button type="button" id="mix-import">Copy from Pandora</button></div>
+          <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
           <div class="mix-options"></div></section>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
@@ -1487,9 +1497,20 @@ async function editLocalMix() {
         box.value = station.stationId;
         box.checked = settings.mode === 'all' || settings.ids.includes(box.value);
         boxes.push(box);
-        label.append(box, station.name);
+        label.append(box);
+        if (window.RadioHome) {
+            const image = window.RadioHome.image(station.image, true);
+            label.append(image);
+        }
+        label.append(station.name);
         find('.mix-options').append(label);
     }
+    find('#mix-filter').oninput = event => {
+        const query = event.target.value.trim().toLowerCase();
+        for (const box of boxes) box.parentElement.hidden = !box.parentElement.textContent.toLowerCase().includes(query);
+        find('#mix-all').textContent = query ? 'Select matches' : 'Select all';
+        find('#mix-none').textContent = query ? 'Clear matches' : 'Clear selection';
+    };
     const presets = settings.presets || [];
     const picker = find('.mix-presets select'), name = find('.mix-presets input');
     const listPresets = () => {
@@ -1532,7 +1553,7 @@ async function editLocalMix() {
     dialog.onchange = update;
     update();
     for (const id of ['#mix-all','#mix-none']) find(id).onclick = () => {
-        for (const box of boxes) box.checked = id === '#mix-all';
+        for (const box of boxes) if (!box.parentElement.hidden) box.checked = id === '#mix-all';
         update();
     };
     find('#mix-import').onclick = async () => {
@@ -1551,6 +1572,7 @@ async function editLocalMix() {
         if (!ok) { status.textContent = 'Could not save your mix. Check the selected stations.'; return; }
         if (!dialog.open) return;
         dialog.close();
+        void window.RadioHome?.refreshMix();
         if (id === '#mix-play') {
             const result = await window.api.content.playShuffle();
             if (result?.error) showErrorToast(result.error);
@@ -1657,6 +1679,7 @@ function renderLibraryPage() {
     document.querySelectorAll('#library-cards .card:not(#library-shuffle-card)').forEach(card => {
         // Names can be duplicated; both actions must resolve the card's station ID.
         const getStation = () => AppState.stations.find(station => String(station.id) === card.dataset.id);
+        if (window.RadioHome?.enabled()) window.RadioHome.addPin(card, getStation());
         card.addEventListener('click', () => {
             const station = getStation();
             if (station) playStation(station);
@@ -2683,6 +2706,7 @@ function renderSettingsPage() {
         </div>
         <div id="eq-controls"></div>
       </section>` : ''}
+      ${window.RadioHome?.settings() || ''}
       <section class="settings-section">
         <h2 class="section-title">Color Theme</h2>
         <p class="settings-description">Choose a color palette to personalize your experience.</p>
@@ -2726,6 +2750,7 @@ function renderSettingsPage() {
 
     document.getElementById('show-whats-new')?.addEventListener('click', () => showWhatsNew());
     bindKeyboardShortcutsSettings();
+    window.RadioHome?.bindSettings();
     void bindAfterPlayback();
     void bindTrayOptions();
     bindEqualizer();
@@ -2885,6 +2910,7 @@ function updateHistoryRow(row, track) {
     if (title.textContent !== songTitle) title.textContent = songTitle;
     if (artist.textContent !== artistName) artist.textContent = artistName;
     row.querySelector('.history-thumbs').hidden = track.stationFeedback === false;
+    if (!isClassicMini()) window.SongQueue?.addButton(row, track);
     for (const feedback of ['liked', 'disliked']) {
         const active = track.feedback === feedback;
         const button = row.querySelector(feedback === 'liked' ? '.history-thumb-up' : '.history-thumb-down');
@@ -3074,11 +3100,16 @@ document.addEventListener('keydown', event => {
     }
 });
 
+function nowPlayingSource() {
+    const state = AppState.playerState;
+    return state.isShuffle ? 'Shuffle Stations' : state.stationName || '';
+}
+
 function renderNowPlayingPage() {
     const { track, artist, album, coverArt, time, duration, isPlaying } = AppState.playerState;
 
     DOM.pageContent.innerHTML = `
-    <div class="now-playing-page fade-in">
+    <div class="now-playing-page fade-in${window.RadioHome?.enabled() ? ' radio-player' : ''}">
         <div class="np-toolbar"><button class="back-btn" id="np-back-btn">← Back</button>
             ${window.api?.window?.toggleMini && document.documentElement.requestFullscreen ?
                 '<button class="back-btn" id="enter-immersive" title="Fullscreen (F11)">⛶　Fullscreen</button>' : ''}</div>
@@ -3089,6 +3120,7 @@ function renderNowPlayingPage() {
                     <img id="np-large-art" src="${PLAYER_ART_PLACEHOLDER}" alt="Album Art" />
                 </div>
                 <div class="np-track-info">
+                    <p class="np-source" id="np-source" hidden>${escapeHtml(nowPlayingSource())}</p>
                     <h2 class="np-track" id="np-large-title">${escapeHtml(track || 'Not Playing')}</h2>
                     <p class="np-artist" id="np-large-artist">${escapeHtml(artist || 'Select a station')}</p>
                     <p class="np-album" id="np-large-album">${escapeHtml(album || '')}</p>
@@ -3112,7 +3144,9 @@ function renderNowPlayingPage() {
             <div class="np-right">
                 <section class="station-tuning" id="np-station-tuning" aria-labelledby="np-tuning-title"></section>
                 <div class="np-history">
-                    <h3 class="tune-title">RECENTLY PLAYED</h3>
+                    <div class="np-history-heading"><h3 class="tune-title">Recently played</h3>
+                        ${archive && window.RadioHome?.enabled() ? '<button class="radio-link" id="np-archive">History →</button>' : ''}
+                    </div>
                     <div class="history-list"></div>
                 </div>
             </div>
@@ -3123,6 +3157,7 @@ function renderNowPlayingPage() {
     renderPlayerArtwork();
     updateHistoryList(DOM.pageContent.querySelector('.np-history .history-list'), getPastSongs(AppState.playerState.history));
     document.getElementById('enter-immersive')?.addEventListener('click', enterImmersive);
+    document.getElementById('np-archive')?.addEventListener('click', () => renderPage('history'));
     document.getElementById('np-back-btn')?.addEventListener('click', () => renderPage('home'));
 
     // Sync thumb button states with current track feedback
@@ -3142,7 +3177,7 @@ let stationModesRequest = null;
 
 async function requestStationModes() {
     const { stationId, playbackGeneration, isShuffle, stationLoading, streamBlocked, stationModes } = AppState.playerState;
-    if (AppState.currentPage !== 'nowplaying' || !stationId || isShuffle || stationLoading || streamBlocked ||
+    if (!document.getElementById('np-station-tuning') || !stationId || isShuffle || stationLoading || streamBlocked ||
         stationModes?.changing || stationModes?.status === 'loading' ||
         (stationModesRequest?.stationId === stationId && stationModesRequest?.generation === playbackGeneration)) return;
     const request = { stationId, generation: playbackGeneration };
@@ -3162,7 +3197,7 @@ async function requestStationModes() {
 
 function renderStationModes() {
     const panel = document.getElementById('np-station-tuning');
-    if (!panel || AppState.currentPage !== 'nowplaying') return;
+    if (!panel) return;
     const { stationId, stationName, isShuffle, stationLoading, streamBlocked } = AppState.playerState;
     const state = AppState.playerState.stationModes || { status: 'idle' };
     const modes = (state.modes || []).filter(mode => mode.available);
@@ -3776,6 +3811,7 @@ function updatePlayerUI(state) {
         AppState.playerState.coverArtSources = [];
     }
     AppState.playerState = { ...AppState.playerState, ...state };
+    window.SongQueue?.sync(state.queue);
     if (archive?.active && archive.active.token === state.trackToken && state.feedback !== undefined &&
         archive.active.row.feedback !== (state.feedback || '')) {
         archive.active.row.feedback = state.feedback || '';
@@ -3787,6 +3823,9 @@ function updatePlayerUI(state) {
     }
     updateFooterThumbVisibility();
     updateActiveStation();
+    if (AppState.currentPage === 'home') window.RadioHome?.sync();
+    const source = document.getElementById('np-source');
+    if (source) source.textContent = nowPlayingSource();
     renderStreamPrompt();
     refreshImmersive();
     if (AppState.currentPage === 'nowplaying') {
@@ -4907,7 +4946,7 @@ function initAPIListeners() {
         renderStationsList();
 
         if (AppState.currentPage === 'home') {
-            if (document.getElementById('home-recent')) updateHomeGrids();
+            if (document.querySelector('#home-recent, #radio-home')) updateHomeGrids();
             else renderHomePage();
         } else if (AppState.currentPage === 'library') {
             const focused = document.activeElement;
@@ -4934,6 +4973,8 @@ function initAPIListeners() {
     window.api.onLoginStatus((status) => {
 
         AppState.isLoggedIn = status.isLoggedIn;
+        window.RadioHome?.login(status);
+        window.SongQueue?.login(status);
         whatsNew = status.isLoggedIn && status.whatsNew ? { ...status.whatsNew } : null;
         if (!status.isLoggedIn) closeImmersive();
         const archiveError = () => showErrorToast('Local listening history is unavailable.');

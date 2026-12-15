@@ -22,6 +22,8 @@ const filesToCopy = [
     'preload-ui.js',
     'preload-verification.js',
     'listening-history.js',
+    'radio-home.js',
+    'radio-home.css',
     'renderer.js',
     'visualizer.js',
     'loudness-worklet.js',

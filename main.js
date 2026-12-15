@@ -51,6 +51,8 @@ let currentStations = [];
 let currentStation = null;
 let activeMix = null;
 let catalogSession = null;
+const songQueue = [];
+let queueAdvance = null;
 let selectionRevision = 0;
 let searchRevision = 0;
 let currentPlaylist = [];
@@ -333,11 +335,14 @@ function sendToUI(channel, data) {
 
 function sendLoginStatus(isLoggedIn, account) {
     if (!isLoggedIn) {
+        songQueue.length = 0;
+        queueAdvance = null;
         desktopTray?.update({});
         discordPresence?.setPlayerState(null);
         songNotifications?.dispose();
     }
     const status = { isLoggedIn };
+    if (isLoggedIn && api?.hasPremiumAccess?.()) status.premium = true;
     if (isLoggedIn && whatsNew) status.whatsNew = { ...whatsNew };
     if (isLoggedIn && account) status.historyKey = require('node:crypto').createHash('sha256')
         .update(String(account).trim().toLowerCase()).digest('hex');
@@ -363,6 +368,7 @@ function sendStations(stations) {
         stationId: s.stationId,
         name: s.name,
         isShuffle: isShuffleStation(s),
+        ...(isShuffleStation(s) && Array.isArray(s.shuffleStationIds) ? { shuffleStationIds: s.shuffleStationIds } : {}),
         canShuffleStation: s.canShuffleStation !== false,
         type: 'station',
         image: PandoraAPI.getHighResArt(s.art),
@@ -384,9 +390,9 @@ function getCurrentState() {
         playbackGeneration,
         onDemand: !!catalogSession,
         catalogCanSeek: !!track?.interactions?.includes('SEEK'),
-        catalogCanSkip: !!catalogSession && catalogSession.position + 1 < catalogSession.selection.ids.length &&
-            !!track?.interactions?.includes('SKIP'),
+        ...queueState(),
         isShuffle: !!activeMix || isShuffleStation(currentStation),
+        shuffleMix: activeMix ? { name: activeMix.name, ids: activeMix.ids, all: activeMix.all } : null,
         stationLoading,
         audioRecovery: audioRecovery?.generation === playbackGeneration,
         stationModes: { ...stationModes, changing: stationModeChange?.generation === playbackGeneration },
@@ -406,7 +412,8 @@ function getCurrentState() {
         feedback: currentFeedback, // Send current feedback to UI
         trackIndex: catalogSession?.position ?? currentTrackIndex,
         playlistLength: catalogSession?.selection.ids.length ?? currentPlaylist.length,
-        history: songHistory.slice(-20) // Send last 20 played
+        // Recently played excludes the current song in the renderer.
+        history: songHistory.slice(track && songHistory.at(-1)?.trackToken === track.trackToken ? -21 : -20)
     };
 }
 
@@ -424,6 +431,9 @@ function rememberTrack(track) {
     songHistory.push({
         songTitle: track.songTitle,
         stationFeedback: !track.catalogId,
+        catalogId: [track.catalogId, track.pandoraId, String(track.musicId).replace(/^S(\d+)$/, 'TR:$1')]
+            .find(id => /^TR:\d+$/.test(id)) || null,
+        duration: track.trackLength || 0,
         artistName: track.artistName,
         albumTitle: track.albumTitle,
         coverArt: PandoraAPI.getHighResArt(track.albumArt),
@@ -688,11 +698,71 @@ async function continueAfterCatalog(session, track, current) {
     if (current()) await playStation(station.stationId);
 }
 
-async function changeCatalogTrack(action, { id, elapsed } = {}) {
+// Only IDs and display text live in the session queue. Resolve stream rights and
+// audio URLs through the normal Premium selection path at playback time.
+function queueState() {
+    const track = currentPlaylist[currentTrackIndex];
+    return {
+        queue: songQueue.slice(),
+        catalogCanSkip: !!catalogSession && !!track?.interactions?.includes('SKIP') &&
+            (songQueue.length > 0 || catalogSession.position + 1 < catalogSession.selection.ids.length)
+    };
+}
+
+ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
+    if (!isAppRenderer(event) || !api?.hasPremiumAccess?.()) return false;
+    if (action === 'get') return queueState();
+    if (queueAdvance) return false;
+    if (action === 'clear') songQueue.length = 0;
+    else {
+        if (typeof item?.id !== 'string' || !/^TR:\d{1,20}$/.test(item.id)) return false;
+        const index = songQueue.findIndex(song => song.id === item.id);
+        if (action === 'add') {
+            if (index >= 0 || songQueue.length >= 100 || typeof item.title !== 'string') return false;
+            songQueue.push({ id: item.id, title: item.title.slice(0, 240),
+                artist: typeof item.artist === 'string' ? item.artist.slice(0, 240) : '' });
+        } else if (index < 0) return false;
+        else if (action === 'remove') songQueue.splice(index, 1);
+        else if (action === 'play') return playQueued(songQueue[index]);
+        else {
+            const offset = action === 'up' ? -1 : action === 'down' ? 1 : 0;
+            if (!offset || index + offset < 0 || index + offset >= songQueue.length) return false;
+            songQueue.splice(index + offset, 0, songQueue.splice(index, 1)[0]);
+        }
+    }
+    // Editing the list should never reload, seek or resume the current audio.
+    sendToUI('UI:PLAYER_STATE', queueState());
+    return true;
+});
+
+async function playQueued(item, position = {}) {
+    if (queueAdvance || stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
+    const revision = ++selectionRevision;
+    const generation = playbackGeneration;
+    queueAdvance = item;
+    try {
+        const result = await changeCatalogTrack('select', { id: item.id, queued: item,
+            elapsed: position.elapsed, natural: position.natural === true });
+        if (!result.success && position.natural && playbackGeneration === generation &&
+            selectionRevision === revision && !isPaused) {
+            // A failed lookup happened before any audio was replaced.
+            isPaused = true;
+            sendPlayerState({ ...getCurrentState(), pausePlayback: true });
+        }
+        return result.success;
+    } finally {
+        if (queueAdvance === item) queueAdvance = null;
+    }
+}
+
+async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {}) {
     const requestRevision = selectionRevision;
+    const initialGeneration = playbackGeneration;
+    const initialPause = pauseRevision;
     let requestedSelection;
     if (action === 'select') {
-        const selected = () => requestRevision === selectionRevision;
+        const selected = () => requestRevision === selectionRevision &&
+            (!queued || (playbackGeneration === initialGeneration && pauseRevision === initialPause));
         try {
             requestedSelection = await api.catalog.selection(id, selected);
         } catch (error) {
@@ -727,7 +797,10 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
         let resumeAt = 0;
         if (action === 'select') {
             selection = requestedSelection;
-            if (wasPlaying && previous) await pauseCatalog(elapsed);
+            if (previous && natural) {
+                await api.catalog.event(previous.selection, oldTrack, 'ended', elapsed ?? previous.elapsed, isCurrent);
+                previous.finished = true;
+            } else if (wasPlaying && previous) await pauseCatalog(elapsed);
             else if (wasPlaying && currentStation && oldTrack?.trackToken) {
                 await api.playbackPaused(currentStation.stationId, oldTrack.trackToken);
             }
@@ -764,6 +837,7 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
         const returnStation = previous?.returnStation || (currentStation && {
             id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation)
         });
+        if (queued && songQueue.includes(queued)) songQueue.splice(songQueue.indexOf(queued), 1);
         catalogSession = { selection, position, elapsed: resumeAt, finished: false, returnStation };
         activeMix = null;
         currentStation = null;
@@ -1070,7 +1144,7 @@ async function advanceTrack(generation, requestedPauseRevision) {
     return getCurrentState();
 }
 
-// Modes are loaded only when the expanded song/history view requests them.
+// Only Radio Home and the expanded player request modes for the current station.
 async function loadStationModes(stationId) {
     if (!currentStation || activeMix || isShuffleStation(currentStation) || stationId !== currentStation.stationId || stationLoading || streamReclaimed) {
         return { success: false };
@@ -1495,6 +1569,7 @@ ipcMain.handle('AUTH:LOGOUT', async () => {
     streamReclaimed = false;
     isPaused = true;
     songHistory = [];
+    songQueue.length = 0;
     currentTrackIndex = -1;
     sendPlayerState(getCurrentState());
 
@@ -1514,6 +1589,12 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
             // A delayed audio error/end event must not advance a different song.
             if (value && (value.trackToken !== currentPlaylist[currentTrackIndex]?.trackToken ||
                 value.playbackGeneration !== playbackGeneration)) return getCurrentState();
+            if (songQueue.length && api?.hasPremiumAccess?.() && !stationModeChange) {
+                if (catalogSession && !value?.natural && !currentPlaylist[currentTrackIndex]?.interactions?.includes('SKIP')) {
+                    return { success: false };
+                }
+                return { success: await playQueued(songQueue[0], value) };
+            }
             if (catalogSession) return changeCatalogTrack(value?.natural ? 'ended' : 'next', value);
             return await skipTrack();
         case 'prev':
@@ -1721,7 +1802,7 @@ async function playShuffle(expectedPause = null) {
     if (saved && ['all','custom'].includes(saved.mode)) {
         ++selectionRevision;
         sendToUI('UI:LOADING', { isLoading:false });
-        const mix = { ids:saved.ids, all:saved.mode === 'all', bag:[] };
+        const mix = { ids:saved.ids, all:saved.mode === 'all', name:saved.activePreset, bag:[] };
         const id = nextMixStation(mix);
         if (!id) return { error:'No eligible stations. Open Edit mix on the Shuffle Stations card.' };
         return playStation(id, null, mix);

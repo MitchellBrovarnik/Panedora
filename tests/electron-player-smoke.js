@@ -1738,6 +1738,29 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.getElementById('update-banner').hidden"), true, 'Renderer reload respects the update choice');
     assert.equal(calls.filter(c => c.host === 'api.github.com').length, 2, 'Reloads and station changes do not bypass the daily deadline');
 
+    // Exercise the opt-in view with the real preload, renderer and Shuffle fixture.
+    await run(`renderPage('settings');
+        document.getElementById('home-layout').click();
+        document.querySelector('#home-layout-menu [value="radio"]').click();
+        renderPage('home')`);
+    await waitFor(() => run("!!document.getElementById('radio-mix')"), 'Radio Home mix picker');
+    assert.equal(await run("document.querySelector('.radio-feature h1').textContent"), 'Shuffle Stations');
+    assert.equal(await run(`(() => {
+        const sleeve = document.querySelector('.radio-sleeve');
+        const playing = AppState.playerState.isPlaying;
+        updatePlayerUI({ isPlaying: !playing });
+        updatePlayerUI({ isPlaying: playing });
+        return sleeve.isConnected && sleeve.getBoundingClientRect().width > 80;
+    })()`), true, 'Pause and resume preserve the station sleeve');
+    await capture('radio-home');
+    await run("document.querySelector('.radio-sleeve').click()");
+    assert.equal(await run("AppState.currentPage"), 'nowplaying');
+    assert.equal(await run("document.getElementById('np-source').textContent"), 'Shuffle Stations');
+    assert.doesNotMatch(await run("document.querySelector('.np-toolbar').textContent"), /now playing/i);
+    await capture('radio-player');
+    await run("localStorage.removeItem('panedora-home-layout'); document.getElementById('np-back-btn').click()");
+    assert.equal(await run("!!document.getElementById('home-recent')"), true);
+
     // Capture the real mini-player renderer with sample details for the website.
     // A separate session keeps these previews away from the playback fixtures.
     const previewRoot = path.join(__dirname, '..');

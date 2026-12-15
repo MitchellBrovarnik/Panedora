@@ -1976,3 +1976,62 @@ test('mix editing rejects invalid station selections and imports only known ids'
     s.api.getShuffleStation = async () => ({shuffleStationIds:['station-1','absent']});
     assert.deepEqual(Array.from(await s.handlers.get('MIX:IMPORT')(event)),['station-1']);
 });
+
+test('Premium queue edits keep playback intact and advance once per natural end before after-playback', async () => {
+    const s = catalogPlayer();
+    const queue = (action, id) => s.handlers.get('CONTENT:QUEUE')({ sender: s.window.webContents }, action, { id, title: id });
+    await s.select('catalog-track:TR:21');
+    const first = { ...s.position(180), natural: true };
+    assert.equal(queue('add', 'TR:22'), true);
+    assert.equal(queue('add', 'TR:22'), false);
+    assert.equal(queue('add', 'TR:23'), true);
+    assert.equal(queue('up', 'TR:23'), true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:21');
+    assert.equal(s.getCurrentState().catalogCanSkip, true);
+    assert.deepEqual(s.calls, []);
+    await Promise.all([s.command('next', first), s.command('next', first)]);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    assert.equal(s.getCurrentState().trackToken, 'TR:23');
+    await s.command('next', first);
+    assert.equal(s.getCurrentState().queue.length, 1);
+    await s.command('next', { ...s.position(150), natural: true });
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().queue.length, 0);
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    await s.command('next', { ...s.position(190), natural: true });
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.deepEqual(s.calls.map(call => call[0]), ['ended', 'ended', 'ended']);
+});
+
+test('queue accepts only Premium track IDs from the app and clears on sign-out', async () => {
+    const s = catalogPlayer();
+    const edit = s.handlers.get('CONTENT:QUEUE');
+    const sender = { sender: s.window.webContents };
+    const entry = { id: 'TR:46', title: 'Test', audioURL: 'untrusted' };
+    assert.equal(edit({}, 'add', entry), false);
+    assert.equal(edit(sender, 'add', { ...entry, id: 'AL:11' }), false);
+    s.api.hasPremiumAccess = () => false;
+    assert.equal(edit(sender, 'add', entry), false);
+    s.api.hasPremiumAccess = () => true;
+    assert.equal(edit(sender, 'add', entry), true);
+    assert.equal(s.getCurrentState().queue[0].audioURL, undefined);
+    await s.handlers.get('AUTH:LOGOUT')();
+    assert.equal(s.getCurrentState().queue.length, 0);
+});
+
+test('the Premium queue can follow station playback and retains an unavailable track for retry', async () => {
+    const s = catalogPlayer();
+    s.seed([{ ...track(), musicId: 'S42' }]);
+    assert.equal(s.getCurrentState().history[0].catalogId, 'TR:42');
+    const edit = s.handlers.get('CONTENT:QUEUE');
+    edit({ sender: s.window.webContents }, 'add', { id: 'TR:33', title: 'Test' });
+    const select = s.api.catalog.selection;
+    s.api.catalog.selection = async () => { throw new Error('Unavailable'); };
+    await s.command('next', s.position(10));
+    assert.equal(s.getCurrentState().trackToken, 'track-1');
+    assert.equal(s.getCurrentState().queue.length, 1);
+    s.api.catalog.selection = select;
+    await s.command('next', s.position(20));
+    assert.equal(s.getCurrentState().trackToken, 'TR:33');
+    assert.equal(s.getCurrentState().queue.length, 0);
+});

@@ -77,6 +77,7 @@ function setup(t, { keyboard = false, updates } = {}) {
         window.api['on' + name] = listener => { events[name] = listener; };
     }
     window.eval(fs.readFileSync(path.join(root, 'components.js'), 'utf8') + '\n' +
+        fs.readFileSync(path.join(root, 'radio-home.js'), 'utf8') + '\n' +
         fs.readFileSync(path.join(root, 'renderer.js'), 'utf8') + `
         document.removeEventListener('DOMContentLoaded', init);
         window.testUI = { state: AppState, syncLyrics, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
@@ -1475,4 +1476,115 @@ test('untimed lyrics are labeled, escaped and readable without highlighting', as
     assert.equal(content.querySelector('.lyrics-plain').textContent, 'Text <br>\nMore text');
     assert.equal(content.querySelector('br'), null);
     assert.equal(content.querySelector('.active'), null);
+});
+
+function radioHome(t) {
+    const s = setup(t);
+    const { window, ui, events } = s;
+    const stations = Array.from({ length: 12 }, (_, i) => ({
+        id: 'station-' + i, stationId: 'station-' + i, name: 'Station ' + i, image: 'https://fixture.invalid/' + i
+    }));
+    const choose = selector => window.document.querySelector(selector);
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [{ name: 'Focus', ids: ['station-1'] }] });
+    window.api.content.queue = async (action, item) => { if (action !== 'get') s.calls.push([action, item.id]); };
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'first' });
+    events.Collection(stations);
+    assert.ok(s.node('home-recent'));
+    ui.render('settings');
+    s.node('home-layout').click();
+    choose('#home-layout-menu [value=radio]').click();
+    ui.render('home');
+    return { ...s, choose, stations };
+}
+
+test('Radio keeps the sleeve and tuning menu on pause and opens the windowed player without toggling playback', async t => {
+    const { ui, choose, node, calls, window } = radioHome(t);
+    await tick();
+    const sleeve = choose('.radio-sleeve');
+    assert.ok(sleeve);
+    assert.equal(choose('.radio-action').textContent.trim(), 'Open player');
+    node('np-mode-select').click();
+    ui.update({ isPlaying: false });
+    assert.equal(choose('.radio-sleeve'), sleeve);
+    assert.equal(node('np-mode-menu').hidden, false);
+    assert.equal(choose('.radio-live span').textContent, 'Paused');
+    const count = calls.length;
+    sleeve.click();
+    assert.ok(choose('.radio-player'));
+    assert.doesNotMatch(choose('.np-toolbar').textContent, /now playing/i);
+    assert.equal(ui.state.playerState.isPlaying, false);
+    assert.equal(calls.slice(count).some(([action]) => action === 'play'), false);
+    node('np-back-btn').click();
+    assert.ok(node('radio-home'));
+    ui.render('settings');
+    node('home-layout').click();
+    choose('#home-layout-menu [value=classic]').click();
+    ui.render('home');
+    assert.ok(node('home-recent'));
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'classic');
+});
+
+test('Radio limits Jump back in, isolates pins by account and preserves player history with Play again off', async t => {
+    const { ui, choose, node, events, window, calls } = radioHome(t);
+    const many = selector => window.document.querySelectorAll(selector);
+    const history = Array.from({ length: 20 }, (_, i) => ({ songTitle: 'Last ' + i, trackToken: 't' + i, catalogId: 'TR:' + i }));
+    ui.update({ history: history.concat({ trackToken: 'current', catalogId: 'TR:44' }) });
+    assert.equal(many('.radio-tile').length, 8);
+    assert.equal(many('.radio-song').length, 4);
+    choose('.radio-song .queue-add').click();
+    assert.deepEqual(calls.at(-1), ['add', 'TR:19']);
+    many('.radio-tile .radio-pin')[2].click();
+    assert.equal(choose('.radio-tile').dataset.id, 'station-3');
+    ui.render('settings');
+    node('home-history').click();
+    ui.render('home');
+    assert.equal(many('.radio-tile').length, 8);
+    assert.equal(choose('.radio-recent').hidden, true);
+    choose('.radio-sleeve').click();
+    assert.equal(many('.np-history .history-item').length, 20);
+    assert.equal(many('.np-history .queue-add').length, 20);
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    assert.equal(choose('.radio-tile').dataset.id, 'station-0');
+    assert.equal(node('queue-button'), null);
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'first' });
+    assert.equal(choose('.radio-tile').dataset.id, 'station-3');
+});
+
+test('Radio mix selector saves for the next shuffle and the editor filters without dropping other selections', async t => {
+    const { ui, choose, node, window, calls } = radioHome(t);
+    await tick();
+    let saved;
+    window.api.content.saveMix = async value => { saved = value; return true; };
+    window.api.content.getMix = async () => saved;
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value="preset:Focus"]').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Focus');
+    assert.equal(node('radio-mix').value, 'preset:Focus');
+    assert.equal(calls.some(([kind]) => kind === 'play'), false);
+    choose('.radio-edit').click();
+    await tick();
+    assert.equal(choose('.mix-presets select').value, 'Focus');
+    assert.ok(choose('.mix-options img'));
+    node('mix-filter').value = 'Station 3';
+    node('mix-filter').dispatchEvent(new window.Event('input'));
+    node('mix-all').click();
+    assert.equal(window.document.querySelectorAll('.mix-options input:checked').length, 2);
+    ui.update({ isShuffle: true, shuffleMix: { name: 'Focus', ids: ['station-1'], all: false } });
+    assert.equal(choose('.radio-feature h1').textContent, 'Shuffle Stations');
+    assert.equal(node('np-station-tuning').hidden, true);
+    assert.equal(choose('.radio-play-mix').title, 'New local mix');
+});
+
+test('the Premium Search queue button never activates the parent song or starts radio', t => {
+    const { choose, ui, calls, window } = radioHome(t);
+    window.api.content.playItem = async () => { calls.push(['play']); };
+    ui.state.searchResults = { onDemand: true, songs: [{ id: 'TR:41', title: 'Thunder', artist: 'Imagine Dragons' }] };
+    ui.render('search');
+    choose('.track-row .queue-add').click();
+    assert.deepEqual(calls.at(-1), ['add', 'TR:41']);
+    ui.update({ queue: [{ id: 'TR:41', title: 'Thunder' }] });
+    assert.equal(choose('.queue-add').getAttribute('aria-pressed'), 'true');
+    choose('#queue-button').click();
+    assert.match(choose('#song-queue ol').textContent, /Thunder/);
 });

@@ -11,7 +11,10 @@ const renderer = read('renderer.js').replace("document.addEventListener('DOMCont
 const app = clean(banner + ['components.js', 'visualizer.js'].map(file => read(file)).join('\n') + '\n' + renderer);
 const css = clean(banner + read('styles.css').replace("url('assets/InterVariable.woff2')", "url('../assets/InterVariable.woff2')"));
 const revision = crypto.createHash('sha256').update(app + css + read('docs/demo/demo.js') + read('docs/demo/demo.css')).digest('hex').slice(0, 10);
+// The silent sample has no account, station modes, queue or saved mixes. Keep its Classic home.
 let html = read('index.html')
+    .replace('    <link rel="stylesheet" href="radio-home.css">\n', '')
+    .replace('    <script src="radio-home.js"></script>\n', '')
     .replace(/<meta http-equiv="Content-Security-Policy"\s+content="[^"]*">/, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">`)
     .replace('<title>Panedora</title>', '<meta name="robots" content="noindex">\n    <title>Panedora interactive demo — no audio</title>')
     .replace('<link rel="stylesheet" href="styles.css">', `<link rel="stylesheet" href="app.css?v=${revision}">\n    <link rel="stylesheet" href="demo.css?v=${revision}">`)
