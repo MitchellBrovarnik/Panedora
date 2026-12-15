@@ -1477,8 +1477,8 @@ async function editLocalMix() {
     const description = find('#mix-source-description');
     const sourceDescriptions = {
         pandora: 'Plays your Pandora account’s Shuffle station. Edit that mix on Pandora.',
-        all: 'Plays one song from every eligible station in your library each round on this device.',
-        custom: 'Plays one song from each selected station per round. Custom mixes are saved on this device.'
+        all: 'Plays one song from every eligible station per round, using My Station mode.',
+        custom: 'Plays one song from each selected station per round, using My Station mode. Mixes are saved on this device.'
     };
     const boxes = [];
     for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)

@@ -1734,6 +1734,69 @@ test('local shuffle cycles eligible stations without changing Pandora Shuffle, a
     assert.equal(s.getCurrentState().trackToken,'station-1-next');
 });
 
+test('local shuffle resets a tuned station and discards its old queue before playing', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'] }) });
+    const modeByStation = new Map([['station-1', 5], ['station-2', 0]]);
+    const operations = [];
+    s.api.getPlaylist = async (id, start) => {
+        operations.push(['playlist', id, start]);
+        const token = modeByStation.get(id) ? 'artist-only' : id + '-my-station';
+        return { tracks: [track(0, token)] };
+    };
+    s.api.getStationModes = async id => modes(modeByStation.get(id));
+    s.api.setStationMode = async (id, mode) => {
+        operations.push(['mode', id, mode]);
+        modeByStation.set(id, mode);
+        return modes(mode);
+    };
+
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await s.skipTrack();
+
+    assert.deepEqual(operations.filter(call => call[1] === 'station-1'), [
+        ['playlist', 'station-1', true], ['mode', 'station-1', 0], ['playlist', 'station-1', false]
+    ]);
+    assert.deepEqual(operations.filter(call => call[1] === 'station-2'), [['playlist', 'station-2', true]]);
+    assert.deepEqual(s.started.map(([, token]) => token).sort(), ['station-1-my-station', 'station-2-my-station']);
+});
+
+test('local shuffle waits for confirmation of My Station, while direct playback can use Artist Only', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'] }) });
+    s.api.getPlaylist = async () => ({ tracks: [track(0, 'artist-only')] });
+    s.api.getStationModes = async () => modes(5);
+    s.api.setStationMode = async () => modes(0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.deepEqual(s.started, []);
+    assert.ok(s.messages.some(message => message.name === 'UI:ERROR' && /My Station/.test(message.data.message)));
+
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.deepEqual(s.started, [['station-1', 'artist-only']]);
+});
+
+test('taking over a local shuffle stream checks the mode before starting audio', async () => {
+    const s = setup({ getLocalMix: () => ({ mode: 'all' }) });
+    let activeMode = 5;
+    s.api.getPlaylist = async () => {
+        if (!s.calls.some(call => call[0] === 'resume' && call[1] === true)) return { streamConflict: true };
+        return { tracks: [track(0, activeMode ? 'artist-only' : 'my-station')] };
+    };
+    s.api.getStationModes = async () => modes(activeMode);
+    s.api.setStationMode = async (_id, mode) => {
+        activeMode = mode;
+        return modes(mode);
+    };
+    const pending = s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await tick();
+    assert.equal(s.prompts.length, 1);
+    assert.deepEqual(s.started, []);
+    s.prompts[0].choose(true);
+    await pending;
+    assert.equal(s.getCurrentState().trackToken, 'my-station');
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
     const s = setup({setLocalMix: () => true});
     const event = {sender:s.window.webContents};

@@ -42,6 +42,7 @@ let diagnostics = null;
 
 const APPEARANCE_STATUSES = new Set(['saved', 'missing', 'invalid', 'unavailable']);
 const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
+const MY_STATION_MODE_ID = 0;
 
 // Current state
 let currentStations = [];
@@ -463,7 +464,7 @@ function showStreamConflict(stationId, generation = playbackGeneration) {
                 sendToUI('UI:ERROR', { message: resumed.error });
                 return;
             }
-            const result = await api.getPlaylist(stationId, true);
+            const result = await getStationStartPlaylist(stationId, generation);
             if (generation !== playbackGeneration) return;
             if (result.streamConflict || result.error || !result.tracks?.length) {
                 sendToUI('UI:ERROR', { message: result.error || 'No tracks available. Please try playing the station again.' });
@@ -787,6 +788,33 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
     }
 }
 
+async function getStationStartPlaylist(stationId, generation, startingAtTrackId = null) {
+    const localShuffle = !!activeMix;
+    const isCurrent = () => generation === playbackGeneration;
+    // Establish the new station session before checking the mode Pandora kept.
+    const playlist = await api.getPlaylist(stationId, true, startingAtTrackId);
+    if (!localShuffle || !isCurrent() || playlist.error || playlist.streamConflict) return playlist;
+
+    const modes = await api.getStationModes(stationId, { isCurrent });
+    if (!isCurrent() || modes.streamConflict) return modes;
+    if (modes.success && (modes.currentModeId === MY_STATION_MODE_ID ||
+        (!modes.available && modes.currentModeId === null))) return playlist;
+
+    const modeError = { error: 'Could not switch this shuffle station to My Station. Try Play again.' };
+    if (!modes.success || !modes.available ||
+        !modes.modes?.some(mode => mode.id === MY_STATION_MODE_ID && mode.available)) return modeError;
+    const changed = await api.setStationMode(stationId, MY_STATION_MODE_ID, { isCurrent });
+    if (!isCurrent() || changed.streamConflict) return changed;
+    if (!changed.success) return modeError;
+
+    // Use a new fragment from the same session so the old mode's tracks never play.
+    const fresh = await api.getPlaylist(stationId, false);
+    if (!isCurrent() || fresh.error || fresh.streamConflict) return fresh;
+    const confirmed = await api.getStationModes(stationId, { isCurrent });
+    if (!isCurrent() || confirmed.streamConflict) return confirmed;
+    return confirmed.success && confirmed.currentModeId === MY_STATION_MODE_ID ? fresh : modeError;
+}
+
 async function playStation(stationId, startingAtTrackId = null, mix = null) {
     activeMix = mix;
     const generation = ++playbackGeneration;
@@ -817,7 +845,7 @@ async function playStation(stationId, startingAtTrackId = null, mix = null) {
     currentPlaylist = [];
     currentTrackIndex = 0;
     sendPlayerState(getCurrentState());
-    const result = await api.getPlaylist(stationId, true, startingAtTrackId);
+    const result = await getStationStartPlaylist(stationId, generation, startingAtTrackId);
     if (generation !== playbackGeneration) return getCurrentState();
     stationLoading = false;
     if (result.streamConflict) {
