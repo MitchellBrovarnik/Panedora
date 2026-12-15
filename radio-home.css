@@ -391,8 +391,10 @@ body[data-stage] #np-archive { display: none; }
 }
 body:is(.mini-mode, [data-stage]) #queue-button { display: none; }
 @media (max-width: 1060px) {
-    body:not(.mini-mode) .volume-controls:has(#queue-button) { gap: 0; }
-    .volume-controls:has(#queue-button) :is(#lyrics-btn, #mini-player-btn) { margin-right: 0 !important; }
+    body:not(.mini-mode, [data-stage]) .volume-controls:has(#queue-button) { gap: 0; }
+    body:not(.mini-mode, [data-stage]) .volume-controls:has(#queue-button) :is(#lyrics-btn, #mini-player-btn) {
+        margin-right: 0 !important;
+    }
 }
 .track-row:has(.queue-add) { grid-template-columns: 24px minmax(0, 1fr) auto auto auto; }
 .queue-add {
