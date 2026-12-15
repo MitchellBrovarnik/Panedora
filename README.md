@@ -86,7 +86,7 @@ Your selected effect is saved and restored automatically on next launch.
 ### Station Library
 *   **Shuffle Stations.** Choose **Edit mix** on the Shuffle Stations card in Home or Library.
     *   **Pandora Shuffle** plays your usual Pandora mix. Choose it to use the same station selection across devices. Edit that selection in Pandora.
-    *   **Custom · Local** lets you save separate mixes like *Focus* and *Weekend* on this device without changing your Pandora mix. Pick stations, use **Select all** for every eligible station, or start with **Copy from Pandora** when available. Signing out clears local mixes.
+    *   **Custom · Local** lets you save separate mixes like *Focus* and *Weekend* on this device without changing your Pandora mix. Pick stations, use **Select all** for every eligible station, or start with **Copy from Pandora** when available. Your mixes and last selection return when you sign back in with the same account on this device.
 
         Panedora plays one song from each selected station per round in **My Station** mode. Switching stations can take a moment. Open a station directly and Panedora restores its previous mode, such as **Artist Only**, if still available.
 *   **Home Screen:** Displays a time-aware greeting ("Good Morning", "Good Afternoon", "Good Evening") and organizes your stations into two grids: "Jump Back In" (your 6 most recently played) and "More from Your Collection" (the next 6 by recency).

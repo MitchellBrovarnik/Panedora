@@ -23,13 +23,26 @@ const defaultConfig = {
     listenerId: null
 };
 
+// Match listening history's account key without keeping a login email after sign-out.
+function localMixKey(email) {
+    const account = typeof email === 'string' && email.trim().toLowerCase();
+    return account ? crypto.createHash('sha256').update(account).digest('hex') : null;
+}
+
 // Read config from file
 function readConfig() {
     try {
         const configPath = getConfigPath();
         if (fs.existsSync(configPath)) {
             const data = fs.readFileSync(configPath, 'utf8');
-            return { ...defaultConfig, ...JSON.parse(data) };
+            const { localMix, ...stored } = JSON.parse(data);
+            // Migrate the old single mix under its original owner on the next config write.
+            const owner = localMixKey(localMix?.account);
+            if (owner && Array.isArray(localMix.ids)) {
+                const { mode, ids, presets, activePreset } = localMix;
+                stored.localMixes = { [owner]: { mode, ids, presets, activePreset }, ...stored.localMixes };
+            }
+            return { ...defaultConfig, ...stored };
         }
     } catch (e) {
         console.error('[Config] Error reading config:', e);
@@ -320,20 +333,21 @@ module.exports = {
     getListenerId: () => getConfig().listenerId,
     setListenerId: (id) => setConfig('listenerId', id),
 
-    // Shuffle is not always returned in Pandora's regular station collection.
-    // Keep only its display/identity data, scoped to the saved account.
+    // Keep each login's local shuffle preferences independent of the current session.
     getLocalMix: () => {
         const stored = getConfig();
-        const account = stored.credentials?.email?.trim().toLowerCase();
-        const mix = stored.localMix;
-        if (!account || account !== mix?.account || !Array.isArray(mix.ids)) return { mode:'pandora', ids:[] };
+        const key = localMixKey(stored.credentials?.email);
+        const mix = key && stored.localMixes?.[key];
+        if (!Array.isArray(mix?.ids)) return { mode:'pandora', ids:[] };
         return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [], activePreset:mix.activePreset };
     },
     setLocalMix: ({ mode, ids, presets, activePreset }) => {
         const stored = getConfig();
-        const account = stored.credentials?.email?.trim().toLowerCase();
-        const next = { ...stored, localMix:{ account, mode, ids, presets, activePreset } };
-        if (!account || !writeConfig(next)) return false;
+        const key = localMixKey(stored.credentials?.email);
+        if (!key) return false;
+        const localMixes = { ...stored.localMixes, [key]: { mode, ids, presets, activePreset } };
+        const next = { ...stored, localMixes };
+        if (!writeConfig(next)) return false;
         configCache = next;
         return true;
     },
@@ -356,6 +370,7 @@ module.exports = {
         configCache = next;
         return true;
     },
+    // Pandora does not always return Shuffle in the regular station collection.
     getRememberedShuffle: () => {
         const stored = getConfig();
         const account = stored.credentials?.email?.trim().toLowerCase();
@@ -408,16 +423,15 @@ module.exports = {
         setConfig('csrfToken', null);
     },
 
-    // Clear all data (logout) — full wipe
+    // Sign out without removing device preferences or account-specific local mixes.
     clearAll: () => {
-        setConfig('credentials', null);
-        setConfig('authToken', null);
-        setConfig('csrfToken', null);
-        setConfig('listenerId', null);
-        setConfig('afterPlayback', null);
-        setConfig('shuffleStation', null);
-        setConfig('localMix', null);
-        setConfig('shuffleReturnModes', null);
-        setConfig('stationRecency', null);
+        configCache = {
+            ...getConfig(), ...defaultConfig,
+            afterPlayback: null,
+            shuffleStation: null,
+            shuffleReturnModes: null,
+            stationRecency: null
+        };
+        writeConfig(configCache);
     }
 };

@@ -12,7 +12,9 @@ function setup(t) {
         app: { getPath: () => directory },
         safeStorage: { isEncryptionAvailable: () => false }
     };
-    return () => loadModule(path.join(__dirname, '..', 'config.js'), { electron });
+    const reopen = () => loadModule(path.join(__dirname, '..', 'config.js'), { electron });
+    reopen.file = path.join(directory, 'panedora-config.json');
+    return reopen;
 }
 
 test('the installed version survives restart and sign-out without marking an empty profile as an upgrade', t => {
@@ -103,16 +105,82 @@ test('station recency survives restart, stays account-specific and forgets remov
     assert.equal(Object.keys(reopen().getStationRecency()).length, 0);
 });
 
-test('saved mixes stay with the current account', t => {
+test('sign-out keeps local mixes and the active preset but clears login data', t => {
     const reopen = setup(t);
     const cfg = reopen();
-    cfg.setCredentials('one@example.invalid','fixture');
-    assert.ok(cfg.setLocalMix({mode:'custom',ids:['A'],presets:[{name:'Study',ids:['A']}],activePreset:'Study'}));
-    const restored = reopen().getLocalMix();
-    assert.equal(restored.presets[0].name,'Study');
-    assert.equal(restored.activePreset,'Study');
+    const mix = {
+        mode: 'custom', ids: ['A', 'B'], activePreset: 'Study',
+        presets: [{ name: 'Study', ids: ['A', 'B'] }, { name: 'Weekend', ids: ['C'] }]
+    };
+    cfg.setCredentials('One@Example.invalid', 'fixture');
+    cfg.setAuthToken('fixture-auth');
+    cfg.setCsrfToken('fixture-csrf');
+    cfg.setListenerId('fixture-listener');
+    assert.equal(cfg.setLocalMix(mix), true);
+    assert.deepEqual(structuredClone(reopen().getLocalMix()), mix);
     cfg.clearAll();
-    assert.equal(reopen().getLocalMix().mode,'pandora');
+    const signedOut = reopen();
+    assert.deepEqual(structuredClone(signedOut.getLocalMix()), { mode: 'pandora', ids: [] });
+    assert.equal(signedOut.setLocalMix(mix), false);
+    const disk = fs.readFileSync(reopen.file, 'utf8');
+    assert.doesNotMatch(disk, /one@example\.invalid/i);
+    const stored = JSON.parse(disk);
+    for (const key of ['credentials', 'authToken', 'csrfToken', 'listenerId']) {
+        assert.equal(stored[key], null);
+    }
+    signedOut.setCredentials(' one@example.invalid ', 'new-password');
+    assert.deepEqual(structuredClone(signedOut.getLocalMix()), mix);
+});
+
+test('switching accounts preserves independent shuffle sources, selections and deletions', t => {
+    const reopen = setup(t);
+    const cfg = reopen();
+    const first = { mode: 'custom', ids: ['A'], presets: [], activePreset: null };
+    const second = { mode: 'pandora', ids: ['B'], presets: [{ name: 'Study', ids: ['B'] }], activePreset: null };
+    cfg.setCredentials('one@example.invalid', 'fixture');
+    cfg.setLocalMix({ ...first, presets: [{ name: 'Study', ids: ['A'] }], activePreset: 'Study' });
+    cfg.setLocalMix(first);
+    cfg.clearAll();
+    cfg.setCredentials('two@example.invalid', 'fixture');
+    assert.deepEqual(structuredClone(cfg.getLocalMix()), { mode: 'pandora', ids: [] });
+    cfg.setLocalMix(second);
+    cfg.clearAll();
+    const restarted = reopen();
+    restarted.setCredentials('one@example.invalid', 'fixture');
+    assert.deepEqual(structuredClone(restarted.getLocalMix()), first);
+    restarted.clearAll();
+    restarted.setCredentials('two@example.invalid', 'fixture');
+    assert.deepEqual(structuredClone(restarted.getLocalMix()), second);
+});
+
+test('the first sign-out after upgrading preserves existing mixes without saving them again', t => {
+    const reopen = setup(t);
+    const account = 'original@example.invalid';
+    const mix = { mode: 'custom', ids: ['A'], presets: [{ name: 'Study', ids: ['A'] }], activePreset: 'Study' };
+    fs.writeFileSync(reopen.file, JSON.stringify({ credentials: { email: account }, localMix: { account, ...mix } }));
+    const cfg = reopen();
+    assert.deepEqual(structuredClone(cfg.getLocalMix()), mix);
+    cfg.clearAll();
+    assert.doesNotMatch(fs.readFileSync(reopen.file, 'utf8'), /original@example\.invalid/);
+    const next = reopen();
+    next.setCredentials('other@example.invalid', 'fixture');
+    assert.equal(next.getLocalMix().mode, 'pandora');
+    next.setLocalMix({ mode: 'custom', ids: ['B'], presets: [], activePreset: null });
+    next.clearAll();
+    next.setCredentials(account, 'fixture');
+    assert.deepEqual(structuredClone(next.getLocalMix()), mix);
+});
+
+test('upgrading never assigns a previous login’s mix to the current account', t => {
+    const reopen = setup(t);
+    const localMix = { account: 'one@example.invalid', mode: 'custom', ids: ['A'] };
+    fs.writeFileSync(reopen.file, JSON.stringify({ credentials: { email: 'two@example.invalid' }, localMix }));
+    const cfg = reopen();
+    assert.deepEqual(structuredClone(cfg.getLocalMix()), { mode: 'pandora', ids: [] });
+    cfg.clearAll();
+    const restored = reopen();
+    restored.setCredentials(localMix.account, 'fixture');
+    assert.deepEqual(Array.from(restored.getLocalMix().ids), ['A']);
 });
 
 test('a tune retained for shuffle can be recovered after restart by the same account', t => {
