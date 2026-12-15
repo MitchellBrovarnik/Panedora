@@ -121,8 +121,9 @@ function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
         menu.hidden = !open;
         trigger.setAttribute('aria-expanded', String(open));
         if (open) {
+            // The menu positioner scrolls the focused option into its available height.
+            selected.focus({ preventScroll: true });
             positionMenu?.();
-            if (!menu.hidden) selected.focus({ preventScroll: true });
         }
     };
     const close = () => {
@@ -1501,6 +1502,7 @@ async function editLocalMix(fresh = false) {
         custom: 'Plays one song from each selected station per round, using My Station mode. Mixes are saved on this device.'
     };
     const boxes = [];
+    const list = find('.mix-options');
     for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
         .sort((a,b) => a.name.localeCompare(b.name))) {
         const label = document.createElement('label');
@@ -1515,11 +1517,20 @@ async function editLocalMix(fresh = false) {
             label.append(image);
         }
         label.append(station.name);
-        find('.mix-options').append(label);
+        list.append(label);
     }
+    const empty = document.createElement('span');
+    empty.textContent = boxes.length ? 'No matching stations.' : 'No stations available for Shuffle.';
+    empty.hidden = !!boxes.length;
+    list.append(empty);
     find('#mix-filter').oninput = event => {
         const query = event.target.value.trim().toLowerCase();
+        // Keep the centered dialog and search field still as results shrink.
+        if (!query) list.style.height = '';
+        else if (!list.style.height) list.style.height = list.getBoundingClientRect().height + 'px';
         for (const box of boxes) box.parentElement.hidden = !box.parentElement.textContent.toLowerCase().includes(query);
+        list.scrollTop = 0;
+        empty.hidden = boxes.some(box => !box.parentElement.hidden);
         find('#mix-all').textContent = query ? 'Select matches' : 'Select all';
         find('#mix-none').textContent = query ? 'Clear matches' : 'Clear selection';
     };

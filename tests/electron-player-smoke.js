@@ -1756,19 +1756,42 @@ app.whenReady().then(async () => {
     const radioSize = win.getSize();
     win.setSize(900, 600);
     await waitFor(() => run('innerHeight <= 600'), 'compact desktop window');
-    await run("document.querySelector('.radio-edit').click()");
-    await waitFor(() => run("!!document.querySelector('#mix-editor[open]')"), 'Radio mix editor');
+    assert.equal(await run(`(() => {
+        const home = document.getElementById('radio-home');
+        const saved = home.mix;
+        const presets = Array.from({ length: 50 }, (_, i) => ({ name: 'Mix ' + i, ids: ['fixture-station'] }));
+        home.mix = { mode: 'custom', ids: presets[49].ids, activePreset: presets[49].name, presets };
+        window.RadioHome.sync();
+        document.getElementById('radio-mix').click();
+        const menu = document.getElementById('radio-mix-menu');
+        const selected = menu.querySelector('[aria-selected=true]');
+        const visible = selected === document.activeElement && menu.scrollTop > 0 &&
+            selected.getBoundingClientRect().bottom <= menu.getBoundingClientRect().bottom + 1;
+        home.mix = saved;
+        window.RadioHome.sync();
+        return visible;
+    })()`), true, 'a long mix menu opens with the active mix in view');
+    await run(`(async () => {
+        const saved = AppState.stations;
+        AppState.stations = Array.from({ length: 250 }, (_, i) => ({ name: 'Station ' + i, stationId: String(i) }));
+        try { await editLocalMix(); }
+        finally { AppState.stations = saved; }
+    })()`);
     assert.equal(await run(`(() => {
         const editor = document.getElementById('mix-editor');
         const source = editor.querySelector('select');
         source.value = 'custom';
         source.dispatchEvent(new Event('change', { bubbles: true }));
         const list = editor.querySelector('.mix-options');
-        // Exercise a full list even with a small fixture collection.
-        for (let i = 0; i < 18; i++) list.append(list.firstElementChild.cloneNode(true));
-        return editor.scrollHeight <= editor.clientHeight + 1 && list.scrollHeight > list.clientHeight &&
+        const filter = document.getElementById('mix-filter');
+        const top = filter.getBoundingClientRect().top;
+        const fits = editor.scrollHeight <= editor.clientHeight + 1 && list.scrollHeight > list.clientHeight &&
             document.querySelector('#mix-play').getBoundingClientRect().bottom <= innerHeight;
-    })()`), true, 'only the stations scroll at minimum window height');
+        filter.value = 'Station 233';
+        filter.dispatchEvent(new Event('input'));
+        return fits && list.querySelectorAll('label:not([hidden])').length === 1 &&
+            Math.abs(filter.getBoundingClientRect().top - top) < 1;
+    })()`), true, 'filtering leaves the field and actions in place at minimum window height');
     await run("document.getElementById('mix-cancel').click()");
     win.setSize(...radioSize);
     await waitFor(() => run("!document.querySelector('#mix-editor')"), 'mix editor closes');

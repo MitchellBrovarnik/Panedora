@@ -120,8 +120,9 @@ function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
         menu.hidden = !open;
         trigger.setAttribute('aria-expanded', String(open));
         if (open) {
+            // The menu positioner scrolls the focused option into its available height.
+            selected.focus({ preventScroll: true });
             positionMenu?.();
-            if (!menu.hidden) selected.focus({ preventScroll: true });
         }
     };
     const close = () => {
