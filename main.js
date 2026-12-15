@@ -464,7 +464,7 @@ function showStreamConflict(stationId, generation = playbackGeneration) {
                 sendToUI('UI:ERROR', { message: resumed.error });
                 return;
             }
-            const result = await getStationStartPlaylist(stationId, generation);
+            const result = await getStationPlaylist(stationId, generation, { start: true });
             if (generation !== playbackGeneration) return;
             if (result.streamConflict || result.error || !result.tracks?.length) {
                 sendToUI('UI:ERROR', { message: result.error || 'No tracks available. Please try playing the station again.' });
@@ -792,40 +792,74 @@ function rememberShuffleReturnMode(stationId, modeId) {
     return config.getShuffleReturnMode(stationId) !== null || config.setShuffleReturnMode(stationId, modeId);
 }
 
-async function getStationStartPlaylist(stationId, generation, startingAtTrackId = null) {
+// All local shuffle fragments go through the same check, including refills,
+// expired audio, session renewal and device takeover.
+async function getStationPlaylist(stationId, generation, { start = false, startingAtTrackId = null } = {}) {
     const localShuffle = !!activeMix;
-    const targetMode = localShuffle ? MY_STATION_MODE_ID : config.getShuffleReturnMode(stationId);
+    const restoreMode = start && !localShuffle ? config.getShuffleReturnMode(stationId) : null;
+    const targetMode = localShuffle ? MY_STATION_MODE_ID : restoreMode;
     const isCurrent = () => generation === playbackGeneration;
-    // Establish the new station session before checking the mode Pandora kept.
-    const playlist = await api.getPlaylist(stationId, true, startingAtTrackId);
+    const saveError = { error: 'Could not save the station’s previous tune mode. Try Play again.' };
+
+    // A new session can reset the mode before we can read it back. Preserve
+    // the old choice first, even when this station wasn't open in the UI.
+    let before;
+    if (start && localShuffle) {
+        before = await api.getStationModes(stationId, { isCurrent });
+        if (!isCurrent() || before.streamConflict || before.cancelled) return before;
+        if (before.success && before.currentModeId > MY_STATION_MODE_ID &&
+            !rememberShuffleReturnMode(stationId, before.currentModeId)) return saveError;
+    }
+
+    const playlist = start ? await api.getPlaylist(stationId, true, startingAtTrackId)
+        : await api.getPlaylist(stationId, false);
     if (targetMode === null || !isCurrent() || playlist.error || playlist.streamConflict) return playlist;
 
     const modes = await api.getStationModes(stationId, { isCurrent });
     if (!isCurrent() || modes.streamConflict) return modes;
-    if (modes.success && modes.currentModeId === targetMode) {
-        if (!localShuffle && playlist.tracks?.length) config.setShuffleReturnMode(stationId, null);
-        return playlist;
-    }
-    if (localShuffle && modes.success && !modes.available && modes.currentModeId === null) return playlist;
-
     const modeError = { error: localShuffle ? 'Could not switch this shuffle station to My Station. Try Play again.'
         : 'Could not restore the previous tune mode. Try Play again.' };
     if (!modes.success) return modeError;
-    if (!modes.available || !modes.modes?.some(mode => mode.id === targetMode && mode.available)) {
-        if (localShuffle) return modeError;
-        config.setShuffleReturnMode(stationId, null);
-        sendToUI('UI:ERROR', { message: 'The previous tune mode is no longer available for this station.' });
+    // A station without interactive radio has no tuning to reset. An empty
+    // reply after observing a tuned station isn't proof that it was reset.
+    if (localShuffle && !modes.available && modes.currentModeId === null) {
+        return before?.currentModeId > MY_STATION_MODE_ID ? modeError : playlist;
+    }
+
+    // The first songs may have been picked before the session reset.
+    const alreadyTuned = !before || (before.success && before.currentModeId === targetMode);
+    if (modes.currentModeId === targetMode && alreadyTuned) {
+        if (!localShuffle && playlist.tracks?.length) config.setShuffleReturnMode(stationId, null);
         return playlist;
     }
-    if (localShuffle && !(modes.currentModeId > MY_STATION_MODE_ID &&
-        rememberShuffleReturnMode(stationId, modes.currentModeId))) {
-        return { error: 'Could not save the station’s previous tune mode. Try Play again.' };
-    }
-    const changed = await api.setStationMode(stationId, targetMode, { isCurrent });
-    if (!isCurrent() || changed.streamConflict) return changed;
-    if (!changed.success) return modeError;
 
-    // Use a new fragment from the same session so the old mode's tracks never play.
+    const offersTarget = result => result.available && result.modes?.some(mode => mode.id === targetMode && mode.available);
+    if (modes.currentModeId !== targetMode) {
+        if (!offersTarget(modes)) {
+            if (localShuffle) return modeError;
+            config.setShuffleReturnMode(stationId, null);
+            sendToUI('UI:ERROR', { message: 'The previous tune mode is no longer available for this station.' });
+            return playlist;
+        }
+        if (localShuffle) {
+            // If the current ID disappeared during station start, only change
+            // modes when the prior choice was known before the reset.
+            const prior = modes.currentModeId ?? before?.currentModeId;
+            if (prior == null) return modeError;
+            if (prior > MY_STATION_MODE_ID && !rememberShuffleReturnMode(stationId, prior)) return saveError;
+        }
+        const changed = await api.setStationMode(stationId, targetMode, { isCurrent });
+        if (!isCurrent() || changed.streamConflict || changed.cancelled) return changed;
+        if (!changed.success) {
+            // A lost response is recoverable only if the request was sent and
+            // Pandora independently confirms the mode. Never retry a rejection.
+            if (!changed.modeRequestSent || changed.modes) return modeError;
+            const actual = await api.getStationModes(stationId, { isCurrent });
+            if (!isCurrent() || actual.streamConflict) return actual;
+            if (!actual.success || actual.currentModeId !== targetMode || !offersTarget(actual)) return modeError;
+        }
+    }
+
     const fresh = await api.getPlaylist(stationId, false);
     if (!isCurrent() || fresh.error || fresh.streamConflict) return fresh;
     const confirmed = await api.getStationModes(stationId, { isCurrent });
@@ -872,7 +906,7 @@ async function playStation(stationId, startingAtTrackId = null, mix = null) {
     currentPlaylist = [];
     currentTrackIndex = 0;
     sendPlayerState(getCurrentState());
-    const result = await getStationStartPlaylist(stationId, generation, startingAtTrackId);
+    const result = await getStationPlaylist(stationId, generation, { start: true, startingAtTrackId });
     if (generation !== playbackGeneration) return getCurrentState();
     stationLoading = false;
     if (result.streamConflict) {
@@ -927,7 +961,7 @@ function refillPlaylist(generation = playbackGeneration) {
     playlistRefill = operation;
     operation.promise = (async () => {
         try {
-            const result = await api.getPlaylist(operation.stationId);
+            const result = await getStationPlaylist(operation.stationId, generation);
             if (generation !== playbackGeneration || streamReclaimed) return { tracks: [] };
             if (result.streamConflict) {
                 await showStreamConflict(operation.stationId, generation);
@@ -975,7 +1009,7 @@ function recoverAudio(expected) {
     operation.promise = (async () => {
         try {
             // Continue the selected mode; starting the station again can reset it.
-            const result = await api.getPlaylist(stationId, false);
+            const result = await getStationPlaylist(stationId, operation.generation);
             if (!isCurrent()) return { success: false };
             stationLoading = false;
             if (result.streamConflict) {
@@ -1865,7 +1899,7 @@ app.whenReady().then(() => {
                         const generation = playbackGeneration;
                         const stationId = currentStation.stationId;
                         console.log('[Main] Refreshing playlist for current station...');
-                        const playlistResult = await api.getPlaylist(stationId);
+                        const playlistResult = await getStationPlaylist(stationId, generation);
                         if (generation === playbackGeneration && !streamReclaimed && playlistResult.streamConflict) {
                             await showStreamConflict(stationId, generation);
                         } else if (generation === playbackGeneration && !streamReclaimed && playlistResult.tracks?.length > 0) {

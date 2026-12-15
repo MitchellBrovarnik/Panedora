@@ -2144,6 +2144,10 @@ let immersive = null;
 function refreshImmersive() {
     if (!immersive) return;
     const state = AppState.playerState;
+    if (state.isShuffle) {
+        immersive.station.textContent = 'Shuffle Stations';
+        return;
+    }
     const mode = state.stationModes?.modes?.find(m => m.id === state.stationModes.currentModeId);
     immersive.station.textContent = [state.stationName || state.album || 'Panedora', mode?.name].filter(Boolean).join('  ·  ');
 }

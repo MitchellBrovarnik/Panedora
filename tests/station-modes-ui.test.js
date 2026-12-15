@@ -1331,6 +1331,27 @@ test('history thumbs escape track tokens and the list keeps its scroll position 
     assert.equal(s.window.document.querySelector('.history-list').scrollTop, 120);
 });
 
+test('F11 shows Shuffle Stations across source changes and restores the direct station and mode', async t => {
+    const { window: w, ui, node } = setup(t);
+    const d = w.document;
+    w.api.window.toggleMini = () => {};
+    d.documentElement.requestFullscreen = async () => { d.fullscreenElement = d.documentElement; };
+    d.exitFullscreen = async () => { d.fullscreenElement = null; };
+    ui.update({ isShuffle: true, stationName: 'Alice Merton Radio', stationModes: modes(5) });
+    d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'F11', bubbles: true }));
+    await tick();
+    const label = () => node('stage-nav').querySelector('strong').textContent;
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ stationId: 'station-2', stationName: 'Alessia Cara Radio', stationLoading: true });
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ stationLoading: false, trackToken: 'next', track: 'Next song' });
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ stationId: 'native', stationName: 'QuickMix' });
+    assert.equal(label(), 'Shuffle Stations');
+    ui.update({ isShuffle: false, stationId: 'station-1', stationName: 'Alice Merton Radio', stationModes: modes(5) });
+    assert.equal(label(), 'Alice Merton Radio  ·  Artist Only');
+});
+
 test('F11 keeps playback in one window, opens panels, and restores the prior page', async t => {
     const { window: w, ui, node } = setup(t);
     const d = w.document;
