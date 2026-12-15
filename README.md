@@ -14,12 +14,12 @@ The themed menu shows the modes Pandora makes available for your station and acc
 Panedora is a personal, educational, and experimental project created purely for fun. It was built as a creative exercise to explore modern UI design (Glassmorphism) and Electron-based desktop application development. This project is intended for personal use only and was developed with zero intent to cause harm, bypass security, or interfere with Pandora's business operations. It is shared as a demonstration of UI/UX design and technical integration.
 
 ![App Interface](screenshot.png?v=2)
-*A preview of the Panedora immersive station library.*
+*A preview of the Panedora immersive station library.* [Try the interactive demo](https://panedora.app/#demo-frame)
 
 A premium, immersive Pandora desktop client built with Electron. Panedora features a fully theme-driven Glassmorphism design system, persistent session management, and an enhanced playback experience that goes far beyond the standard Pandora web player.
 
 > [!IMPORTANT]
-> **Pandora Plus or Premium subscription required.** Sign in with an active paid Pandora account.
+> **Pandora Plus or Premium subscription required.** Both plans let you listen to stations. With Premium, you can also play available songs and albums on demand.
 
 > ### A Note to Developers
 > This project is source-available and intended for educational purposes. You are free to explore and learn from the code. However, under the CC BY-NC-ND 4.0 license, you may not distribute modified versions of this software. Additionally, to prevent abuse of the legacy Pandora API, please do not modify or tamper with any of the application's backend logic.
@@ -36,8 +36,9 @@ Panedora is designed to provide the absolute best desktop listening experience f
 
 ### Immersive Glassmorphism Design
 *   **Theme-Driven Aesthetic:** The entire app background, accent colors, glows, and gradients are controlled by CSS custom properties that update at runtime. The look of the app is completely determined by whichever theme you have selected — there is no single fixed color scheme.
-*   **10 Built-In Themes:** Choose from Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, Adaptive (Dynamic), and Adaptive+ (Experimental). Adaptive+ uses the artwork’s dominant color and a second color or shade across the background, sidebar, cards, player, Waves and visualizers. Static keeps the artwork colors without animation. Themes set the app’s background and accent palette.
-*   **Adaptive (Dynamic) Theme.** Panedora samples the current track’s artwork and uses it to update the interface accent as songs change.
+*   **10 Built-In Themes.** In **Settings → Color Theme**, choose Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, or one of two adaptive themes.
+*   **Adaptive (Dynamic).** Keeps the background dark and matches the accent color to the current album cover.
+*   **Adaptive+ (Experimental).** Uses two colors or shades from the cover across the background, sidebar, cards, player, Waves and visualizers. Choose **Static** under **Background Effects** to keep the colors without the animation.
 *   **Frosted Glass Panels:** The side navigation and footer player bar render as floating, translucent islands using `backdrop-filter: blur()` on a fully transparent Electron window.
 *   **Detached Navigation & Player:** The sidebar and footer player render as separate floating panels with gap spacing between them, giving the interface a premium, native-app feel.
 *   **Collapsible Sidebar:** The sidebar collapses into a sleek icon-only view (62px wide) and expands smoothly on hover (250px) to reveal labels, station names, and the sign-out button — maximizing content space at all times.
@@ -45,7 +46,7 @@ Panedora is designed to provide the absolute best desktop listening experience f
 *   **Custom Frameless Window:** The application runs as a fully frameless, transparent Electron window with a custom drag-region title bar and standard minimize/maximize/close controls.
 
 ### Background Effects
-The Settings page lets you choose from 10 animated background effects, all of which inherit the active theme's accent color:
+In **Settings → Background Effects**, choose one of nine animations or **Static**. Each uses your theme’s colors.
 *   **Waves**
 *   **Orbs**
 *   **Space**
@@ -83,7 +84,11 @@ Your selected effect is saved and restored automatically on next launch.
 *   **Live Synchronization:** The history list updates in real time as songs change or feedback is toggled, with no manual page refresh required.
 
 ### Station Library
-*   **Shuffle Stations.** Choose **Edit mix** on the Shuffle Stations card in Home or Library. Pandora Shuffle plays your account mix. Custom · Local lets you choose stations and save named mixes on this device. Use **Select all** to include every eligible station. Custom mixes play one song per station in My Station mode and may take longer to load between tracks. Panedora remembers a station’s prior tune mode when shuffle resets it and restores that mode when you open the station directly. Copy from Pandora imports the account selection when available. Edit the account mix on Pandora itself. Signing out of Panedora removes local presets.
+*   **Shuffle Stations.** Choose **Edit mix** on the Shuffle Stations card in Home or Library.
+    *   **Pandora Shuffle** plays your usual Pandora mix. Choose it to use the same station selection across devices. Edit that selection in Pandora.
+    *   **Custom · Local** lets you save separate mixes like *Focus* and *Weekend* on this device without changing your Pandora mix. Pick stations, use **Select all** for every eligible station, or start with **Copy from Pandora** when available. Signing out clears local mixes.
+
+        Panedora plays one song from each selected station per round in **My Station** mode. Switching stations can take a moment. Open a station directly and Panedora restores its previous mode, such as **Artist Only**, if still available.
 *   **Home Screen:** Displays a time-aware greeting ("Good Morning", "Good Afternoon", "Good Evening") and organizes your stations into two grids: "Jump Back In" (your 6 most recently played) and "More from Your Collection" (the next 6 by recency).
 *   **Full Library View:** The Library page shows all your stations sorted alphabetically with a live filter input — type to narrow down results instantly as you type, with a debounced update and preserved cursor position.
 *   **Search.** On Pandora Premium, select a song to play that recording or an album to play its tracks in order. Select an artist to browse their top songs and albums, then choose **Start artist radio** to start their station. On Pandora Plus, selecting an artist starts their station directly. Use **Start radio** on a song result to create a station based on that song.
