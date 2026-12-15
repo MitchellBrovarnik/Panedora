@@ -13,13 +13,13 @@ const css = clean(banner + read('styles.css').replace("url('assets/InterVariable
 const revision = crypto.createHash('sha256').update(app + css + read('docs/demo/demo.js') + read('docs/demo/demo.css')).digest('hex').slice(0, 10);
 let html = read('index.html')
     .replace(/<meta http-equiv="Content-Security-Policy"\s+content="[^"]*">/, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">`)
-    .replace('<title>Panedora</title>', '<title>Panedora interactive demo — no audio</title>')
+    .replace('<title>Panedora</title>', '<meta name="robots" content="noindex">\n    <title>Panedora interactive demo — no audio</title>')
     .replace('<link rel="stylesheet" href="styles.css">', `<link rel="stylesheet" href="app.css?v=${revision}">\n    <link rel="stylesheet" href="demo.css?v=${revision}">`)
     .replace('src="assets/icon.png"', 'src="../assets/panedora-mark.png"')
     .replaceAll('role="progressbar"', 'role="slider" aria-label="Sample song position"')
     .replace(/<div class="titlebar-controls">[\s\S]*?<\/div>\s*<\/div>\s*<div id="bg-effects">/, `<div class="demo-toolbar"><span>Demo · No audio</span><button id="demo-motion" type="button" aria-pressed="false">Pause motion</button><button id="demo-reset" type="button">Reset</button></div></div><div id="bg-effects">`)
     .replace(/<div class="sidebar-logo">([\s\S]*?)<\/div>/, '<button class="sidebar-logo" id="demo-menu" type="button" aria-label="Expand navigation" aria-expanded="false">$1</button>')
-    .replace(/<script src="(?:components|visualizer|renderer)\.js"><\/script>/g, '')
+    .replace(/<script src="(?:components|visualizer|listening-history|renderer)\.js"><\/script>/g, '')
     .replace('</body>', `<script src="app.js?v=${revision}" defer></script>\n    <script src="demo.js?v=${revision}" defer></script>\n</body>`);
 if (html.includes('titlebar-minimize') || renderer.includes("document.addEventListener('DOMContentLoaded', init);")) throw new Error('App markup changed; update the demo adapter.');
 const files = { 'docs/demo/index.html': clean(html), 'docs/demo/app.css': css, 'docs/demo/app.js': app };

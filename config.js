@@ -242,6 +242,19 @@ module.exports = {
     },
 
     getNormalizeVolume: () => getConfig().normalizeVolume === true,
+    getAfterPlayback: () => {
+        const stored = getConfig();
+        return stored.credentials?.email && stored.afterPlayback?.account === stored.credentials.email
+            ? stored.afterPlayback.choice : 'stop';
+    },
+    setAfterPlayback: choice => {
+        const account = getConfig().credentials?.email;
+        if (!account || !['stop','return','radio'].includes(choice)) return false;
+        const next = { ...getConfig(), afterPlayback:{ account, choice } };
+        if (!writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
     setNormalizeVolume: enabled => {
         if (typeof enabled !== 'boolean') return false;
         const next = { ...getConfig(), normalizeVolume: enabled };
@@ -289,6 +302,16 @@ module.exports = {
     },
 
     // Listener ID (user ID)
+    getTrayOptions: () => {
+        const options = getConfig().tray || {};
+        return { close:options.close === true, minimize:options.minimize === true, startHidden:options.startHidden === true };
+    },
+    setTrayOptions: tray => {
+        const next = { ...getConfig(), tray };
+        if (!writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
     getListenerId: () => getConfig().listenerId,
     setListenerId: (id) => setConfig('listenerId', id),
 
@@ -367,6 +390,7 @@ module.exports = {
         setConfig('authToken', null);
         setConfig('csrfToken', null);
         setConfig('listenerId', null);
+        setConfig('afterPlayback', null);
         setConfig('shuffleStation', null);
         setConfig('localMix', null);
         setConfig('stationRecency', null);

@@ -63,8 +63,15 @@ def draw_icon(icon, size):
         gdi32.DeleteDC(dc)
 
 
-handle, path = sys.argv[1:]
+handle, path, *flags = sys.argv[1:]
 hwnd = int(handle)
+if flags == ["--minimized"]:
+    # Native visibility includes a minimized window that is still on the taskbar.
+    user32.IsIconic.argtypes = user32.IsWindowVisible.argtypes = [win.HWND]
+    user32.IsIconic.restype = user32.IsWindowVisible.restype = win.BOOL
+    assert user32.IsIconic(hwnd), "The startup window is not minimized"
+    assert user32.IsWindowVisible(hwnd), "The startup window is hidden from Windows"
+
 ico = Path(path).read_bytes()
 frame_count = struct.unpack_from("<H", ico, 4)[0]
 sizes = {tuple(d or 256 for d in ico[6 + 16*i:8 + 16*i]) for i in range(frame_count)}

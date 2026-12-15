@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFile, execFileSync } = require('node:child_process');
 const { promisify } = require('node:util');
-const { app, BrowserWindow, session, globalShortcut } = require('electron');
+const { app, BrowserWindow, session, globalShortcut, Tray } = require('electron');
 
 app.setPath('userData', fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-shortcuts-test-')));
 app.disableHardwareAcceleration();
@@ -43,17 +43,21 @@ app.whenReady().then(async () => {
     });
     const config = require('../config');
     config.setCredentials('fixture@example.invalid', 'fixture-password');
+    assert.equal(config.setTrayOptions({ startHidden: true, minimize: true, close: true }), true);
     require('../main');
     await waitFor(() => BrowserWindow.getAllWindows().length, 'main window');
     const win = BrowserWindow.getAllWindows()[0];
     const run = script => win.webContents.executeJavaScript(script, true);
     await waitFor(async () => !win.webContents.isLoading() && await run('AppState.isLoggedIn'), 'fixture sign-in');
+    assert.equal(win.isMinimized(), true, 'Launch minimized starts in the taskbar with tray settings enabled');
     // The main loop must stay free to answer the Windows icon messages.
     const hwnd = win.getNativeWindowHandle().readBigUInt64LE().toString();
     const { stdout } = await promisify(execFile)('python', [
-        path.join(__dirname, 'windows-window-icon.py'), hwnd, path.join(__dirname, '..', 'assets', 'icon.ico')
+        path.join(__dirname, 'windows-window-icon.py'), hwnd, path.join(__dirname, '..', 'assets', 'icon.ico'), '--minimized'
     ], { timeout: 10000 });
     console.log(stdout.trim());
+    win.restore();
+    console.log('Windows launch minimized passed with both tray options enabled.');
     win.focus(); win.webContents.focus();
     await waitFor(() => win.isFocused(), 'main window keyboard focus');
     await run("renderPage('settings'); window.shortcutActions = []; window.api.shortcuts.onAction(action => window.shortcutActions.push(action))");
@@ -100,6 +104,34 @@ app.whenReady().then(async () => {
     await waitFor(() => run('AppState.isLoggedIn'), 'reload sign-in');
     assert.deepEqual(await run('window.api.shortcuts.get().then(({background, bindings}) => ({background, bindings}))'), saved);
     console.log('Windows native shortcuts passed: media defaults, recording feedback, key release, background/focused input, clearing and reload.');
+
+    // Observe the real native tray and invoke its menu callbacks.
+    const setContextMenu = Tray.prototype.setContextMenu;
+    let icon, menu;
+    Tray.prototype.setContextMenu = function (value) {
+        icon = this;
+        menu = value;
+        return setContextMenu.call(this, value);
+    };
+    try {
+        await run("renderPage('settings'); document.querySelector('.tray-settings').open = true");
+        await waitFor(() => run("document.querySelectorAll('#tray-options input').length === 3"), 'tray settings load');
+        assert.equal(await run("Array.from(document.querySelectorAll('#tray-options input')).every(input => input.checked)"), true);
+        for (const [i, button] of [[0, 'minimize'], [1, 'close']]) {
+            for (const enabled of [false, true]) {
+                await run(`document.querySelectorAll('#tray-options input')[${i}].click()`);
+                await waitFor(async () => config.getTrayOptions()[button] === enabled &&
+                    await run(`!document.querySelectorAll('#tray-options input')[${i}].disabled`), 'tray option saves: ' + button);
+            }
+            await run(`document.getElementById('titlebar-${button}').click()`);
+            await waitFor(() => icon && !icon.isDestroyed() && !win.isVisible(), button + ' hides the window and creates the tray');
+            menu.items.find(item => item.label === 'Show Panedora').click({}, win, win.webContents);
+            await waitFor(() => win.isVisible() && icon.isDestroyed(), 'tray restore destroys the icon');
+        }
+    } finally {
+        Tray.prototype.setContextMenu = setContextMenu;
+    }
+    console.log('Windows native tray passed: minimize and close hide the window, and Show Panedora removes the icon.');
     clearTimeout(deadline);
     app.quit();
 }).catch(error => {

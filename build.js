@@ -6,6 +6,8 @@ const DIST = path.join(__dirname, 'dist');
 // All files to copy to dist
 const filesToCopy = [
     'main.js',
+    'system-tray.js',
+    'lyrics.js',
     'keyboard-shortcuts.js',
     'pandora-api.js',
     'pandora-catalog.js',
@@ -19,9 +21,11 @@ const filesToCopy = [
     'config.js',
     'preload-ui.js',
     'preload-verification.js',
+    'listening-history.js',
     'renderer.js',
     'visualizer.js',
     'loudness-worklet.js',
+    'eq-peak-worklet.js',
     'components.js',
     'package.json',
     'index.html',
