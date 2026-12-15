@@ -1753,6 +1753,25 @@ app.whenReady().then(async () => {
         return sleeve.isConnected && sleeve.getBoundingClientRect().width > 80;
     })()`), true, 'Pause and resume preserve the station sleeve');
     await capture('radio-home');
+    const radioSize = win.getSize();
+    win.setSize(900, 600);
+    await waitFor(() => run('innerHeight <= 600'), 'compact desktop window');
+    await run("document.querySelector('.radio-edit').click()");
+    await waitFor(() => run("!!document.querySelector('#mix-editor[open]')"), 'Radio mix editor');
+    assert.equal(await run(`(() => {
+        const editor = document.getElementById('mix-editor');
+        const source = editor.querySelector('select');
+        source.value = 'custom';
+        source.dispatchEvent(new Event('change', { bubbles: true }));
+        const list = editor.querySelector('.mix-options');
+        // Exercise a full list even with a small fixture collection.
+        for (let i = 0; i < 18; i++) list.append(list.firstElementChild.cloneNode(true));
+        return editor.scrollHeight <= editor.clientHeight + 1 && list.scrollHeight > list.clientHeight &&
+            document.querySelector('#mix-play').getBoundingClientRect().bottom <= innerHeight;
+    })()`), true, 'only the stations scroll at minimum window height');
+    await run("document.getElementById('mix-cancel').click()");
+    win.setSize(...radioSize);
+    await waitFor(() => run("!document.querySelector('#mix-editor')"), 'mix editor closes');
     await run("document.querySelector('.radio-sleeve').click()");
     assert.equal(await run("AppState.currentPage"), 'nowplaying');
     assert.equal(await run("document.getElementById('np-source').textContent"), 'Shuffle Stations');
@@ -2213,11 +2232,24 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime > 0.1"), 'album naturally advances to the second recording');
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'album finishes');
+    // Queue from an idle player, then add another song during playback.
+    await run("document.querySelector('#search-songs .queue-add').click()");
+    await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:101'"), 'studio version queued');
+    assert.equal(await run("document.querySelector('audio').ended"), true, 'queuing leaves stopped audio alone');
+    await run("document.getElementById('play-pause-btn').click()");
+    await waitFor(() => run("AppState.playerState.track === 'Song (studio)' && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1"), 'Play starts the queue');
+    await run("document.querySelectorAll('#search-songs .queue-add')[1].click()");
+    await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:102' && !document.getElementById('next-btn').disabled"), 'live version queued during playback');
+    assert.equal(await run("AppState.playerState.track === 'Song (studio)' && !document.querySelector('audio').paused"), true);
+    await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    await waitFor(() => run("AppState.playerState.track === 'Song (live)' && !AppState.playerState.queue.length && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1"), 'natural end consumes exactly one queued recording');
+    await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'queue completes');
     const catalogCalls = calls.slice(catalogCallsAt);
     assert.ok(catalogCalls.some(c => c.path === '/api/v1/event/started'));
     assert.equal(new Set(catalogCalls.filter(c => c.body?.deviceUuid).map(c => c.body.deviceUuid)).size, 1);
     assert.ok(!catalogCalls.some(c => /createStation|getFragment/.test(c.path)));
-    console.log('Premium fixtures passed in Electron: Search and artist artwork, exact song selection, pause/resume, album order and clean completion.');
+    console.log('Premium fixtures passed in Electron: Search and artist artwork, exact song selection, pause/resume, album order, queue playback and clean completion.');
 
     // Real audio -> renderer -> isolated preload -> main -> actual local IPC frames.
     assert.equal(discordServer.connections.length, 0, 'Discord is opt-in throughout normal playback');

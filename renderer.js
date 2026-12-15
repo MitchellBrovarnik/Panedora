@@ -653,10 +653,22 @@ function addMixEditButton(card) {
     card.querySelector('.card-subtitle').replaceWith(button);
 }
 
+// Older settings stored only the selected station IDs. Explicit null means an unnamed mix.
+function selectedMixName(settings) {
+    if (settings.mode !== 'custom' || settings.activePreset !== undefined) return settings.activePreset;
+    return settings.presets?.findLast(preset => preset.ids.length === settings.ids.length &&
+        preset.ids.every(id => settings.ids.includes(id)))?.name;
+}
+
+let mixRequest = 0;
 async function editLocalMix(fresh = false) {
-    if (document.getElementById('mix-editor')) return;
+    if (document.getElementById('mix-editor') || document.body.classList.contains('mini-mode')) return;
+    if (!AppState.stations.length) return showErrorToast('Wait for your stations to load before editing Shuffle.');
+    const request = ++mixRequest;
+    const page = AppState.currentPage;
     const savedMix = await window.api.content.getMix().catch(() => null);
-    if (!savedMix || !AppState.isLoggedIn || document.getElementById('mix-editor')) return;
+    if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
+    if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
     const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null } : savedMix;
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
@@ -717,10 +729,7 @@ async function editLocalMix(fresh = false) {
         for (const preset of presets) picker.add(new Option(preset.name, preset.name));
     };
     listPresets();
-    const savedName = settings.activePreset === undefined && settings.mode === 'custom'
-        ? presets.findLast(preset => preset.ids.length === settings.ids.length &&
-            preset.ids.every(id => settings.ids.includes(id)))?.name
-        : settings.activePreset;
+    const savedName = selectedMixName(settings);
     picker.value = presets.some(preset => preset.name === savedName) ? savedName : '';
     name.value = picker.value;
     picker.onchange = () => {
@@ -740,41 +749,57 @@ async function editLocalMix(fresh = false) {
         status.textContent = 'Save to confirm removal.';
     };
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
+    let draftRevision = 0;
+    let saving = false;
     function update() {
+        draftRevision++;
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[select.value];
         find('section').hidden = !custom;
         removeMix.disabled = !picker.value;
         const count = boxes.filter(box => box.checked).length;
         status.textContent = custom ? count + ' selected · Applies next time you start Shuffle' : 'Applies next time you start Shuffle';
-        find('#mix-play').disabled = find('#mix-save').disabled = custom && !count;
+        find('#mix-play').disabled = find('#mix-save').disabled = saving || (custom && !count);
     }
-    dialog.onchange = update;
+    select.onchange = update;
+    for (const box of boxes) box.onchange = update;
     update();
     for (const id of ['#mix-all','#mix-none']) find(id).onclick = () => {
         for (const box of boxes) if (!box.parentElement.hidden) box.checked = id === '#mix-all';
         update();
     };
     find('#mix-import').onclick = async () => {
+        const revision = ++draftRevision;
+        status.textContent = 'Copying from Pandora…';
+        find('#mix-play').disabled = find('#mix-save').disabled = true;
         const ids = await window.api.content.importMix().catch(() => null);
-        if (!ids?.length) { status.textContent = 'Pandora did not return a selection. Your choices are unchanged.'; return; }
-        for (const box of boxes) box.checked = ids.includes(box.value);
+        if (!dialog.open || request !== mixRequest || revision !== draftRevision) return;
+        if (ids?.length) for (const box of boxes) box.checked = ids.includes(box.value);
         update();
+        if (!ids?.length) status.textContent = 'Pandora did not return a selection. Your choices are unchanged.';
     };
     find('#mix-cancel').onclick = () => dialog.close();
     for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
+        if (saving || !dialog.open || request !== mixRequest) return;
+        saving = true;
+        update();
         const ids = boxes.filter(box => box.checked).map(box => box.value);
         const activePreset = select.value === 'custom' ? name.value.trim() || null : null;
         const saved = presets.filter(item => item.name !== activePreset);
         if (activePreset) saved.push({ name:activePreset, ids });
         const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved, activePreset }).catch(() => false);
-        if (!ok) { status.textContent = 'Could not save your mix. Check the selected stations.'; return; }
-        if (!dialog.open) return;
+        if (!dialog.open || request !== mixRequest) return;
+        if (!ok) {
+            saving = false;
+            update();
+            status.textContent = 'Could not save your mix. Check the selected stations.';
+            return;
+        }
         dialog.close();
         void window.RadioHome?.refreshMix();
         if (id === '#mix-play') {
-            const result = await window.api.content.playShuffle();
-            if (result?.error) showErrorToast(result.error);
+            const result = await window.api.content.playShuffle().catch(() => ({ error: 'Could not start Shuffle.' }));
+            if (result?.error && request === mixRequest) showErrorToast(result.error);
         }
     };
     dialog.onclose = () => dialog.remove();
@@ -4171,6 +4196,8 @@ function initAPIListeners() {
     // Login status updates
     window.api.onLoginStatus((status) => {
 
+        mixRequest++;
+        document.querySelector('#mix-editor[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
         window.RadioHome?.login(status);
         window.SongQueue?.login(status);
@@ -4193,7 +4220,7 @@ function initAPIListeners() {
             showPendingWhatsNew();
         } else {
             document.querySelector('#whats-new[open]')?.close();
-            document.getElementById('mix-editor')?.close();
+            AppState.libraryFilter = '';
             // Logged out — clear data, pause audio, and show login form
             closeStationRemoval(true);
             AppState.isLoading = false;
@@ -4242,6 +4269,9 @@ function initAPIListeners() {
         // Collapse volume slider by default in mini mode, reset when leaving
         if (data.isMini) {
             document.querySelector('#whats-new[open]')?.close();
+            mixRequest++;
+            document.querySelector('#song-queue[open]')?.close();
+            document.querySelector('#mix-editor[open]')?.close();
             DOM.volumeSlider.classList.add('collapsed');
         } else {
             DOM.volumeSlider.classList.remove('collapsed');

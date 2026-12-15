@@ -203,6 +203,21 @@
 .radio-choose small, .radio-song small { color: #fff9; font-size: clamp(11px, .68vw, 16px); }
 #home-history-row { margin-top: 12px; }
 #home-history-row[hidden], #mix-editor label[hidden] { display: none; }
+/* On short desktop windows only the station list should scroll. */
+#mix-editor[open], #mix-editor section:not([hidden]) {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+}
+#mix-editor[open] { max-height: calc(100vh - 32px); }
+#mix-editor > :not(section), #mix-editor section > :not(.mix-options) { flex: none; }
+#mix-editor .mix-options { min-height: min(62px, 12vh); }
+@media (max-height: 700px) {
+    #mix-editor { padding: 16px 20px; }
+    #mix-editor h2 { margin-bottom: 8px; }
+    #mix-editor p { margin: 7px 0 10px; }
+    #mix-editor .mix-options { margin-bottom: 0; }
+}
 #mix-editor #mix-filter {
     border-radius: 10px;
     width: 100%;

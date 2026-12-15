@@ -106,7 +106,7 @@ window.RadioHome = (() => {
         const ids = local ? settings.ids : stations.find(isShuffleCollectionStation)?.shuffleStationIds;
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
         const members = settings.mode === 'all' ? eligible : eligible.filter(s => ids?.includes(idOf(s)));
-        const name = local ? settings.activePreset || 'Custom mix' : 'Pandora Shuffle';
+        const name = local ? selectedMixName(settings) || 'Custom mix' : 'Pandora Shuffle';
         return { name, members, local };
     }
 
@@ -149,8 +149,15 @@ window.RadioHome = (() => {
         if (!home || !window.api.content.getMix) return;
         const request = home.mixRequest = window.api.content.getMix();
         const settings = await request.catch(() => null);
-        if (!home.isConnected || home.mixRequest !== request || !settings) return;
-        home.mix = settings;
+        if (!home.isConnected || home.mixRequest !== request) return;
+        if (!settings) {
+            home.mix = home.mixKey = null;
+            const source = home.querySelector('.radio-source');
+            source.innerHTML = '<span>Could not load your mix.</span><button class="radio-link">Retry</button>';
+            source.querySelector('button').onclick = refreshMix;
+            return;
+        }
+        home.mix = { ...settings, activePreset: selectedMixName(settings) };
         sync();
     }
 
@@ -181,7 +188,8 @@ window.RadioHome = (() => {
 
         const play = source.querySelector('.radio-play-mix');
         const same = state.isShuffle && (local ? state.shuffleMix &&
-            state.shuffleMix.name === settings.activePreset && state.shuffleMix.all === (settings.mode === 'all') &&
+            (state.shuffleMix.name === undefined || state.shuffleMix.name === settings.activePreset) &&
+            state.shuffleMix.all === (settings.mode === 'all') &&
             JSON.stringify(state.shuffleMix.ids) === JSON.stringify(settings.ids) : !state.shuffleMix);
         play.title = same ? 'New local mix' : 'Play ' + mix.name;
         play.setAttribute('aria-label', play.title);
@@ -197,12 +205,14 @@ window.RadioHome = (() => {
         };
         const picker = source.querySelector('.radio-mix-picker');
         const trigger = picker.querySelector('.station-mode-select');
+        trigger.disabled = play.disabled = !stations.length || !!home.savingMix;
         const reset = bindThemedPicker(picker, key, async choice => {
             if (choice === 'edit') {
                 reset(key);
                 return editLocalMix();
             }
             const preset = presets.find(item => 'preset:' + item.name === choice);
+            home.savingMix = true;
             trigger.disabled = play.disabled = home.querySelector('.radio-edit').disabled = true;
             const saved = await window.api.content.saveMix({
                 mode: preset ? 'custom' : 'pandora', ids: preset?.ids || settings.ids,
@@ -213,7 +223,10 @@ window.RadioHome = (() => {
                 reset(key);
                 showErrorToast('Could not switch mixes. Check the stations in Edit mix.');
             } else await refreshMix();
-            trigger.disabled = play.disabled = home.querySelector('.radio-edit').disabled = false;
+            home.savingMix = false;
+            for (const button of home.querySelectorAll('.radio-edit, .radio-play-mix, .radio-mix-picker .station-mode-select')) {
+                button.disabled = !AppState.stations.length;
+            }
         }, () => positionPickerMenu(picker.querySelector('[role=listbox]'), trigger,
             document.getElementById('main-scroll').getBoundingClientRect()));
     }
@@ -306,7 +319,8 @@ window.RadioHome = (() => {
         const current = state.isShuffle || state.onDemand ? null : state.stationId
             ? regular.find(s => idOf(s) === String(state.stationId)) : regular[0];
         const playingMix = state.isShuffle && mixDetails(state.shuffleMix ? {
-            mode: state.shuffleMix.all ? 'all' : 'custom', ids: state.shuffleMix.ids, activePreset: state.shuffleMix.name
+            mode: state.shuffleMix.all ? 'all' : 'custom', ids: state.shuffleMix.ids,
+            activePreset: state.shuffleMix.name, presets: home.mix?.presets
         } : { mode: 'pandora' }, stations);
         const title = state.isShuffle ? 'Shuffle Stations' : state.onDemand ? state.track || 'On demand'
             : current?.name || state.stationName || 'Find your station';
@@ -342,6 +356,7 @@ window.RadioHome = (() => {
             home.songKey = songKey;
             drawSongs(home, songs);
         }
+        home.querySelector('.radio-edit').disabled = !stations.length || !!home.savingMix;
         const mixKey = JSON.stringify([home.mix, state.isShuffle, state.shuffleMix, AppState.stations.length,
             stations.find(isShuffleCollectionStation)?.shuffleStationIds]);
         if (home.mix && (home.mixKey !== mixKey || home.collection !== AppState.stations)) {
@@ -361,11 +376,15 @@ window.SongQueue = (() => {
     let dialog;
     let enabled = false;
     let session = 0;
+    let initialRead;
 
     async function change(action, item) {
+        const account = session;
+        const origin = dialog;
         const ok = await window.api.content.queue(action, item).catch(() => false);
+        if (account !== session) return;
         if (!ok && enabled) showErrorToast('Could not update the queue. Please try again.');
-        if (ok && action === 'play') dialog?.close();
+        if (ok && action === 'play') origin?.close();
     }
 
     function mark(button) {
@@ -439,7 +458,10 @@ window.SongQueue = (() => {
     }
 
     function sync(queue) {
-        if (!enabled || !Array.isArray(queue) || JSON.stringify(queue) === JSON.stringify(items)) return;
+        if (!enabled || !Array.isArray(queue)) return;
+        // A live player event supersedes the snapshot requested at login, even when empty.
+        initialRead = null;
+        if (JSON.stringify(queue) === JSON.stringify(items)) return;
         items = queue;
         trigger.querySelector('span').textContent = items.length || '';
         trigger.setAttribute('aria-label', 'Song queue, ' + items.length + ' songs');
@@ -448,7 +470,8 @@ window.SongQueue = (() => {
     }
 
     async function login(status) {
-        const generation = ++session;
+        session++;
+        initialRead = null;
         enabled = !!(status.isLoggedIn && status.premium && window.api.content.queue);
         items = [];
         trigger?.remove();
@@ -463,8 +486,9 @@ window.SongQueue = (() => {
             stroke-linecap="round" aria-hidden="true"><path d="M3 6h1m4 0h13M3 12h1m4 0h13M3 18h1m4 0h8"/></svg><span></span>`;
         trigger.onclick = open;
         document.getElementById('lyrics-btn').before(trigger);
-        const state = await window.api.content.queue('get').catch(() => null);
-        if (session === generation) sync(state?.queue);
+        const request = initialRead = window.api.content.queue('get');
+        const state = await request.catch(() => null);
+        if (initialRead === request) sync(state?.queue);
     }
 
     return { login, addButton, sync };

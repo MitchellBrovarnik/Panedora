@@ -1588,3 +1588,81 @@ test('the Premium Search queue button never activates the parent song or starts 
     choose('#queue-button').click();
     assert.match(choose('#song-queue ol').textContent, /Thunder/);
 });
+
+test('Radio uses the editor’s legacy preset matching, preserves unnamed mixes and retries failed reads', async t => {
+    const { window, choose, node, ui } = radioHome(t);
+    const settings = { mode: 'custom', ids: ['station-1'], presets: [{ name: 'Focus', ids: ['station-1'] }] };
+    window.api.content.getMix = async () => settings;
+    await window.RadioHome.refreshMix();
+    assert.equal(node('radio-mix').value, 'preset:Focus');
+    ui.update({ isShuffle: true, shuffleMix: { ids: settings.ids, all: false } });
+    assert.equal(choose('.radio-badge').textContent, 'Focus');
+    assert.equal(choose('.radio-play-mix').title, 'New local mix');
+    window.api.content.getMix = async () => null;
+    await window.RadioHome.refreshMix();
+    assert.equal(node('radio-mix'), null);
+    window.api.content.getMix = async () => ({ ...settings, activePreset: null });
+    choose('.radio-source button').click();
+    await tick();
+    assert.equal(node('radio-mix').value, 'custom');
+});
+
+test('manual edits cancel pending imports and Save and play submits once', async t => {
+    const { window, choose, node } = radioHome(t);
+    let release, finish;
+    let saves = 0, starts = 0;
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: ['station-1'] });
+    window.api.content.importMix = () => new Promise(resolve => { release = resolve; });
+    window.api.content.saveMix = () => new Promise(resolve => { saves++; finish = resolve; });
+    window.api.content.playShuffle = async () => { starts++; };
+    choose('.radio-edit').click();
+    await tick();
+    node('mix-import').click();
+    node('mix-none').click();
+    release(['station-2']);
+    await tick();
+    assert.equal(choose('.mix-options input:checked'), null);
+    node('mix-all').click();
+    node('mix-play').click();
+    node('mix-play').click();
+    assert.equal(saves, 1);
+    finish(true);
+    await tick();
+    assert.equal(starts, 1);
+});
+
+test('pending editors cannot open for another account and dialogs never cover the mini-player', async t => {
+    const { window, choose, events, node, stations } = radioHome(t);
+    let release;
+    const read = window.api.content.getMix;
+    window.api.content.getMix = () => new Promise(resolve => { release = resolve; });
+    choose('.radio-edit').click();
+    window.api.content.getMix = read;
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'second' });
+    events.Collection(stations);
+    release({ mode: 'custom', ids: ['station-1'] });
+    await tick();
+    assert.equal(choose('#mix-editor[open]'), null);
+    node('queue-button').click();
+    events.MiniMode({ isMini: true, legacy: false });
+    assert.equal(choose('dialog[open]'), null);
+    events.MiniMode({ isMini: false });
+    choose('.radio-edit').click();
+    await tick();
+    assert.ok(choose('#mix-editor[open]'));
+    events.MiniMode({ isMini: true, legacy: true });
+    assert.equal(choose('dialog[open]'), null);
+});
+
+test('a stale login queue snapshot never undoes an edit received from the player', async t => {
+    const { window, ui, node, choose } = radioHome(t);
+    let release;
+    window.api.content.queue = () => new Promise(resolve => { release = resolve; });
+    const login = window.SongQueue.login({ isLoggedIn: true, premium: true });
+    ui.update({ queue: [{ id: 'TR:91', title: 'New song', artist: 'Artist' }] });
+    release({ queue: [] });
+    await login;
+    node('queue-button').click();
+    assert.match(choose('#song-queue ol').textContent, /New song/);
+});

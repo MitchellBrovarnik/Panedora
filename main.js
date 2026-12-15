@@ -48,11 +48,14 @@ const WHATS_NEW_RELEASE_VERSION = '1.2.9';
 
 // Current state
 let currentStations = [];
+let accountRevision = 0;
 let currentStation = null;
 let activeMix = null;
 let catalogSession = null;
 const songQueue = [];
 let queueAdvance = null;
+let pendingSelection = null;
+let endedBeforeQueue = null;
 let selectionRevision = 0;
 let searchRevision = 0;
 let currentPlaylist = [];
@@ -334,7 +337,11 @@ function sendToUI(channel, data) {
 }
 
 function sendLoginStatus(isLoggedIn, account) {
+    accountRevision++;
+    currentStations = [];
     if (!isLoggedIn) {
+        pendingSelection = null;
+        endedBeforeQueue = null;
         songQueue.length = 0;
         queueAdvance = null;
         desktopTray?.update({});
@@ -531,6 +538,11 @@ async function resumePlayer() {
         await changing.promise;
         return { success: changing.generation === playbackGeneration && !streamReclaimed && !isPaused };
     }
+    const ended = endedBeforeQueue?.generation === playbackGeneration;
+    if (songQueue.length && !streamReclaimed && api?.hasPremiumAccess?.() &&
+        (ended || catalogSession?.finished || (!catalogSession && !currentStation))) {
+        return { success: await playQueued(songQueue[0], ended ? endedBeforeQueue.position : undefined) };
+    }
     if (catalogSession) {
         if (!isPaused) return { success: true };
         return changeCatalogTrack(catalogSession.finished || catalogSession.needsRestart ? 'restart' : 'resume');
@@ -626,8 +638,9 @@ async function restoreSavedSession() {
 }
 
 async function loadStations(current = () => true) {
+    const account = accountRevision;
     const stations = await api.getStations();
-    if (!current()) return null;
+    if (account !== accountRevision || !current()) return null;
     if (stations === null) {
         return null;
     }
@@ -712,7 +725,8 @@ function queueState() {
 ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     if (!isAppRenderer(event) || !api?.hasPremiumAccess?.()) return false;
     if (action === 'get') return queueState();
-    if (queueAdvance) return false;
+    // Appending never invalidates the item currently being started.
+    if (queueAdvance === selectionRevision && action !== 'add') return false;
     if (action === 'clear') songQueue.length = 0;
     else {
         if (typeof item?.id !== 'string' || !/^TR:\d{1,20}$/.test(item.id)) return false;
@@ -736,22 +750,25 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
 });
 
 async function playQueued(item, position = {}) {
-    if (queueAdvance || stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
+    if (queueAdvance === selectionRevision || stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
     const revision = ++selectionRevision;
-    const generation = playbackGeneration;
-    queueAdvance = item;
+    const previousTrack = currentPlaylist[currentTrackIndex];
+    queueAdvance = revision;
     try {
         const result = await changeCatalogTrack('select', { id: item.id, queued: item,
             elapsed: position.elapsed, natural: position.natural === true });
-        if (!result.success && position.natural && playbackGeneration === generation &&
-            selectionRevision === revision && !isPaused) {
-            // A failed lookup happened before any audio was replaced.
-            isPaused = true;
-            sendPlayerState({ ...getCurrentState(), pausePlayback: true });
+        if (!result.success && position.natural && selectionRevision === revision &&
+            currentPlaylist[currentTrackIndex] === previousTrack) {
+            // The old audio has ended. Play should retry the queue, even if the lookup failed.
+            endedBeforeQueue = { generation: playbackGeneration, position: { natural: true, elapsed: position.elapsed } };
+            if (!isPaused) {
+                isPaused = true;
+                sendPlayerState({ ...getCurrentState(), pausePlayback: true });
+            }
         }
         return result.success;
     } finally {
-        if (queueAdvance === item) queueAdvance = null;
+        if (queueAdvance === revision) queueAdvance = null;
     }
 }
 
@@ -797,7 +814,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
         let resumeAt = 0;
         if (action === 'select') {
             selection = requestedSelection;
-            if (previous && natural) {
+            if (previous && natural && !previous.finished) {
                 await api.catalog.event(previous.selection, oldTrack, 'ended', elapsed ?? previous.elapsed, isCurrent);
                 previous.finished = true;
             } else if (wasPlaying && previous) await pauseCatalog(elapsed);
@@ -1540,6 +1557,8 @@ ipcMain.handle('AUTH:LOGIN', async (event, { username, password }) => {
 
 // Logout
 ipcMain.handle('AUTH:LOGOUT', async () => {
+    accountRevision++;
+    currentStations = [];
     playbackGeneration++;
     selectionRevision++;
     searchRevision++;
@@ -1586,6 +1605,13 @@ ipcMain.handle('PLAYER:RECOVER_AUDIO', (event, expected) =>
 ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
     switch (action) {
         case 'next':
+            // An automatic transition must not supersede a choice still being resolved.
+            if (value?.natural && pendingSelection?.revision === selectionRevision) {
+                const revision = selectionRevision;
+                const pause = pauseRevision;
+                await pendingSelection.promise.catch(() => {});
+                if (revision !== selectionRevision || pause !== pauseRevision) return getCurrentState();
+            }
             // A delayed audio error/end event must not advance a different song.
             if (value && (value.trackToken !== currentPlaylist[currentTrackIndex]?.trackToken ||
                 value.playbackGeneration !== playbackGeneration)) return getCurrentState();
@@ -1593,7 +1619,7 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
                 if (catalogSession && !value?.natural && !currentPlaylist[currentTrackIndex]?.interactions?.includes('SKIP')) {
                     return { success: false };
                 }
-                return { success: await playQueued(songQueue[0], value) };
+                return { success: await playQueued(songQueue[0], value ?? undefined) };
             }
             if (catalogSession) return changeCatalogTrack(value?.natural ? 'ended' : 'next', value);
             return await skipTrack();
@@ -1606,7 +1632,8 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
         case 'thumbDown':
             return await thumbDown(value);
         case 'toggle':
-            return isPaused || streamReclaimed ? await resumePlayer() : await pausePlayer();
+            return isPaused || streamReclaimed || (!currentStation && !catalogSession && songQueue.length)
+                ? await resumePlayer() : await pausePlayer();
         case 'play':
             return await resumePlayer();
         case 'pause':
@@ -1656,8 +1683,17 @@ ipcMain.handle('PLAYER:UNDO_FEEDBACK', async (event, { trackToken }) => {
     return result.success ? result : { success: false, error: 'Could not remove your thumb. Please try again.' };
 });
 
-// Play a station or item
-ipcMain.handle('NAV:PLAY_URI', async (event, payload) => {
+// Remember explicit choices until their station or catalog lookup completes.
+async function trackSelection(promise) {
+    const request = { revision: selectionRevision, promise };
+    pendingSelection = request;
+    try { return await promise; }
+    finally { if (pendingSelection === request) pendingSelection = null; }
+}
+
+ipcMain.handle('NAV:PLAY_URI', (event, payload) => trackSelection(playUri(event, payload)));
+
+async function playUri(event, payload) {
     const uri = typeof payload === 'string' ? payload : payload?.uri;
     if (typeof uri !== 'string') return { error: 'Invalid URI format' };
     const selection = ++selectionRevision;
@@ -1745,7 +1781,7 @@ ipcMain.handle('NAV:PLAY_URI', async (event, payload) => {
     }
 
     return { error: 'Unknown URI type' };
-});
+}
 
 // A local mix owns no synthetic tracks. Start one eligible station at a time
 // through the normal session, pause, takeover and feedback paths.
@@ -1780,7 +1816,7 @@ ipcMain.handle('MIX:IMPORT', async event => {
     return mixCandidates(shuffle.shuffleStationIds);
 });
 ipcMain.handle('MIX:SAVE', (event, options) => {
-    if (!isAppRenderer(event) || !['pandora','custom'].includes(options?.mode) ||
+    if (!isAppRenderer(event) || !currentStations.length || !['pandora','custom'].includes(options?.mode) ||
         !Array.isArray(options.ids) || options.ids.length > currentStations.length) return false;
     const ids = mixCandidates(options.ids);
     if (options.mode === 'custom' && !ids.length) return false;
@@ -1840,7 +1876,7 @@ async function playShuffle(expectedPause = null) {
     }
 }
 
-ipcMain.handle('CONTENT:PLAY_SHUFFLE', () => playShuffle());
+ipcMain.handle('CONTENT:PLAY_SHUFFLE', () => trackSelection(playShuffle()));
 
 // Search
 ipcMain.handle('CONTENT:SEARCH', async (event, query) => {
