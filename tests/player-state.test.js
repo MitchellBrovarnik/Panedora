@@ -63,7 +63,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
         currentStations = [{stationId:'station-1'}, {stationId:'station-2'}];
         module.exports = { loadStations, playStation, showStreamConflict, getCurrentState, thumbUp, thumbDown, pausePlayer, resumePlayer, loadStationModes, changeStationMode, skipTrack,
             saveMiniBoundsNow, scheduleMiniBoundsSave, beginMiniPlayerMove, endMiniPlayerMove,
-            initRelease: () => { whatsNew = prepareWhatsNew(); return { ...whatsNew }; },
+            initRelease: () => { whatsNew = prepareWhatsNew(); return whatsNew; },
             seedUpdateChecker: checker => { updateChecker = checker; },
             seedTray: tray => { desktopTray = tray; },
             seedDiscord: presence => { discordPresence = presence; discordPresence.setPlayerState(getCurrentState()); },
@@ -139,31 +139,24 @@ test('a background refill publishes upcoming cover sizes before the current song
     assert.equal(s.started.some(([, token]) => token === 'refilled'), false);
 });
 
-test('What’s new skips fresh installs, waits for a visible upgrade and never lowers the version on rollback', async () => {
+test('What’s new opens once when upgrading to v1.2.9 and links to that release', async () => {
     let marker;
-    const config = {
-        hasProfile: () => marker !== undefined,
+    const s = setup({
+        hasProfile: () => true,
         getWhatsNewVersion: () => marker,
         setWhatsNewVersion: version => { marker = version; }
-    };
-    const s = setup(config);
+    });
+    s.electron.app.getVersion = () => '1.2.9';
     const shown = s.handlers.get('APP:WHATS_NEW_SHOWN');
     const event = { sender: s.window.webContents };
-    assert.equal(s.initRelease().pending, false);
-    assert.equal(marker, '1.2.8');
-    s.electron.app.getVersion = () => '1.2.10';
     assert.equal(s.initRelease().pending, true);
     shown({ sender: {} });
     shown({ ...event, senderFrame: {} });
-    assert.equal(marker, '1.2.8');
+    assert.equal(marker, undefined);
     assert.equal(s.initRelease().pending, true, 'An unseen update is still pending on restart');
     shown(event);
-    assert.equal(marker, '1.2.10');
+    assert.equal(marker, '1.2.9');
     assert.equal(s.initRelease().pending, false);
-    s.electron.app.getVersion = () => '1.2.9';
-    assert.equal(s.initRelease().pending, false);
-    shown(event);
-    assert.equal(marker, '1.2.10');
 
     const notes = s.handlers.get('APP:RELEASE_NOTES');
     assert.equal(await notes({ sender: {} }), false);
@@ -171,20 +164,30 @@ test('What’s new skips fresh installs, waits for a visible upgrade and never l
     assert.deepEqual(s.calls, [['openExternal', 'https://github.com/MitchellBrovarnik/Panedora/releases/tag/v1.2.9']]);
 });
 
-test('pre-marker profiles see the update once, and source previews never write an installed version', () => {
+test('What’s new skips fresh installs and packaged versions outside v1.2.9', () => {
+    const s = setup({
+        hasProfile: () => true,
+        getWhatsNewVersion: () => undefined,
+        setWhatsNewVersion: () => assert.fail('Other releases must not record What’s new')
+    });
+    for (const version of ['1.2.8', '1.2.9-beta.1', '1.2.10', '1.3.0']) {
+        s.electron.app.getVersion = () => version;
+        assert.equal(s.initRelease(), null, `No highlights or Settings entry in ${version}`);
+        s.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: s.window.webContents });
+    }
+
     const saved = [];
-    const s = setup({ hasProfile: () => true, getWhatsNewVersion: () => saved.at(-1),
-        setWhatsNewVersion: version => saved.push(version) });
-    assert.equal(s.initRelease().pending, true);
-    const shown = s.handlers.get('APP:WHATS_NEW_SHOWN');
-    const event = { sender: s.window.webContents };
-    shown(event);
-    shown(event);
-    assert.equal(s.initRelease().pending, false);
+    const fresh = setup({ hasProfile: () => false, setWhatsNewVersion: version => saved.push(version) });
+    fresh.electron.app.getVersion = () => '1.2.9';
+    assert.equal(fresh.initRelease().pending, false);
+    assert.deepEqual(saved, ['1.2.9']);
+});
+
+test('source previews never write an installed version', () => {
+    const s = setup({ setWhatsNewVersion: () => assert.fail('Source runs must not record What’s new') });
     s.electron.app.isPackaged = false;
     assert.equal(s.initRelease().pending, false);
-    shown(event);
-    assert.deepEqual(saved, ['1.2.8']);
+    s.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: s.window.webContents });
 });
 
 test('update checks and choices require the app renderer and a verified notice', async () => {

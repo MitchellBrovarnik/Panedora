@@ -99,9 +99,9 @@ Release builds containing the update checker look for a newer stable GitHub rele
 
 Older versions without this checker need one manual update before they can display notices for later releases. Development checkouts do not check automatically.
 
-After you upgrade, **What’s new** shows the highlights once in the main player after sign-in. You can reopen it from **Settings → What’s new**. Fresh installs skip the popup.
+When you upgrade to **v1.2.9**, **What’s new** shows the highlights once in the main player after sign-in. You can reopen it from **Settings → What’s new** in v1.2.9. Fresh installs and other release versions skip the automatic popup.
 
-To preview the dialog from source, run `npm start -- --preview-whats-new`. This leaves the installed version marker alone. Before publishing a release, update the highlights in the `whats-new` dialog in `index.html` and run `npm run build:site-demo`. The installed app gets its version and release notes link from the release tag.
+To preview the dialog from source, run `npm start -- --preview-whats-new`. The preview leaves the installed version marker alone.
 
 ### Discord Rich Presence
 Builds configured for Discord include an optional **Settings → Discord** switch to share the current song, artist, album artwork, and playback progress as a Listening activity. Sharing is off by default. Pausing keeps the song and artwork visible with a **Paused** label. The song progress bar disappears, though Discord may still show its own elapsed-activity clock. Discord's desktop app must be running with activity sharing enabled. Panedora reconnects quietly if Discord is opened later.

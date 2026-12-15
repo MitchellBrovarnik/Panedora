@@ -13,8 +13,9 @@ const { app, BrowserWindow, session, screen, powerMonitor, globalShortcut } = re
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-player-test-'));
 app.setPath('userData', testData);
 app.disableHardwareAcceleration();
-// Exercise the release-only update checker with intercepted network fixtures.
+// Exercise the v1.2.9 highlights and the update checker with intercepted network fixtures.
 Object.defineProperty(app, 'isPackaged', { value: true });
+Object.defineProperty(app, 'getVersion', { value: () => '1.2.9' });
 // Allow the interactive website demo, window movement, artwork deadlines and Discord rate limits;
 // each individual waitFor check still has its own short timeout.
 const deadline = setTimeout(() => { console.error('Native player test timed out'); app.exit(1); }, 180000);

@@ -24,7 +24,7 @@ const { createLyricsLookup } = require('./lyrics');
 const { KeyboardShortcuts } = require('./keyboard-shortcuts');
 const { PandoraVerification } = require('./pandora-verification');
 const verification = new PandoraVerification();
-const { UpdateChecker, DOWNLOAD_URL, parseVersion, isNewerRelease } = require('./update-checker');
+const { UpdateChecker, DOWNLOAD_URL } = require('./update-checker');
 const { DiscordPresence } = require('./discord-presence');
 const { SongNotifications, canShowSongNotification } = require('./song-notifications');
 const { Diagnostics } = require('./diagnostics');
@@ -44,6 +44,7 @@ let diagnostics = null;
 const APPEARANCE_STATUSES = new Set(['saved', 'missing', 'invalid', 'unavailable']);
 const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
 const MY_STATION_MODE_ID = 0;
+const WHATS_NEW_RELEASE_VERSION = '1.2.9';
 
 // Current state
 let currentStations = [];
@@ -1378,15 +1379,13 @@ ipcMain.handle('DISCORD:PLAYBACK', (event, report) => {
 // install gets a baseline immediately. Upgrades wait for the visible player.
 function prepareWhatsNew() {
     if (!app.isPackaged) return { version: null, pending: process.argv.includes('--preview-whats-new') };
-    const current = parseVersion(app.getVersion());
-    if (!current || current.prerelease) return null;
-    const version = current.label;
+    const version = app.getVersion();
+    if (version !== WHATS_NEW_RELEASE_VERSION) return null;
     if (!config.hasProfile()) {
         config.setWhatsNewVersion(version);
         return { version, pending: false };
     }
-    const previous = parseVersion(config.getWhatsNewVersion());
-    return { version, pending: !previous || isNewerRelease(current, previous) };
+    return { version, pending: config.getWhatsNewVersion() !== version };
 }
 
 ipcMain.handle('APP:WHATS_NEW_SHOWN', event => {
