@@ -96,8 +96,10 @@ test('saved mixes stay with the current account', t => {
     const reopen = setup(t);
     const cfg = reopen();
     cfg.setCredentials('one@example.invalid','fixture');
-    assert.ok(cfg.setLocalMix({mode:'custom',ids:['A'],presets:[{name:'Study',ids:['A']}]}));
-    assert.equal(reopen().getLocalMix().presets[0].name,'Study');
+    assert.ok(cfg.setLocalMix({mode:'custom',ids:['A'],presets:[{name:'Study',ids:['A']}],activePreset:'Study'}));
+    const restored = reopen().getLocalMix();
+    assert.equal(restored.presets[0].name,'Study');
+    assert.equal(restored.activePreset,'Study');
     cfg.clearAll();
     assert.equal(reopen().getLocalMix().mode,'pandora');
 });

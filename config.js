@@ -322,12 +322,12 @@ module.exports = {
         const account = stored.credentials?.email?.trim().toLowerCase();
         const mix = stored.localMix;
         if (!account || account !== mix?.account || !Array.isArray(mix.ids)) return { mode:'pandora', ids:[] };
-        return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [] };
+        return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [], activePreset:mix.activePreset };
     },
-    setLocalMix: ({ mode, ids, presets }) => {
+    setLocalMix: ({ mode, ids, presets, activePreset }) => {
         const stored = getConfig();
         const account = stored.credentials?.email?.trim().toLowerCase();
-        const next = { ...stored, localMix:{ account, mode, ids, presets } };
+        const next = { ...stored, localMix:{ account, mode, ids, presets, activePreset } };
         if (!account || !writeConfig(next)) return false;
         configCache = next;
         return true;

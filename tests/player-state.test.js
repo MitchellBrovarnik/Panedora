@@ -1826,11 +1826,17 @@ test('taking over a local shuffle stream checks the mode before starting audio',
 });
 
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
-    const s = setup({setLocalMix: () => true});
+    const saved = [];
+    const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});
     const event = {sender:s.window.webContents};
     const save = s.handlers.get('MIX:SAVE');
     assert.equal(save(event,{mode:'custom',ids:['bad'],presets:[]}),false);
     assert.equal(save(event,{mode:'custom',ids:['station-1'],presets:[]}),true);
+    const presets = [{ name: 'Test 1', ids: ['station-1'] }, { name: 'Test 2', ids: ['station-1'] }];
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets,activePreset:'Test 1'}),true);
+    assert.equal(saved.at(-1).activePreset, 'Test 1');
+    assert.equal(save(event,{mode:'custom',ids:['station-2'],presets,activePreset:'Test 1'}),true);
+    assert.equal(saved.at(-1).activePreset, null);
     assert.equal(save(event,{mode:'all',ids:[],presets:[]}),false);
     assert.equal(save({},{mode:'custom',ids:['station-1'],presets:[]}),false);
     s.api.getShuffleStation = async () => ({shuffleStationIds:['station-1','absent']});

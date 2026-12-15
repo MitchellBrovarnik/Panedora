@@ -696,6 +696,12 @@ async function editLocalMix() {
         for (const preset of presets) picker.add(new Option(preset.name, preset.name));
     };
     listPresets();
+    const savedName = settings.activePreset === undefined && settings.mode === 'custom'
+        ? presets.findLast(preset => preset.ids.length === settings.ids.length &&
+            preset.ids.every(id => settings.ids.includes(id)))?.name
+        : settings.activePreset;
+    picker.value = presets.some(preset => preset.name === savedName) ? savedName : '';
+    name.value = picker.value;
     picker.onchange = () => {
         const preset = presets.find(item => item.name === picker.value);
         name.value = preset?.name || '';
@@ -737,9 +743,10 @@ async function editLocalMix() {
     find('#mix-cancel').onclick = () => dialog.close();
     for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
         const ids = boxes.filter(box => box.checked).map(box => box.value);
-        const saved = presets.filter(item => item.name !== name.value.trim() || select.value !== 'custom');
-        if (select.value === 'custom' && name.value.trim()) saved.push({ name:name.value.trim(), ids });
-        const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved }).catch(() => false);
+        const activePreset = select.value === 'custom' ? name.value.trim() || null : null;
+        const saved = presets.filter(item => item.name !== activePreset);
+        if (activePreset) saved.push({ name:activePreset, ids });
+        const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved, activePreset }).catch(() => false);
         if (!ok) { status.textContent = 'Could not save your mix. Check the selected stations.'; return; }
         if (!dialog.open) return;
         dialog.close();

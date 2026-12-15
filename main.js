@@ -1644,7 +1644,10 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
             !Array.isArray(item.ids) || item.ids.length > 250) return false;
         presets.push({ name:item.name.trim(), ids:mixCandidates(item.ids) });
     }
-    return config.setLocalMix({ mode:options.mode, ids, presets });
+    const activePreset = options.mode === 'custom' && presets.find(preset =>
+        preset.name === options.activePreset && preset.ids.length === ids.length &&
+        preset.ids.every((id, index) => id === ids[index]));
+    return config.setLocalMix({ mode:options.mode, ids, presets, activePreset:activePreset?.name ?? null });
 });
 
 async function playShuffle(expectedPause = null) {

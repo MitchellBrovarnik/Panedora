@@ -1056,7 +1056,7 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
     const s = setup(t);
     const { document, Event } = s.window;
     s.window.api.content.getMix = async () => ({
-        mode: 'custom', ids: ['station-1'], presets: [{ name: 'Evening', ids: ['station-1'] }]
+        mode: 'custom', ids: ['station-1'], presets: [{ name: 'Evening', ids: ['station-1'] }], activePreset: null
     });
     s.window.api.content.playItem = () => s.calls.push(['play']);
     s.window.api.content.playShuffle = () => s.calls.push(['shuffle']);
@@ -1115,6 +1115,34 @@ test('the editor opens a legacy local-all mix as Custom with all eligible statio
     s.node('mix-save').click();
     await tick();
     assert.deepEqual(s.calls, [['custom', 'station-1']]);
+});
+
+test('the shuffle editor reopens on the active named preset, including older saved mixes', async t => {
+    const s = setup(t);
+    const firstPreset = { name: 'Test 1', ids: ['station-1'] };
+    let settings = { mode: 'custom', ids: ['station-1'], presets: [firstPreset] };
+    s.window.api.content.getMix = async () => JSON.parse(JSON.stringify(settings));
+    s.window.api.content.saveMix = async updated => { settings = updated; return true; };
+    s.events.Collection([{ id: 'station-1', stationId: 'station-1', name: 'First Radio' }]);
+    s.ui.render('library');
+    const open = async () => {
+        s.window.document.querySelector('.mix-edit').click();
+        await tick();
+        return s.node('mix-editor');
+    };
+    let dialog = await open();
+    assert.equal(dialog.querySelector('[aria-label="Saved mixes"]').value, 'Test 1');
+    assert.equal(dialog.querySelector('[aria-label="Mix name"]').value, 'Test 1');
+    assert.equal(dialog.querySelector('input[type="checkbox"]').checked, true);
+    s.node('mix-save').click();
+    await tick();
+    assert.equal(settings.activePreset, 'Test 1');
+    dialog.dispatchEvent(new s.window.Event('close'));
+
+    settings = { ...settings, presets: [firstPreset, { name: 'Test 2', ids: ['station-1'] }] };
+    dialog = await open();
+    assert.equal(dialog.querySelector('[aria-label="Saved mixes"]').value, 'Test 1');
+    assert.equal(dialog.querySelector('[aria-label="Mix name"]').value, 'Test 1');
 });
 
 test('filtered Library removes the confirmed station ID when names repeat and updates both views', async t => {
