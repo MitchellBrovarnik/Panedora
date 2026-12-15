@@ -4,6 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const { JSDOM } = require('jsdom');
 const source = fs.readFileSync('listening-history.js', 'utf8');
+const archiveUI = fs.readFileSync('components.js', 'utf8') + '\n' + source + '\nshowArchive';
 const { ListeningHistory, historyMatches } = vm.runInNewContext(
     source + '\n({ListeningHistory,historyMatches})',
     { crypto:require('node:crypto') });
@@ -57,7 +58,7 @@ test('History confirms retention and deletion inside the app and only applies ac
         if (value !== undefined) this.returnValue = value;
         this.dispatchEvent(new window.Event('close'));
     };
-    const showArchive = window.eval(source + '\nshowArchive');
+    const showArchive = window.eval(archiveUI);
     const root = window.document.querySelector('main');
     const changes = [];
     const history = {
@@ -111,7 +112,7 @@ test('History filters by the themed time presets and supports keyboard navigatio
     const records = [time('Latest', 1), time('Yesterday', 24), time('Five days ago', 120),
         time('Three weeks ago', 504), time('Last year', 8760)];
     const root = window.document.querySelector('main');
-    window.eval(source + '\nshowArchive')({
+    window.eval(archiveUI)({
         days: 'forever',
         scan: async visit => {
             for (const row of records) if (visit(row) === false) break;
@@ -173,7 +174,7 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
         started: new RealDate(year, 4, 22, 23).getTime() });
     const tracks = [track(2027, 'Current artist', 180), track(2026, 'Previous artist', 60)];
     const root = window.document.querySelector('main');
-    window.eval(source + '\nshowArchive')({ days: 'forever', scan: async visit => tracks.forEach(visit),
+    window.eval(archiveUI)({ days: 'forever', scan: async visit => tracks.forEach(visit),
         error: error => assert.fail(error) }, root);
     const settle = () => new Promise(resolve => setImmediate(resolve));
     const year = root.querySelector('#archive-year');

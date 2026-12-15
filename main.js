@@ -609,8 +609,9 @@ async function restoreSavedSession() {
     return result;
 }
 
-async function loadStations() {
+async function loadStations(current = () => true) {
     const stations = await api.getStations();
+    if (!current()) return null;
     if (stations === null) {
         return null;
     }
@@ -653,6 +654,32 @@ async function pauseCatalog(elapsed) {
     } catch {
         // The local audio is already paused. A resume rechecks Pandora's current item.
     }
+}
+
+// Only run after Pandora acknowledges the natural end of the final selection.
+async function continueAfterCatalog(session, track, current) {
+    const choice = config.getAfterPlayback?.() || 'stop';
+    if (choice === 'stop' || !current()) return;
+    if (choice === 'return') {
+        if (!session.returnStation) return;
+        if (session.returnStation.shuffle) {
+            const result = await playShuffle(pauseRevision);
+            if (result?.error) sendToUI('UI:ERROR', { message:result.error });
+            return;
+        }
+        const station = currentStations.find(s => s.stationId === session.returnStation.id);
+        if (station) await playStation(station.stationId);
+        return;
+    }
+    if (choice !== 'radio' || !track.catalogId || !api.hasPremiumAccess()) return;
+    const station = await api.createStation(track.catalogId);
+    if (!current()) return;
+    if (!station?.stationId) {
+        sendToUI('UI:ERROR', { message:'Could not start song radio. Playback has stopped.' });
+        return;
+    }
+    await loadStations(current);
+    if (current()) await playStation(station.stationId);
 }
 
 async function changeCatalogTrack(action, { id, elapsed } = {}) {
@@ -719,12 +746,19 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
             if (finished) {
                 if (!isCurrent()) return { success: false };
                 previous.finished = true;
+                if (wasPlaying && action === 'ended') {
+                    await continueAfterCatalog(previous, oldTrack, () => isCurrent() &&
+                        revision === pauseRevision && selectionRevision === requestRevision);
+                }
                 return { success: true };
             }
             position = nextPosition;
         }
         if (!isCurrent()) return { success: false };
-        catalogSession = { selection, position, elapsed: resumeAt, finished: false };
+        const returnStation = previous?.returnStation || (currentStation && {
+            id: currentStation.stationId, shuffle: isShuffleStation(currentStation)
+        });
+        catalogSession = { selection, position, elapsed: resumeAt, finished: false, returnStation };
         currentStation = null;
         currentPlaylist = [track];
         currentTrackIndex = 0;
@@ -752,6 +786,7 @@ async function changeCatalogTrack(action, { id, elapsed } = {}) {
 
 async function playStation(stationId, startingAtTrackId = null) {
     const generation = ++playbackGeneration;
+    const pauseAtStart = pauseRevision;
     const selected = currentStations.find(station => station.stationId === stationId);
     if (selected && !isShuffleStation(selected)) {
         // Save at selection time, before a slow pause/playlist request can yield
@@ -786,11 +821,11 @@ async function playStation(stationId, startingAtTrackId = null) {
         return getCurrentState();
     }
     currentPlaylist = result.tracks || [];
-    isPaused = currentPlaylist.length === 0;
+    isPaused = currentPlaylist.length === 0 || pauseAtStart !== pauseRevision;
     if (result.error) sendToUI('UI:ERROR', { message: result.error });
     if (currentPlaylist.length) {
         rememberTrack(currentPlaylist[0]);
-        api.trackStarted(stationId, currentPlaylist[0].trackToken);
+        if (!isPaused) api.trackStarted(stationId, currentPlaylist[0].trackToken);
     }
     sendPlayerState(getCurrentState());
     return getCurrentState();
@@ -1206,6 +1241,11 @@ ipcMain.handle('NOTIFICATIONS:PLAYBACK', (event, report) =>
     isAppRenderer(event) && songNotifications?.report(report) === true);
 
 // Volume memory (stored in the same config file as the other installation settings)
+ipcMain.handle('SETTINGS:AFTER_PLAYBACK', (event, value) => {
+    if (!isAppRenderer(event) || !api?.hasPremiumAccess()) return null;
+    if (value !== undefined && !config.setAfterPlayback(value)) return null;
+    return config.getAfterPlayback();
+});
 ipcMain.handle('TRAY:GET', event => isAppRenderer(event) ? desktopTray?.status() : null);
 ipcMain.handle('TRAY:SET', (event, key, value) => isAppRenderer(event) ? desktopTray?.change(key, value) : null);
 ipcMain.handle('SETTINGS:GET_VOLUME', event => isAppRenderer(event) ? config.getVolumeSettings() : null);
@@ -1492,13 +1532,17 @@ ipcMain.handle('NAV:PLAY_URI', async (event, payload) => {
     return { error: 'Unknown URI type' };
 });
 
-async function playShuffle() {
+async function playShuffle(expectedPause = null) {
     const selection = ++selectionRevision;
     const generation = playbackGeneration;
     sendToUI('UI:LOADING', { isLoading: true });
     try {
         const shuffleStation = await api.getShuffleStation();
         if (generation !== playbackGeneration || selection !== selectionRevision) return getCurrentState();
+        if (expectedPause !== null && pauseRevision !== expectedPause) {
+            sendToUI('UI:LOADING', { isLoading: false });
+            return getCurrentState();
+        }
         if (shuffleStation && shuffleStation.stationId) {
             // This endpoint identifies Shuffle even when its response omits flags.
             shuffleStation.isShuffle = true;

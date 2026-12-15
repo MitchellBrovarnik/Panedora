@@ -1541,6 +1541,15 @@ app.whenReady().then(async () => {
     // Upgrade the same fixture account, then reload the modes through real IPC.
     premiumAccount = true;
     assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
+    await run("renderPage('settings')");
+    await waitFor(() => run("!document.getElementById('after-playback-row').hidden"), 'Premium after-playback settings');
+    await run("document.getElementById('after-playback').scrollIntoView({ block: 'center' }); document.getElementById('after-playback').click()");
+    assert.equal(await run("document.querySelector('#after-playback-menu [aria-selected=true]').value"), 'stop');
+    await capture('after-playback-dropdown');
+    await run('document.querySelector(\'#after-playback-menu [value="return"]\').click()');
+    await waitFor(() => run("document.getElementById('after-playback').value === 'return' && !document.getElementById('after-playback').hasAttribute('aria-disabled')"), 'after-playback preference saved');
+    assert.equal(await run("window.api.settings.afterPlayback()"), 'return');
+    assert.equal(await run("window.api.settings.afterPlayback('stop')"), 'stop');
     // Sign-in returns the renderer to Home, so its expanded-player Back button is gone.
     await run("document.getElementById('now-playing-art').click()");
     await waitFor(() => run("!!document.querySelector('#np-mode-option-5')"), 'eligible Artist Only');

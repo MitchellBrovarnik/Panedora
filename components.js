@@ -85,3 +85,78 @@ function debounce(func, wait) {
     timeout = setTimeout(() => func(...args), wait);
   };
 }
+
+function themedPicker(id, label, choices, className) {
+    return `<div class="${className} station-mode-picker" id="${id}-picker">
+        <button class="station-mode-select" id="${id}" type="button"
+          aria-haspopup="listbox" aria-expanded="false" aria-controls="${id}-menu">
+          <span></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="station-mode-menu" id="${id}-menu" role="listbox" aria-label="${escapeAttribute(label)}" hidden>
+          ${choices.map(([value, name]) => `<button class="station-mode-option" type="button" role="option" tabindex="-1"
+            value="${escapeAttribute(value)}"><span class="station-mode-option-name">${escapeHtml(name)}</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+          </button>`).join('')}
+        </div>
+      </div>`;
+}
+
+function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
+    const trigger = picker.querySelector('.station-mode-select');
+    const menu = picker.querySelector('[role="listbox"]');
+    const options = [...menu.querySelectorAll('[role="option"]')];
+    let selected;
+    const setValue = value => {
+        selected = options.find(option => option.value === String(value)) || options[0];
+        for (const option of options) option.setAttribute('aria-selected', String(option === selected));
+        const name = selected.querySelector('.station-mode-option-name').textContent;
+        trigger.value = selected.value;
+        trigger.querySelector('span').textContent = name;
+        trigger.setAttribute('aria-label', `${menu.getAttribute('aria-label')}, ${name}`);
+    };
+    const setOpen = open => {
+        if (open && trigger.getAttribute('aria-disabled') === 'true') return;
+        menu.hidden = !open;
+        trigger.setAttribute('aria-expanded', String(open));
+        if (open) {
+            positionMenu?.();
+            if (!menu.hidden) selected.focus({ preventScroll: true });
+        }
+    };
+    const close = () => {
+        trigger.focus({ preventScroll: true });
+        setOpen(false);
+    };
+    setValue(initialValue);
+    trigger.onclick = () => setOpen(menu.hidden);
+    picker.addEventListener('focusout', event => {
+        if (!picker.contains(event.relatedTarget)) setOpen(false);
+    });
+    picker.onkeydown = event => {
+        if (event.key === 'Escape' && !menu.hidden) {
+            event.preventDefault();
+            event.stopPropagation();
+            close();
+        } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault();
+            if (menu.hidden) {
+                setOpen(true);
+                return;
+            }
+            const index = options.indexOf(document.activeElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? options.length - 1
+                : (index + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+            options[next].focus();
+        }
+    };
+    for (const option of options) {
+        option.onclick = () => {
+            close();
+            if (option === selected) return;
+            setValue(option.value);
+            onSelect(option.value);
+        };
+    }
+    return setValue;
+}

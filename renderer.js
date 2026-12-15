@@ -1580,6 +1580,46 @@ window.addEventListener('panedora-eq-error', () => {
     showErrorToast('Equalizer unavailable. Playing without EQ.');
 });
 
+const AFTER_PLAYBACK_LABEL = 'After on-demand playback';
+const AFTER_PLAYBACK_OPTIONS = [
+    ['stop', 'Stop playback'],
+    ['return', 'Return to previous station'],
+    ['radio', 'Start song radio']
+];
+
+async function bindAfterPlayback() {
+    const row = document.getElementById('after-playback-row');
+    const preference = window.api.settings?.afterPlayback;
+    if (!row || !preference) return;
+    let choice = await preference().catch(() => null);
+    if (!choice || !row.isConnected) return;
+
+    const picker = row.querySelector('.after-playback-picker');
+    const trigger = picker.querySelector('.station-mode-select');
+    trigger.setAttribute('aria-describedby', 'after-playback-description');
+    const setValue = bindThemedPicker(picker, choice, async requested => {
+        trigger.setAttribute('aria-disabled', 'true');
+        const saved = await preference(requested).catch(() => null);
+        if (!row.isConnected) return;
+        if (!saved) showErrorToast('Could not save playback preference.');
+        choice = saved || choice;
+        setValue(choice);
+        trigger.removeAttribute('aria-disabled');
+    }, positionAfterPlaybackMenu);
+    row.hidden = false;
+}
+
+function positionAfterPlaybackMenu() {
+    const menu = document.getElementById('after-playback-menu');
+    if (!menu || menu.hidden) return;
+    const trigger = document.getElementById('after-playback');
+    const viewport = document.getElementById('main-scroll').getBoundingClientRect();
+    if (!positionPickerMenu(menu, trigger, viewport)) {
+        menu.hidden = true;
+        trigger.setAttribute('aria-expanded', 'false');
+    }
+}
+
 function renderSettingsPage() {
     const currentTheme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
     const currentEffect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'aurora';
@@ -1692,6 +1732,13 @@ function renderSettingsPage() {
       ${window.api.settings?.getNormalizeVolume ? `
       <section class="settings-section">
         <h2 class="section-title">Playback</h2>
+        <div id="after-playback-row" class="setting-row" hidden>
+          <div>
+            <label class="setting-label" for="after-playback">${AFTER_PLAYBACK_LABEL}</label>
+            <p class="setting-help" id="after-playback-description">When a song or album finishes. Song radio can save a new station to your Pandora collection.</p>
+          </div>
+          ${themedPicker('after-playback', AFTER_PLAYBACK_LABEL, AFTER_PLAYBACK_OPTIONS, 'after-playback-picker')}
+        </div>
         <div class="setting-row">
           <div>
             <label class="setting-label" for="normalize-volume-toggle">Normalize volume (Experimental)</label>
@@ -1744,6 +1791,7 @@ function renderSettingsPage() {
     </div>`;
 
     bindKeyboardShortcutsSettings();
+    void bindAfterPlayback();
     void bindTrayOptions();
     bindEqualizer();
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
@@ -2299,18 +2347,19 @@ function positionStationModeMenu() {
     const menu = document.getElementById('np-mode-menu');
     const trigger = document.getElementById('np-mode-select');
     if (!menu || menu.hidden || !trigger) return;
-    const anchor = trigger.getBoundingClientRect();
-    if (!anchor.width) return;
     // Fullscreen flattens the scroll wrapper into the player grid.
     const viewport = immersive
         ? { top: immersive.bar.getBoundingClientRect().bottom, bottom: window.innerHeight }
         : document.getElementById('main-scroll').getBoundingClientRect();
+    if (!positionPickerMenu(menu, trigger, viewport)) closeStationModeMenu();
+}
+
+function positionPickerMenu(menu, trigger, viewport) {
+    const anchor = trigger.getBoundingClientRect();
+    if (!anchor.width) return true;
     const top = Math.max(0, viewport.top) + 8;
     const bottom = Math.min(window.innerHeight, viewport.bottom) - 8;
-    if (anchor.bottom <= top || anchor.top >= bottom) {
-        closeStationModeMenu();
-        return;
-    }
+    if (anchor.bottom <= top || anchor.top >= bottom) return false;
     const below = Math.max(0, bottom - anchor.bottom - 6);
     const above = Math.max(0, anchor.top - top - 6);
     const height = Math.min(282, menu.scrollHeight + 2);
@@ -2318,6 +2367,7 @@ function positionStationModeMenu() {
     menu.dataset.placement = opensAbove ? 'above' : 'below';
     menu.style.maxHeight = Math.min(282, opensAbove ? above : below) + 'px';
     if (menu.contains(document.activeElement)) focusStationModeOption(document.activeElement);
+    return true;
 }
 
 function closeStationModeMenu(restoreFocus = false) {
@@ -3287,7 +3337,10 @@ function initEventListeners() {
         if (!event.target.closest('.station-mode-picker')) closeStationModeMenu();
     });
     window.addEventListener('resize', positionStationModeMenu);
-    document.getElementById('main-scroll').addEventListener('scroll', positionStationModeMenu);
+    window.addEventListener('resize', positionAfterPlaybackMenu);
+    const mainScroll = document.getElementById('main-scroll');
+    mainScroll.addEventListener('scroll', positionStationModeMenu);
+    mainScroll.addEventListener('scroll', positionAfterPlaybackMenu);
     // Navigation
     DOM.navItems.forEach(item => {
         item.addEventListener('click', (e) => {

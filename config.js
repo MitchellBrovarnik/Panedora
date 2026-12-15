@@ -242,6 +242,19 @@ module.exports = {
     },
 
     getNormalizeVolume: () => getConfig().normalizeVolume === true,
+    getAfterPlayback: () => {
+        const stored = getConfig();
+        return stored.credentials?.email && stored.afterPlayback?.account === stored.credentials.email
+            ? stored.afterPlayback.choice : 'stop';
+    },
+    setAfterPlayback: choice => {
+        const account = getConfig().credentials?.email;
+        if (!account || !['stop','return','radio'].includes(choice)) return false;
+        const next = { ...getConfig(), afterPlayback:{ account, choice } };
+        if (!writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
     setNormalizeVolume: enabled => {
         if (typeof enabled !== 'boolean') return false;
         const next = { ...getConfig(), normalizeVolume: enabled };
@@ -362,6 +375,7 @@ module.exports = {
         setConfig('authToken', null);
         setConfig('csrfToken', null);
         setConfig('listenerId', null);
+        setConfig('afterPlayback', null);
         setConfig('shuffleStation', null);
         setConfig('stationRecency', null);
     }
