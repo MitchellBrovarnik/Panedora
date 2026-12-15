@@ -52,6 +52,7 @@ test('the website demo snapshot matches the current desktop interface', () => {
     const result = spawnSync(process.execPath, ['scripts/build-site-demo.js', '--check'], { cwd: root, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const html = read('docs/demo/index.html');
+    assert.match(html, /<meta name="robots" content="noindex">/);
     assert.match(html, /connect-src 'none'/);
     assert.match(html, /media-src 'none'/);
     assert.doesNotMatch(html, /titlebar-minimize/);

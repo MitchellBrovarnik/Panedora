@@ -13,7 +13,7 @@ const css = clean(banner + read('styles.css').replace("url('assets/InterVariable
 const revision = crypto.createHash('sha256').update(app + css + read('docs/demo/demo.js') + read('docs/demo/demo.css')).digest('hex').slice(0, 10);
 let html = read('index.html')
     .replace(/<meta http-equiv="Content-Security-Policy"\s+content="[^"]*">/, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">`)
-    .replace('<title>Panedora</title>', '<title>Panedora interactive demo — no audio</title>')
+    .replace('<title>Panedora</title>', '<meta name="robots" content="noindex">\n    <title>Panedora interactive demo — no audio</title>')
     .replace('<link rel="stylesheet" href="styles.css">', `<link rel="stylesheet" href="app.css?v=${revision}">\n    <link rel="stylesheet" href="demo.css?v=${revision}">`)
     .replace('src="assets/icon.png"', 'src="../assets/panedora-mark.png"')
     .replaceAll('role="progressbar"', 'role="slider" aria-label="Sample song position"')
