@@ -1699,6 +1699,59 @@ test('New Home limits Jump back in, isolates pins by account and preserves playe
     assert.equal(choose('.radio-tile').dataset.id, 'station-3');
 });
 
+test('clearing Search removes queue buttons and ignores delayed results', t => {
+    const { ui, window, events, node, choose } = radioHome(t);
+    ui.render('search');
+    const type = value => {
+        node('search-input').value = value;
+        node('search-input').dispatchEvent(new window.Event('input'));
+    };
+    const results = { query: 'rain', onDemand: true, songs: [{ id: 'TR:4', title: 'Rain', artist: 'Test' }] };
+    type('rain');
+    events.SearchResults(results);
+    assert.ok(choose('#search-songs .queue-add'));
+    type('');
+    assert.equal(node('search-songs'), null);
+    events.SearchResults(results);
+    assert.equal(ui.state.searchResults, null);
+    type('wind');
+    events.SearchResults(results);
+    assert.equal(node('search-songs'), null);
+    events.SearchResults({ ...results, query: 'wind' });
+    assert.ok(node('search-songs'));
+    type('w');
+    assert.equal(node('search-songs'), null);
+});
+
+test('a rejected search leaves a usable input and an error instead of an endless spinner', async t => {
+    const { ui, window, node, choose } = radioHome(t);
+    window.api.content.search = async () => { throw new Error('Unavailable'); };
+    ui.render('search');
+    const field = node('search-input');
+    field.focus();
+    field.value = 'rain';
+    field.dispatchEvent(new window.Event('input'));
+    assert.ok(choose('.loading-spinner'));
+    await new Promise(resolve => window.setTimeout(resolve, 350));
+    assert.match(choose('.empty-state').textContent, /Search unavailable/);
+    assert.equal(window.document.activeElement, field);
+});
+
+test('signing out clears Search and cancels an unsent query across accounts', async t => {
+    const { ui, window, events, node } = radioHome(t);
+    const queries = [];
+    window.api.content.search = async query => queries.push(query);
+    ui.render('search');
+    node('search-input').value = 'private';
+    node('search-input').dispatchEvent(new window.Event('input'));
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'second' });
+    await new Promise(resolve => window.setTimeout(resolve, 350));
+    assert.deepEqual(queries, []);
+    assert.equal(node('search-input').value, '');
+    assert.equal(ui.state.searchQuery, '');
+});
+
 test('late station modes and an unchanged collection leave the Shuffle picker open', async t => {
     const { ui, node, window, events, stations } = radioHome(t);
     await tick();

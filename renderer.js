@@ -573,7 +573,10 @@ async function openCatalogArtist(artist) {
 function renderSearchPage() {
     const view = AppState.catalogArtist;
     if (!view && !AppState.searchResults) {
-        DOM.pageContent.innerHTML = createEmptyState('Search Pandora', 'Find songs, artists, albums, and stations');
+        DOM.pageContent.innerHTML = AppState.searchQuery.length >= 2
+            ? createLoadingSpinner('Searching…')
+            : createEmptyState('Search Pandora', AppState.searchQuery
+                ? 'Type at least two characters to search.' : 'Find songs, artists, albums, and stations');
         return;
     }
     const results = view ? view.results : AppState.searchResults;
@@ -601,6 +604,7 @@ function renderSearchPage() {
     if (!songs.length && !albums.length && !artists.length && !stations.length) {
         if (view && !results && !view.error) html += createLoadingSpinner('Loading artist…');
         else if (view) html += createEmptyState('No catalog results', view.error || 'Pandora returned no songs or albums for this artist.');
+        else if (results.failed) html += createEmptyState('Search unavailable', 'Please try again.');
         else html += createEmptyState('No results found', `No results for "${AppState.searchQuery}"`);
     }
     DOM.pageContent.innerHTML = `<div class="fade-in">${html}</div>`;
@@ -3709,9 +3713,14 @@ function playStation(station) {
 
 // Search with debounce
 const debouncedSearch = debounce(async (query) => {
-    if (query.length < 2) return;
-    AppState.searchQuery = query;
-    await window.api.content.search(query);
+    if (!AppState.isLoggedIn || query !== AppState.searchQuery || query.length < 2) return;
+    try {
+        await window.api.content.search(query);
+    } catch {
+        if (query !== AppState.searchQuery) return;
+        AppState.searchResults = { failed: true };
+        if (AppState.currentPage === 'search') renderSearchPage();
+    }
 }, 300);
 
 // ============================================================================
@@ -3802,7 +3811,10 @@ function initEventListeners() {
     // Search input
     DOM.searchInput.addEventListener('input', (e) => {
         AppState.catalogArtist = null;
-        debouncedSearch(e.target.value);
+        AppState.searchQuery = e.target.value.trim();
+        AppState.searchResults = null;
+        if (AppState.currentPage === 'search') renderSearchPage();
+        debouncedSearch(AppState.searchQuery);
     });
 
     // Player controls
@@ -4382,7 +4394,8 @@ function initAPIListeners() {
 
     // Search results
     window.api.onSearchResults((data) => {
-
+        // The user can edit or clear the field before the next request is sent.
+        if (!AppState.isLoggedIn || data.query !== AppState.searchQuery) return;
         AppState.searchResults = data;
         if (AppState.currentPage === 'search') {
             renderSearchPage();
@@ -4431,6 +4444,7 @@ function initAPIListeners() {
 
             AppState.catalogArtist = null;
             AppState.searchResults = null;
+            AppState.searchQuery = DOM.searchInput.value = '';
             // Clear physical UI text and artwork
             if (DOM.nowPlayingTitle) DOM.nowPlayingTitle.textContent = 'Not Playing';
             if (DOM.nowPlayingArtist) DOM.nowPlayingArtist.textContent = '--';

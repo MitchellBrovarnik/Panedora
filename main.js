@@ -1902,7 +1902,7 @@ ipcMain.handle('CONTENT:PLAY_SHUFFLE', () => trackSelection(playShuffle()));
 ipcMain.handle('CONTENT:SEARCH', async (event, query) => {
     const revision = ++searchRevision;
     const results = await api.search(query);
-    if (revision === searchRevision) sendToUI('UI:SEARCH_RESULTS', results);
+    if (revision === searchRevision) sendToUI('UI:SEARCH_RESULTS', { ...results, query });
     return results;
 });
 
