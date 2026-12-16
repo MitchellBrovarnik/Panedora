@@ -277,10 +277,9 @@ window.RadioHome = (() => {
         dialog.showModal();
     }
 
-    function drawMix(home, state, stations) {
+    function drawMix(home, state, mix) {
         const settings = home.mix;
         const source = home.querySelector('.radio-source');
-        const mix = mixDetails(settings, stations);
         const { local, members } = mix;
         const count = members.length;
         const presets = settings.presets || [];
@@ -322,7 +321,7 @@ window.RadioHome = (() => {
         };
         const picker = source.querySelector('.radio-mix-picker');
         const trigger = picker.querySelector('.station-mode-select');
-        trigger.disabled = play.disabled = !stations.length || !!home.savingMix;
+        trigger.disabled = play.disabled = !AppState.stations.length || !!home.savingMix;
         const reset = bindThemedPicker(picker, key, async choice => {
             if (choice === 'edit' || choice === 'choose') {
                 reset(key);
@@ -332,8 +331,12 @@ window.RadioHome = (() => {
             const preset = presets.find(item => 'preset:' + item.name === choice);
             home.savingMix = true;
             trigger.disabled = play.disabled = home.querySelector('.radio-edit').disabled = true;
+            // Older presets can contain more IDs than the current collection.
+            const available = new Set(AppState.stations.filter(s => !isShuffleCollectionStation(s) &&
+                s.canShuffleStation !== false).map(idOf));
+            const ids = (preset?.ids || settings.ids || []).filter(id => available.has(id));
             const saved = await window.api.content.saveMix({
-                mode: preset ? 'custom' : 'pandora', ids: preset?.ids || settings.ids,
+                mode: preset ? 'custom' : 'pandora', ids,
                 presets, activePreset: preset?.name || null
             }).catch(() => false);
             if (!home.isConnected) return;
@@ -475,12 +478,18 @@ window.RadioHome = (() => {
             drawSongs(home, songs);
         }
         home.querySelector('.radio-edit').disabled = !stations.length || !!home.savingMix;
-        const mixKey = JSON.stringify([home.mix, state.isShuffle, state.shuffleMix, AppState.stations.length,
+        const mixKey = JSON.stringify([home.mix, state.isShuffle, state.shuffleMix, stations.length,
             stations.find(isShuffleCollectionStation)?.shuffleStationIds]);
         if (home.mix && (home.mixKey !== mixKey || home.collection !== AppState.stations)) {
-            home.mixKey = mixKey;
             home.collection = AppState.stations;
-            drawMix(home, state, stations);
+            const mix = mixDetails(home.mix, stations);
+            // Keep an open picker and its focus on equivalent collection updates.
+            const art = JSON.stringify([mix.members.length, mix.members.slice(0, 3).map(s => s.image)]);
+            if (home.mixKey !== mixKey || home.mixArt !== art) {
+                home.mixKey = mixKey;
+                home.mixArt = art;
+                drawMix(home, state, mix);
+            }
         }
     }
 
@@ -539,10 +548,10 @@ window.SongQueue = (() => {
     function bindQueueRow(row, item, index) {
         const track = row.querySelector('.queue-track');
         const list = row.parentElement;
-        let dragged = false;
+        let suppressClick = false;
         track.title = 'Click to play · Drag to reorder · Alt + ↑ / ↓';
         track.onclick = event => {
-            if (!dragged || !event.detail) void change('play', item);
+            if (!suppressClick || !event.detail) void change('play', item);
         };
         track.onkeydown = event => {
             if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
@@ -552,7 +561,7 @@ window.SongQueue = (() => {
         };
         track.onpointerdown = event => {
             if (event.button !== 0 || !event.isPrimary || cancelDrag) return;
-            dragged = false;
+            suppressClick = false;
             if (items.length < 2) return;
             const id = event.pointerId;
             const start = event.clientY;
@@ -560,6 +569,7 @@ window.SongQueue = (() => {
             const rows = Array.from(list.children);
             const height = row.getBoundingClientRect().height;
             let y = start, target = index, frame;
+            let dragging = false;
             track.setPointerCapture(id);
 
             // Move the surrounding rows locally and commit just one change on drop.
@@ -588,27 +598,33 @@ window.SongQueue = (() => {
             track.onpointermove = move => {
                 if (move.pointerId !== id) return;
                 y = move.clientY;
-                if (!dragged) {
+                if (!dragging) {
+                    // Pointer capture can send a click even when released outside the row.
+                    if (Math.abs(move.clientX - event.clientX) >= 5) suppressClick = true;
                     if (Math.abs(y - start) < 5) return;
-                    dragged = true;
+                    dragging = suppressClick = true;
                     row.classList.add('dragging');
                     frame = requestAnimationFrame(autoScroll);
                 }
                 position();
             };
-            cancelDrag = () => {
+            function finishDrag() {
                 cancelAnimationFrame(frame);
                 track.onpointermove = track.onpointerup = track.onlostpointercapture = track.onpointercancel = null;
                 if (track.hasPointerCapture(id)) track.releasePointerCapture(id);
                 row.classList.remove('dragging');
                 for (const other of rows) other.style.transform = '';
                 cancelDrag = null;
+            }
+            cancelDrag = () => {
+                suppressClick = true;
+                finishDrag();
             };
             track.onlostpointercapture = track.onpointercancel = cancelDrag;
             track.onpointerup = up => {
                 if (up.pointerId !== id) return;
-                cancelDrag();
-                if (dragged && target !== index) void change('move', { id: item.id, index: target, targetId: items[target].id });
+                finishDrag();
+                if (dragging && target !== index) void change('move', { id: item.id, index: target, targetId: items[target].id });
             };
         };
     }
