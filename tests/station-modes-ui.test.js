@@ -1497,7 +1497,21 @@ function radioHome(t) {
     return { ...s, choose, stations };
 }
 
-test('Radio keeps the sleeve and tuning menu on pause and opens the windowed player without toggling playback', async t => {
+test('Home layout offers Classic by default and recognizes an existing New Home (Beta) preference', t => {
+    const { ui, window, node } = setup(t);
+    ui.render('settings');
+    const label = () => node('home-layout').textContent.trim();
+    assert.equal(label(), 'Classic');
+    assert.deepEqual([...node('home-layout-menu').querySelectorAll('[role=option]')].map(el => el.textContent.trim()),
+        ['Classic', 'New Home (Beta)']);
+    window.localStorage.setItem('panedora-home-layout', 'radio');
+    ui.render('settings');
+    assert.equal(label(), 'New Home (Beta)');
+    assert.equal(node('home-layout').getAttribute('aria-label'), 'Home layout, New Home (Beta)');
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'radio');
+});
+
+test('New Home keeps the sleeve and tuning menu on pause and opens the windowed player without toggling playback', async t => {
     const { ui, choose, node, calls, window } = radioHome(t);
     await tick();
     const sleeve = choose('.radio-sleeve');
@@ -1524,7 +1538,7 @@ test('Radio keeps the sleeve and tuning menu on pause and opens the windowed pla
     assert.equal(window.localStorage.getItem('panedora-home-layout'), 'classic');
 });
 
-test('Radio limits Jump back in, isolates pins by account and preserves player history with Play again off', async t => {
+test('New Home limits Jump back in, isolates pins by account and preserves player history with Play again off', async t => {
     const { ui, choose, node, events, window, calls } = radioHome(t);
     const many = selector => window.document.querySelectorAll(selector);
     const history = Array.from({ length: 20 }, (_, i) => ({ songTitle: 'Last ' + i, trackToken: 't' + i, catalogId: 'TR:' + i }));
@@ -1550,7 +1564,7 @@ test('Radio limits Jump back in, isolates pins by account and preserves player h
     assert.equal(choose('.radio-tile').dataset.id, 'station-3');
 });
 
-test('Radio mix selector saves for the next shuffle and the editor filters without dropping other selections', async t => {
+test('New Home mix selector saves for the next shuffle and the editor filters without dropping other selections', async t => {
     const { ui, choose, node, window, calls } = radioHome(t);
     await tick();
     let saved;
@@ -1589,7 +1603,7 @@ test('the Premium Search queue button never activates the parent song or starts 
     assert.match(choose('#song-queue ol').textContent, /Thunder/);
 });
 
-test('Radio uses the editor’s legacy preset matching, preserves unnamed mixes and retries failed reads', async t => {
+test('New Home uses the editor’s legacy preset matching, preserves unnamed mixes and retries failed reads', async t => {
     const { window, choose, node, ui } = radioHome(t);
     const settings = { mode: 'custom', ids: ['station-1'], presets: [{ name: 'Focus', ids: ['station-1'] }] };
     window.api.content.getMix = async () => settings;

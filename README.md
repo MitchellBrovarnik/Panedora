@@ -34,6 +34,10 @@ Panedora is designed to provide the absolute best desktop listening experience f
 
 ## Key Features
 
+### New Home (Beta)
+
+To try the redesigned homepage, choose **Settings → Appearance → Home layout → New Home (Beta)**. Pin favorite stations, edit a Shuffle mix, or open the larger player from the featured artwork. **Classic** remains the default. You can switch back at any time without losing your pins.
+
 ### Immersive Glassmorphism Design
 *   **Theme-Driven Aesthetic:** The entire app background, accent colors, glows, and gradients are controlled by CSS custom properties that update at runtime. The look of the app is completely determined by whichever theme you have selected — there is no single fixed color scheme.
 *   **10 Built-In Themes.** In **Settings → Color Theme**, choose Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, or one of two adaptive themes.
