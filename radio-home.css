@@ -323,7 +323,7 @@
     .radio-stack img:nth-child(3) { display: none; }
 }
 
-/* Enlarge the in-window player only for the Radio layout. F11 has its own grid. */
+/* Enlarge the in-window player only for New Home (Beta). F11 has its own grid. */
 body:not([data-stage]) #page-content:has(.radio-player) { height: 100%; }
 body:not([data-stage]) .radio-player {
     padding: clamp(0px, 1vh, 12px);

@@ -1,4 +1,5 @@
-// Radio is an optional desktop view of the same collection and player as Classic.
+// New Home (Beta) shares Classic's collection and player. Keep the stored
+// 'radio' value so existing users keep their layout preference.
 // Keep render state on the mounted view so stale mix reads cannot affect a new login.
 window.RadioHome = (() => {
     const layoutKey = 'panedora-home-layout';
@@ -37,12 +38,12 @@ window.RadioHome = (() => {
 
     function settings() {
         return `<div class="home-layout-settings">
-            <div class="setting-row" data-setting="home layout classic radio pins shuffle">
+            <div class="setting-row" data-setting="home layout classic new beta redesign pins shuffle">
                 <div><label class="setting-label" for="home-layout">Home layout</label>
-                <p class="setting-help">Classic shows a station grid. Radio adds a featured station, pins and quick access to Shuffle.</p></div>
-                ${themedPicker('home-layout', 'Home layout', [['classic', 'Classic'], ['radio', 'Radio']], 'after-playback-picker')}
+                <p class="setting-help">Try the new Home with a featured station, pins and Shuffle. Switch back to Classic anytime.</p></div>
+                ${themedPicker('home-layout', 'Home layout', [['classic', 'Classic'], ['radio', 'New Home (Beta)']], 'after-playback-picker')}
             </div>
-            <div class="setting-row" data-setting="radio recent songs history" id="home-history-row" hidden>
+            <div class="setting-row" data-setting="new home beta recent songs history" id="home-history-row" hidden>
                 <div><label class="setting-label" for="home-history">Show Play again on Home</label>
                 <p class="setting-help">Hide recent songs to give station shortcuts more room.</p></div>
                 <input id="home-history" class="setting-toggle" type="checkbox" role="switch" ${showRecent() ? 'checked' : ''}>

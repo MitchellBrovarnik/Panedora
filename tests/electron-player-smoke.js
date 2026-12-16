@@ -1751,7 +1751,7 @@ app.whenReady().then(async () => {
         document.getElementById('home-layout').click();
         document.querySelector('#home-layout-menu [value="radio"]').click();
         renderPage('home')`);
-    await waitFor(() => run("!!document.getElementById('radio-mix')"), 'Radio Home mix picker');
+    await waitFor(() => run("!!document.getElementById('radio-mix')"), 'New Home (Beta) mix picker');
     assert.equal(await run("document.querySelector('.radio-feature h1').textContent"), 'Shuffle Stations');
     assert.equal(await run(`(() => {
         const sleeve = document.querySelector('.radio-sleeve');
