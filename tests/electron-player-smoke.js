@@ -1251,7 +1251,7 @@ app.whenReady().then(async () => {
     await waitFor(() => run('AppState.stations.length === 2'), 'station collection');
     await waitFor(() => run("document.getElementById('whats-new').open"), 'first sign-in after an upgrade');
     assert.equal(await run("document.querySelector('.release-version').textContent"), 'v' + app.getVersion());
-    await waitFor(() => require('../config').getWhatsNewVersion() === app.getVersion(), 'installed version recorded');
+    assert.notEqual(require('../config').getWhatsNewVersion(), app.getVersion());
     await capture('whats-new');
     await run("document.getElementById('try-new-home').click()");
     await waitFor(() => run("!document.getElementById('whats-new').open && !!document.getElementById('exit-home-preview')"), 'temporary Home after upgrade');
@@ -1262,6 +1262,14 @@ app.whenReady().then(async () => {
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
     await waitFor(() => run("!!document.getElementById('home-recent')"), 'Escape returns to Classic Home');
     assert.equal(await run("localStorage.getItem('panedora-home-layout')"), null);
+    await waitFor(() => run("document.getElementById('whats-new').open"), 'Escape restores What’s new');
+    await run("document.getElementById('try-new-home').click()");
+    await run("document.getElementById('exit-home-preview').click()");
+    assert.equal(await run("document.getElementById('whats-new').open"), true);
+    assert.notEqual(require('../config').getWhatsNewVersion(), app.getVersion());
+    await run("document.querySelector('#whats-new .release-done').click()");
+    await waitFor(() => require('../config').getWhatsNewVersion() === app.getVersion(), 'Got it records the installed version');
+    assert.equal(await run("document.getElementById('whats-new').open"), false);
     // The empty test profile emits a startup sign-in toast before fixture login.
     await run("document.querySelectorAll('.error-toast').forEach(toast => toast.remove())");
     await capture('update-banner');

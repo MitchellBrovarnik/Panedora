@@ -518,11 +518,12 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
     s.node('stream-conflict-dialog').dispatchEvent(new s.window.Event('close'));
     assert.equal(dialog.open, true);
     assert.equal(dialog.querySelector('.release-version').textContent, 'v2.0.0');
-    assert.equal(shown, 1);
+    assert.equal(shown, 0);
     dialog.querySelector('.release-notes').click();
     await tick();
     assert.equal(dialog.querySelector('.release-error').hidden, false);
-    dialog.close();
+    dialog.querySelector('.release-done').click();
+    assert.equal(dialog.open, false);
     s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', whatsNew: { version: '2.0.0', pending: false } });
     s.ui.render('settings');
     assert.equal(s.node('show-whats-new'), null);
@@ -541,7 +542,7 @@ function upgradeHome(t, savedLayout) {
     return s;
 }
 
-test('Try New Home works before the collection loads and Exit preview preserves playback and the saved layout', t => {
+test('Exit preview returns to What’s new without changing playback or the saved layout', t => {
     const { window, node, ui, events } = upgradeHome(t);
     const layout = () => window.localStorage.getItem('panedora-home-layout');
     assert.equal(node('try-new-home').hidden, false);
@@ -561,9 +562,38 @@ test('Try New Home works before the collection loads and Exit preview preserves 
     assert.equal(layout(), null);
     assert.equal(ui.state.playerState.trackToken, 'current');
     assert.equal(ui.state.playerState.isPlaying, true);
-    assert.equal(window.document.activeElement.dataset.page, 'home');
+    assert.equal(node('whats-new').open, true);
+    assert.equal(node('try-new-home').hidden, false);
+});
+
+test('only Got it acknowledges the update after repeated previews and mini mode', t => {
+    let acknowledgements = 0;
+    const { node, events, window } = setup(t, { updates: { whatsNewShown: async () => acknowledgements++ } });
+    const dialog = node('whats-new');
+    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: !acknowledgements } });
+    login();
+    dialog.querySelector('.release-body').scrollTop = 12;
+    for (let i = 0; i < 2; i++) {
+        node('try-new-home').click();
+        dialog.dispatchEvent(new window.Event('close'));
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+        assert.equal(dialog.open, false);
+        node('exit-home-preview').click();
+        assert.equal(dialog.open, true);
+        assert.equal(dialog.querySelector('.release-body').scrollTop, 12);
+    }
+    events.MiniMode({ isMini: true });
+    assert.equal(dialog.open, false);
+    events.MiniMode({ isMini: false });
+    assert.equal(dialog.open, true);
+    assert.equal(acknowledgements, 0);
+    dialog.querySelector('.release-done').click();
+    assert.equal(acknowledgements, 1);
+    assert.equal(dialog.open, false);
+    dialog.dispatchEvent(new window.Event('close'));
     window.document.dispatchEvent(new window.Event('visibilitychange'));
-    assert.equal(node('whats-new').open, false);
+    login();
+    assert.equal(dialog.open, false);
 });
 
 test('Escape dismisses menus first and does not exit a preview behind the mini player', async t => {
@@ -582,8 +612,10 @@ test('Escape dismisses menus first and does not exit a preview behind the mini p
     escape();
     events.MiniMode({ isMini: false });
     assert.ok(node('exit-home-preview'));
-    escape();
+    assert.equal(node('whats-new').open, false);
+    assert.equal(escape(), false, 'Esc must not cancel the reopened dialog');
     assert.ok(node('home-recent'));
+    assert.equal(node('whats-new').open, true);
 });
 
 test('preview leaves Classic selected in Settings until the user chooses New Home', t => {
@@ -644,9 +676,10 @@ test('What’s new waits for a minimized window to become visible', t => {
     assert.equal(shown, 0);
     Object.defineProperty(d, 'hidden', { value: false });
     d.dispatchEvent(new s.window.Event('visibilitychange'));
-    assert.equal(shown, 1);
+    assert.equal(shown, 0);
     assert.equal(s.node('whats-new').querySelector('.release-version').textContent, 'Preview');
-    s.node('whats-new').close();
+    s.node('whats-new').querySelector('.release-done').click();
+    assert.equal(shown, 1);
     d.dispatchEvent(new s.window.Event('visibilitychange'));
     assert.equal(s.node('whats-new').open, false);
 });

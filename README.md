@@ -47,10 +47,10 @@ The Windows uninstaller keeps your settings and saved sign-in by default. Select
 | Action | How it works |
 | --- | --- |
 | Preview the layout | On upgrade to 2.0.0, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
-| End the preview | On Home, click **Exit preview** or press **Esc**. Music keeps playing. Signing out or restarting also ends the preview. |
+| End the preview | On Home, click **Exit preview** or press **Esc** to return to Classic and reopen **What’s new**. Music keeps playing. You can try the layout again before choosing **Got it**. |
 | Save a layout | Choose **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes. |
 
-The upgrade dialog appears once after sign-in when the main window is visible. Fresh installations skip it. If you dismiss the invitation, both layouts remain available in Settings.
+The upgrade dialog appears after sign-in when the main window is visible. **Got it** dismisses it for this release. Signing out or restarting ends an unsaved preview. Both layouts remain available in Settings. Fresh installations skip the dialog.
 
 ## Listening features
 

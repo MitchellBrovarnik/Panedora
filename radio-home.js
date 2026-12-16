@@ -176,6 +176,7 @@ window.RadioHome = (() => {
             previewing = false;
             renderPage('home');
             document.querySelector('.nav-item[data-page="home"]').focus({ preventScroll: true });
+            resumeWhatsNew();
         };
         home.querySelector('.radio-all').onclick = () => {
             AppState.libraryFilter = '';

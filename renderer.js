@@ -2480,7 +2480,12 @@ document.addEventListener('keydown', event => {
         if (immersive.browsing) showImmersiveLayout();
         else closeImmersive();
     } else if (event.key === 'Escape' && !event.defaultPrevented && !document.body.classList.contains('mini-mode')) {
-        document.getElementById('exit-home-preview')?.click();
+        const exit = document.getElementById('exit-home-preview');
+        if (exit) {
+            // The same Escape must not also cancel the dialog we are reopening.
+            event.preventDefault();
+            exit.click();
+        }
     }
 });
 
@@ -2901,12 +2906,25 @@ function showPendingWhatsNew() {
     const dialog = document.getElementById('whats-new');
     dialog.querySelector('.release-version').textContent = whatsNew.version ? 'v' + whatsNew.version : 'Preview';
     dialog.querySelector('#try-new-home').hidden = !window.RadioHome || window.RadioHome.enabled();
-    dialog.querySelector('details').open = false;
+    if (whatsNew.scrollTop === undefined) dialog.querySelector('details').open = false;
     dialog.querySelector('.release-error').hidden = true;
-    dialog.showModal();
-    dialog.querySelector('.release-body').scrollTop = 0;
     whatsNew.pending = false;
-    void window.api.updates.whatsNewShown().catch(() => {});
+    dialog.showModal();
+    dialog.querySelector('.release-body').scrollTop = whatsNew.scrollTop ?? 0;
+}
+
+function suspendWhatsNew({ pending = false } = {}) {
+    const dialog = document.querySelector('#whats-new[open]');
+    if (!dialog || !whatsNew) return;
+    whatsNew.pending = pending;
+    whatsNew.scrollTop = dialog.querySelector('.release-body').scrollTop;
+    dialog.close();
+}
+
+function resumeWhatsNew() {
+    if (!whatsNew) return;
+    whatsNew.pending = true;
+    showPendingWhatsNew();
 }
 
 function initWhatsNew() {
@@ -2914,8 +2932,14 @@ function initWhatsNew() {
     if (!dialog || !window.api.updates?.whatsNewShown) return;
     dialog.querySelector('#try-new-home').addEventListener('click', () => {
         if (!dialog.open || !AppState.isLoggedIn || !window.RadioHome || window.RadioHome.enabled()) return;
-        dialog.close();
+        suspendWhatsNew();
         window.RadioHome.startPreview();
+    });
+    dialog.querySelector('.release-done').addEventListener('click', () => {
+        if (!dialog.open || !whatsNew) return;
+        whatsNew = null;
+        dialog.close();
+        void window.api.updates.whatsNewShown().catch(() => {});
     });
     const more = dialog.querySelector('details');
     more.addEventListener('toggle', () => {
@@ -2930,8 +2954,7 @@ function initWhatsNew() {
         } catch { /* Leave the highlights open for a retry. */ }
         error.hidden = false;
     });
-    // A minimized launch, a player prompt or the mini player can delay the
-    // first visible opportunity. Never record the version while it is hidden.
+    // A minimized launch, a player prompt or the mini player can delay the dialog.
     document.addEventListener('visibilitychange', showPendingWhatsNew);
     document.addEventListener('close', showPendingWhatsNew, true);
     document.addEventListener('fullscreenchange', showPendingWhatsNew);
@@ -4430,7 +4453,7 @@ function initAPIListeners() {
         updateFooterThumbVisibility();
         // Collapse volume slider by default in mini mode, reset when leaving
         if (data.isMini) {
-            document.querySelector('#whats-new[open]')?.close();
+            suspendWhatsNew({ pending: true });
             mixRequest++;
             document.querySelector('#song-queue[open]')?.close();
             document.querySelector('#settings-confirm[open]')?.close();
