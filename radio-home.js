@@ -26,12 +26,14 @@ window.RadioHome = (() => {
         fill="${key === 'play' ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="1.8"
         stroke-linecap="round" stroke-linejoin="round"><path d="${paths[key]}"/></svg>`;
     let pinKey;
+    let shortcutsKey;
     let pins = [];
     let premium = false;
 
     function login(status) {
         previewing = false;
         pinKey = status.isLoggedIn && status.historyKey ? 'panedora-pins-' + status.historyKey : null;
+        shortcutsKey = pinKey && 'panedora-mix-shortcuts-' + status.historyKey;
         premium = status.isLoggedIn && !!status.premium;
         pins = [];
         if (pinKey) {
@@ -205,6 +207,76 @@ window.RadioHome = (() => {
         sync();
     }
 
+    const shortcutLimit = 4;
+    function mixShortcuts(presets) {
+        // The editor appends a preset on both Save and Save and play.
+        const latest = presets.slice().reverse();
+        if (latest.length <= shortcutLimit) return latest;
+        if (shortcutsKey) {
+            try {
+                const saved = JSON.parse(localStorage.getItem(shortcutsKey));
+                if (Array.isArray(saved)) {
+                    const chosen = latest.filter(item => saved.includes(item.name));
+                    if (chosen.length) return chosen.slice(0, shortcutLimit);
+                }
+            } catch { /* Use the most recently saved mixes. */ }
+        }
+        return latest.slice(0, shortcutLimit);
+    }
+
+    function chooseMixShortcuts(home, presets, visible) {
+        const dialog = document.createElement('dialog');
+        dialog.id = 'mix-shortcuts';
+        dialog.setAttribute('aria-labelledby', 'mix-shortcuts-title');
+        dialog.innerHTML = `<h2 id="mix-shortcuts-title">Choose mixes</h2>
+            <p>Show up to four saved mixes below Pandora Shuffle.</p>
+            <div class="shortcut-mixes"></div>
+            <p role="status"></p>
+            <footer><button class="latest">Use latest four</button>
+            <button class="cancel">Cancel</button><button class="save">Save</button></footer>`;
+        const list = dialog.querySelector('.shortcut-mixes');
+        const save = dialog.querySelector('.save');
+        const boxes = presets.slice().reverse().map(item => {
+            const label = document.createElement('label');
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.value = item.name;
+            box.checked = visible.includes(item);
+            label.append(box, item.name);
+            list.append(label);
+            return box;
+        });
+        const chosen = () => boxes.filter(box => box.checked).map(box => box.value);
+        function update() {
+            const count = chosen().length;
+            for (const box of boxes) box.disabled = !box.checked && count >= shortcutLimit;
+            dialog.querySelector('[role=status]').textContent = count + ' of 4 selected';
+            save.disabled = !count;
+        }
+        function apply(names) {
+            if (!home.isConnected || !dialog.open) return;
+            try {
+                if (names) localStorage.setItem(shortcutsKey, JSON.stringify(names));
+                else localStorage.removeItem(shortcutsKey);
+            } catch {
+                dialog.querySelector('[role=status]').textContent = 'Could not save your choices.';
+                return;
+            }
+            dialog.close();
+            home.mixKey = null;
+            sync();
+            document.getElementById('radio-mix')?.focus({ preventScroll: true });
+        }
+        list.onchange = update;
+        update();
+        save.onclick = () => apply(chosen());
+        dialog.querySelector('.latest').onclick = () => apply(null);
+        dialog.querySelector('.cancel').onclick = () => dialog.close();
+        dialog.onclose = () => dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
+    }
+
     function drawMix(home, state, stations) {
         const settings = home.mix;
         const source = home.querySelector('.radio-source');
@@ -214,8 +286,9 @@ window.RadioHome = (() => {
         const presets = settings.presets || [];
         const key = local ? settings.activePreset ? 'preset:' + settings.activePreset : 'custom' : 'pandora';
         const options = [['pandora', 'Pandora Shuffle']];
-        if (key === 'custom') options.push(['custom', 'Custom mix']);
-        for (const item of presets) options.push(['preset:' + item.name, item.name]);
+        const visible = mixShortcuts(presets);
+        for (const item of visible) options.push(['preset:' + item.name, item.name]);
+        if (presets.length > shortcutLimit && shortcutsKey) options.push(['choose', 'Choose mixes…']);
         options.push(['edit', 'Edit mixes…']);
         source.innerHTML = `<div class="radio-stack"></div>
             <div class="radio-choose">
@@ -251,8 +324,9 @@ window.RadioHome = (() => {
         const trigger = picker.querySelector('.station-mode-select');
         trigger.disabled = play.disabled = !stations.length || !!home.savingMix;
         const reset = bindThemedPicker(picker, key, async choice => {
-            if (choice === 'edit') {
+            if (choice === 'edit' || choice === 'choose') {
                 reset(key);
+                if (choice === 'choose') return chooseMixShortcuts(home, presets, visible);
                 return editLocalMix();
             }
             const preset = presets.find(item => 'preset:' + item.name === choice);
@@ -272,7 +346,7 @@ window.RadioHome = (() => {
                 button.disabled = !AppState.stations.length;
             }
         }, () => positionPickerMenu(picker.querySelector('[role=listbox]'), trigger,
-            document.getElementById('main-scroll').getBoundingClientRect()));
+            document.getElementById('main-scroll').getBoundingClientRect()), mix.name);
     }
 
     function drawFeature(home, state, station, covers, title, mixName) {
@@ -421,6 +495,7 @@ window.SongQueue = (() => {
     let enabled = false;
     let session = 0;
     let initialRead;
+    let cancelDrag;
 
     async function change(action, item) {
         const account = session;
@@ -436,7 +511,9 @@ window.SongQueue = (() => {
         button.setAttribute('aria-pressed', String(queued));
         button.title = queued ? 'Remove from queue' : 'Add to queue';
         button.setAttribute('aria-label', button.title + ' · ' + button.dataset.song);
-        button.textContent = queued ? '✓' : '+';
+        button.innerHTML = `<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor"
+            stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="${queued ? 'M3 8l3.5 3.5L13 5' : 'M8 3v10M3 8h10'}"/></svg>`;
     }
 
     function addButton(row, track) {
@@ -459,7 +536,85 @@ window.SongQueue = (() => {
         row.append(button);
     }
 
+    function bindQueueRow(row, item, index) {
+        const track = row.querySelector('.queue-track');
+        const list = row.parentElement;
+        let dragged = false;
+        track.title = 'Click to play · Drag to reorder · Alt + ↑ / ↓';
+        track.onclick = event => {
+            if (!dragged || !event.detail) void change('play', item);
+        };
+        track.onkeydown = event => {
+            if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+            event.preventDefault();
+            const offset = event.key === 'ArrowUp' ? -1 : 1;
+            if (!cancelDrag && items[index + offset]) void change(offset < 0 ? 'up' : 'down', item);
+        };
+        track.onpointerdown = event => {
+            if (event.button !== 0 || !event.isPrimary || cancelDrag) return;
+            dragged = false;
+            if (items.length < 2) return;
+            const id = event.pointerId;
+            const start = event.clientY;
+            const scroll = list.scrollTop;
+            const rows = Array.from(list.children);
+            const height = row.getBoundingClientRect().height;
+            let y = start, target = index, frame;
+            track.setPointerCapture(id);
+
+            // Move the surrounding rows locally and commit just one change on drop.
+            function position() {
+                const distance = y - start + list.scrollTop - scroll;
+                const dy = Math.max(-index * height, Math.min(distance, (rows.length - 1 - index) * height));
+                row.style.transform = 'translateY(' + dy + 'px)';
+                const next = index + Math.round(dy / height);
+                if (next === target) return;
+                target = next;
+                rows.forEach((other, i) => {
+                    if (i === index) return;
+                    const shift = i > index && i <= target ? -height : i < index && i >= target ? height : 0;
+                    other.style.transform = shift ? 'translateY(' + shift + 'px)' : '';
+                });
+            }
+            function autoScroll() {
+                const bounds = list.getBoundingClientRect();
+                const edge = y < bounds.top + 28 ? y - bounds.top - 28 : Math.max(0, y - bounds.bottom + 28);
+                if (edge) {
+                    list.scrollTop += Math.sign(edge) * Math.min(12, Math.ceil(Math.abs(edge) / 3));
+                    position();
+                }
+                frame = requestAnimationFrame(autoScroll);
+            }
+            track.onpointermove = move => {
+                if (move.pointerId !== id) return;
+                y = move.clientY;
+                if (!dragged) {
+                    if (Math.abs(y - start) < 5) return;
+                    dragged = true;
+                    row.classList.add('dragging');
+                    frame = requestAnimationFrame(autoScroll);
+                }
+                position();
+            };
+            cancelDrag = () => {
+                cancelAnimationFrame(frame);
+                track.onpointermove = track.onpointerup = track.onlostpointercapture = track.onpointercancel = null;
+                if (track.hasPointerCapture(id)) track.releasePointerCapture(id);
+                row.classList.remove('dragging');
+                for (const other of rows) other.style.transform = '';
+                cancelDrag = null;
+            };
+            track.onlostpointercapture = track.onpointercancel = cancelDrag;
+            track.onpointerup = up => {
+                if (up.pointerId !== id) return;
+                cancelDrag();
+                if (dragged && target !== index) void change('move', { id: item.id, index: target, targetId: items[target].id });
+            };
+        };
+    }
+
     function draw() {
+        cancelDrag?.();
         if (!dialog?.open) return;
         const list = dialog.querySelector('ol');
         const active = document.activeElement;
@@ -468,18 +623,17 @@ window.SongQueue = (() => {
         items.forEach((item, index) => {
             const row = document.createElement('li');
             row.dataset.id = item.id;
-            row.innerHTML = `<button class="queue-track" data-action="play">
-                <strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.artist)}</small></button>
-                <button data-action="up" aria-label="Move up" ${index ? '' : 'disabled'}>↑</button>
-                <button data-action="down" aria-label="Move down" ${index === items.length - 1 ? 'disabled' : ''}>↓</button>
+            row.innerHTML = `<button class="queue-track" data-action="play" aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown">
+                <svg width="16" height="20" viewBox="0 0 16 20" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+                    <path d="M5 4h0m6 0h0M5 10h0m6 0h0M5 16h0m6 0h0"/></svg>
+                <span><strong>${escapeHtml(item.title)}</strong><small>${escapeHtml(item.artist)}</small></span></button>
                 <button data-action="remove" aria-label="Remove from queue">×</button>`;
             list.append(row);
-            for (const button of row.querySelectorAll('button')) {
-                const action = button.dataset.action;
-                button.title = (button.getAttribute('aria-label') || 'Play now') + ' · ' + item.title;
-                button.onclick = () => change(action, item);
-                if (focusId === item.id && active.dataset.action === action) button.focus();
-            }
+            bindQueueRow(row, item, index);
+            const remove = row.querySelector('[data-action=remove]');
+            remove.title = 'Remove from queue · ' + item.title;
+            remove.onclick = () => change('remove', item);
+            if (focusId === item.id) row.querySelector('[data-action="' + active.dataset.action + '"]')?.focus();
         });
         dialog.querySelector('p').hidden = !!items.length;
         dialog.querySelector('.queue-clear').disabled = !items.length;
@@ -495,7 +649,16 @@ window.SongQueue = (() => {
             <ol></ol><button class="queue-clear">Clear queue</button>`;
         dialog.querySelector('button').onclick = () => dialog.close();
         dialog.querySelector('.queue-clear').onclick = () => change('clear');
-        dialog.onclose = event => event.target.remove();
+        dialog.oncancel = event => {
+            if (cancelDrag) {
+                event.preventDefault();
+                cancelDrag();
+            }
+        };
+        dialog.onclose = event => {
+            if (event.target === dialog) cancelDrag?.();
+            event.target.remove();
+        };
         document.body.append(dialog);
         dialog.showModal();
         draw();

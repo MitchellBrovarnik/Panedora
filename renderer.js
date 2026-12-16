@@ -1836,29 +1836,17 @@ function appearanceSettingsHtml() {
                 <span style="background:${middle}"></span><span style="background:${accent}"></span>
             </span>`);
     });
-    // Small, static representations keep the ten choices inexpensive even when a visualizer is running.
-    const drawings = {
-        waves: 'M0 16Q12 4 24 16T48 16T72 16M0 23Q12 11 24 23T48 23T72 23',
-        orbs: 'M36 16a9 9 0 1 1-18 0 9 9 0 0 1 18 0M51 21a6 6 0 1 1-12 0 6 6 0 0 1 12 0M56 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
-        space: 'M12 21h6m-3-3v6m14-13h12m-6-6v12m16 5h8m-4-4v8M50 5h.4M26 25h.4M62 12h.4M10 9h.4',
-        grid: 'M17 8h38l16 20H1zM14 12h44M9 19h54M36 8v20M26 8 18 28M46 8l8 20',
-        particles: 'M8 17h1M14 7h1M20 24h1M26 13h1M35 6h1M36 21h1M46 15h1M56 25h1M57 6h1M63 16h1',
-        rings: 'M50 16a14 14 0 1 1-28 0 14 14 0 0 1 28 0M45 16a9 9 0 1 1-18 0 9 9 0 0 1 18 0M40 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
-        'reactive-bars': 'M6 26v-6m6 6V14m6 12V9m6 17V4m6 22V12m6 14V17m6 9V8m6 18V5m6 21V9m6 17V16m6 10v-5',
-        'reactive-circle': 'M44 16a8 8 0 1 1-16 0 8 8 0 0 1 16 0M36 5V1m5 5 1-2m2 4 3-3m-1 7 3-1m-2 5h6m-7 4 3 1m-5 3 2 2m-5 0 2 3m-7-2v4m-5-5-1 2m-2-4-3 3m1-7-4 2m3-6h-6m7-4-2-1m4-3-3-3m6 1-1-2',
-        'reactive-wave': 'M1 16h12l3-6 5 13 5-18 6 24 5-20 4 14 6-18 5 18 4-12 4 5h11',
-        static: 'M8 16h56'
-    };
-    const effects = Object.entries(BG_EFFECTS).map(([id, { name, desc }]) => settingsSwatch('effect', id, name, desc,
-        `<svg class="effect-preview" viewBox="0 0 72 32" fill="none" stroke="currentColor" stroke-width="${id === 'particles' ? 3 : 1.8}"
-            stroke-linecap="round" aria-hidden="true"><path d="${drawings[id]}"/></svg>`));
+    const effects = Object.entries(BG_EFFECTS).map(([id, { name, desc }]) =>
+        `<button type="button" class="theme-swatch effect-choice" data-effect="${id}" title="${escapeAttribute(desc)}" aria-pressed="false">
+            <span class="swatch-label">${name}</span>
+        </button>`);
     const lyrics = Object.entries(LYRICS_STYLES).map(([id, { name, desc }]) => settingsSwatch('lyrics-style', id, name, desc,
         `<span class="lyrics-content style-${id}" aria-hidden="true"><span class="lyrics-line active"><span class="lyric-text">Sample</span></span></span>`));
     return `${window.RadioHome?.settings() || ''}
         <div class="appearance-group" data-setting="palette colors colours dynamic album artwork">
             <h3>Color theme</h3>
             <div class="theme-grid">${themes.join('')}</div>
-            <p class="setting-help">Adaptive follows the album artwork. Adaptive+ (Experimental) uses two colors from the cover.</p>
+            <p id="adaptive-theme-help" class="setting-help" hidden></p>
         </div>
         <div class="appearance-group" data-setting="motion visualizer spectrum animation speed reactive">
             <h3>Background effects</h3>
@@ -1889,6 +1877,10 @@ function bindAppearanceSettings(onLayoutChange) {
             button.classList.toggle('active', active);
             button.setAttribute('aria-pressed', String(active));
         }
+        const help = panel.querySelector('#adaptive-theme-help');
+        help.textContent = theme === 'adaptive' ? 'Adaptive follows the album artwork.' :
+            theme === 'adaptivePlus' ? 'Adaptive+ (Experimental) uses two colors from the cover.' : '';
+        help.hidden = !help.textContent;
         speed.parentElement.hidden = effect.startsWith('reactive-') || effect === 'static';
         speed.value = parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
         output.textContent = speed.valueAsNumber.toFixed(1) + '×';
@@ -1929,7 +1921,8 @@ function bindSettingsNavigation() {
     const results = page.querySelector('#settings-results');
     const scroll = document.getElementById('main-scroll');
     const categories = [...page.querySelectorAll('[data-category]')];
-    let current = categories[0];
+    const lastCategory = localStorage.getItem('panedora-settings-category');
+    let current = categories.find(button => button.dataset.category === lastCategory) || categories[0];
     const normalize = value => value.toLowerCase().replace(/[’']/g, '').replace(/[-/]/g, ' ').replace(/\s+/g, ' ').trim();
     // Index labels and choices, so e.g. “EQ” won't match “frequency” in an effect tooltip.
     function matchesSetting(item, category, words) {
@@ -1969,6 +1962,7 @@ function bindSettingsNavigation() {
     function select(button) {
         cancelRecording();
         current = button;
+        localStorage.setItem('panedora-settings-category', current.dataset.category);
         search.value = '';
         filter();
         scroll.scrollTop = 0;
@@ -4325,7 +4319,8 @@ function initAPIListeners() {
         // race conditions with media key toggles (the IPC round-trip can let stale
         // state re-toggle the audio before the new state arrives).
 
-        void refreshArtworkTheme(state.coverArt);
+        // Queue edits and other partial updates omit the current cover.
+        void refreshArtworkTheme(AppState.playerState.coverArt);
 
         // Pausing, changing feedback or receiving mode details also emits a
         // full player state. Keep the active line and scroll position intact.
@@ -4380,7 +4375,7 @@ function initAPIListeners() {
     window.api.onLoginStatus((status) => {
 
         mixRequest++;
-        document.querySelector('#mix-editor[open]')?.close();
+        document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
         AppState.appVersion = status.appVersion;
         document.querySelector('#settings-confirm[open]')?.close();
@@ -4458,7 +4453,7 @@ function initAPIListeners() {
             document.querySelector('#song-queue[open]')?.close();
             document.querySelector('#settings-confirm[open]')?.close();
             if (shortcutSettings?.recording) void window.api.shortcuts.record(null).catch(() => {});
-            document.querySelector('#mix-editor[open]')?.close();
+            document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
             DOM.volumeSlider.classList.add('collapsed');
         } else {
             DOM.volumeSlider.classList.remove('collapsed');

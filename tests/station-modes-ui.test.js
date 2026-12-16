@@ -2015,3 +2015,128 @@ test('Leaving shortcut capture cancels recording and category resets keep the de
     await reset('accessibility');
     assert.equal(window.localStorage.getItem('panedora-colorblind-mode'), 'none');
 });
+
+test('Settings remembers the last category and shows help only for the active adaptive theme', t => {
+    const { ui, node, window, visible, category, type, choose } = settingsPage(t);
+    assert.equal(choose('[data-effect] svg'), null);
+    const help = node('adaptive-theme-help');
+    assert.equal(help.hidden, true);
+    for (const [theme, text] of [['adaptive', 'Adaptive follows the album artwork.'],
+        ['adaptivePlus', 'Adaptive+ (Experimental) uses two colors from the cover.'], ['midnight', '']]) {
+        choose('[data-theme=' + theme + ']').click();
+        assert.equal(help.textContent, text);
+        assert.equal(help.hidden, !text);
+    }
+    category('playback').click();
+    type('theme');
+    ui.render('home');
+    ui.render('settings');
+    assert.deepEqual(visible(), ['settings-playback']);
+    assert.equal(node('settings-search').value, '');
+    window.localStorage.setItem('panedora-settings-category', 'missing');
+    ui.render('settings');
+    assert.deepEqual(visible(), ['settings-appearance']);
+});
+
+test('queue-only updates preserve the active artwork and both adaptive palettes', t => {
+    const { window, events, choose } = settingsPage(t);
+    const root = window.document.documentElement;
+    events.State({ coverArt: 'https://fixture.invalid/art.png' });
+    for (const theme of ['adaptive', 'adaptivePlus']) {
+        choose('[data-theme=' + theme + ']').click();
+        root.style.setProperty('--accent', 'rgb(22, 44, 66)');
+        root.style.setProperty('--palette-b', 'rgb(90, 80, 70)');
+        events.State({ queue: [{ id: 'TR:2' }], catalogCanSkip: true });
+        events.State({ queue: [] });
+        assert.equal(window._lastExtractedArt, 'https://fixture.invalid/art.png');
+        assert.equal(root.style.getPropertyValue('--accent'), 'rgb(22, 44, 66)');
+        assert.equal(root.style.getPropertyValue('--palette-b'), 'rgb(90, 80, 70)');
+    }
+    events.State({ coverArt: null });
+    assert.notEqual(root.style.getPropertyValue('--accent'), 'rgb(22, 44, 66)');
+});
+
+test('New Home offers four named shortcuts, keeps the full editor and remembers choices per login', async t => {
+    const { window, node, choose, ui, events, stations } = radioHome(t);
+    const presets = ['A', 'B', 'C', 'D', 'E', 'F'].map(name => ({ name, ids: ['station-1'] }));
+    let saved = { mode: 'custom', activePreset: null, ids: ['station-1'], presets };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async value => { saved = value; return true; };
+    const values = () => Array.from(node('radio-mix-menu').querySelectorAll('button'), b => b.value);
+    await window.RadioHome.refreshMix();
+    assert.equal(node('radio-mix').value, 'custom');
+    assert.deepEqual(values(), ['pandora', 'preset:F', 'preset:E', 'preset:D', 'preset:C', 'choose', 'edit']);
+    const open = () => {
+        node('radio-mix').click();
+        choose('#radio-mix-menu [value=choose]').click();
+        return node('mix-shortcuts');
+    };
+    const dialog = open();
+    assert.equal(dialog.querySelector('[value=A]').disabled, true);
+    dialog.querySelector('[value=D]').click();
+    dialog.querySelector('[value=A]').click();
+    dialog.querySelector('.save').click();
+    dialog.dispatchEvent(new window.Event('close'));
+    ui.render('library');
+    ui.render('home');
+    await tick();
+    assert.deepEqual(values(), ['pandora', 'preset:F', 'preset:E', 'preset:C', 'preset:A', 'choose', 'edit']);
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value=edit]').click();
+    await tick();
+    const picker = choose('.mix-presets select');
+    assert.equal(picker.options.length, 7);
+    picker.value = 'B';
+    picker.dispatchEvent(new window.Event('change'));
+    node('mix-save').click();
+    await tick();
+    assert.equal(node('radio-mix').value, 'preset:B');
+    assert.equal(values().includes('preset:B'), false);
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    events.Collection(stations);
+    await tick();
+    assert.deepEqual(values().slice(0, 5), ['pandora', 'preset:B', 'preset:F', 'preset:E', 'preset:D']);
+    saved.presets = saved.presets.slice(-4);
+    await window.RadioHome.refreshMix();
+    assert.equal(values().includes('choose'), false);
+});
+
+test('queue rows support keyboard reordering and a normal click still plays a track', async t => {
+    const { ui, window, calls, node, choose } = radioHome(t);
+    ui.update({ queue: [{ id: 'TR:1', title: 'One', artist: 'A' }, { id: 'TR:2', title: 'Two', artist: 'B' }] });
+    node('queue-button').click();
+    assert.equal(choose('#song-queue [data-action=up], #song-queue [data-action=down]'), null);
+    const row = choose('.queue-track');
+    row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
+    assert.deepEqual(calls.at(-1), ['down', 'TR:1']);
+    row.click();
+    assert.deepEqual(calls.at(-1), ['play', 'TR:1']);
+});
+
+test('dragging a song shifts neighbors and sends one move without playing it, even if a click follows', t => {
+    const { ui, window, choose, node } = radioHome(t);
+    const calls = [];
+    window.api.content.queue = async (action, item) => { calls.push([action, item.id, item.index, item.targetId]); return true; };
+    ui.update({ queue: ['TR:1', 'TR:2', 'TR:3'].map(id => ({ id, title: id, artist: 'Test' })) });
+    node('queue-button').click();
+    const row = choose('#song-queue li');
+    row.getBoundingClientRect = () => ({ height: 64 });
+    const song = row.querySelector('.queue-track');
+    song.setPointerCapture = () => {};
+    song.hasPointerCapture = () => false;
+    const pointer = { button: 0, pointerId: 1, clientY: 10, isPrimary: true };
+    song.onpointerdown(pointer);
+    song.onpointermove({ ...pointer, clientY: 135 });
+    assert.equal(row.nextElementSibling.style.transform, 'translateY(-64px)');
+    assert.deepEqual(calls, []);
+    song.onpointerup({ ...pointer, clientY: 135 });
+    song.dispatchEvent(new window.MouseEvent('click', { detail: 1 }));
+    assert.deepEqual(calls, [['move', 'TR:1', 2, 'TR:3']]);
+    assert.equal(row.nextElementSibling.style.transform, '');
+    song.onpointerdown(pointer);
+    song.onpointermove({ ...pointer, clientY: 82 });
+    song.onpointercancel(pointer);
+    assert.equal(calls.length, 1);
+    assert.equal(row.classList.contains('dragging'), false);
+});

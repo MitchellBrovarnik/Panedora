@@ -686,12 +686,20 @@ async function pauseCatalog(elapsed) {
     }
 }
 
-// Only run after Pandora acknowledges the natural end of the final selection.
+function catalogContinuation(session, track) {
+    const choice = config.getAfterPlayback?.();
+    if (choice === 'radio' && track?.catalogId && api?.hasPremiumAccess?.()) return 'radio';
+    const station = session?.returnStation;
+    if (choice === 'return' && station && (station.shuffle ||
+        currentStations.some(item => item.stationId === station.id))) return 'return';
+    return null;
+}
+
+// Only continue after Pandora acknowledges completion or a permitted final skip.
 async function continueAfterCatalog(session, track, current) {
-    const choice = config.getAfterPlayback?.() || 'stop';
-    if (choice === 'stop' || !current()) return;
+    const choice = catalogContinuation(session, track);
+    if (!choice || !current()) return;
     if (choice === 'return') {
-        if (!session.returnStation) return;
         if (session.returnStation.shuffle) {
             const result = await playShuffle(pauseRevision);
             if (result?.error) sendToUI('UI:ERROR', { message:result.error });
@@ -701,7 +709,6 @@ async function continueAfterCatalog(session, track, current) {
         if (station) await playStation(station.stationId);
         return;
     }
-    if (choice !== 'radio' || !track.catalogId || !api.hasPremiumAccess()) return;
     const station = await api.createStation(track.catalogId);
     if (!current()) return;
     if (!station?.stationId) {
@@ -714,12 +721,18 @@ async function continueAfterCatalog(session, track, current) {
 
 // Only IDs and display text live in the session queue. Resolve stream rights and
 // audio URLs through the normal Premium selection path at playback time.
+function canSkipCatalog(track) {
+    return !!catalogSession && !catalogSession.finished && !streamReclaimed &&
+        !!track?.interactions?.includes('SKIP') && (songQueue.length > 0 ||
+        catalogSession.position + 1 < catalogSession.selection.ids.length ||
+        !!catalogContinuation(catalogSession, track));
+}
+
 function queueState() {
     const track = currentPlaylist[currentTrackIndex];
     return {
         queue: songQueue.slice(),
-        catalogCanSkip: !!catalogSession && !!track?.interactions?.includes('SKIP') &&
-            (songQueue.length > 0 || catalogSession.position + 1 < catalogSession.selection.ids.length)
+        catalogCanSkip: canSkipCatalog(track)
     };
 }
 
@@ -739,6 +752,12 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
         } else if (index < 0) return false;
         else if (action === 'remove') songQueue.splice(index, 1);
         else if (action === 'play') return playQueued(songQueue[index]);
+        else if (action === 'move') {
+            const target = item.index;
+            if (!Number.isInteger(target) || target < 0 || target >= songQueue.length ||
+                songQueue[target].id !== item.targetId) return false;
+            songQueue.splice(target, 0, songQueue.splice(index, 1)[0]);
+        }
         else {
             const offset = action === 'up' ? -1 : action === 'down' ? 1 : 0;
             if (!offset || index + offset < 0 || index + offset >= songQueue.length) return false;
@@ -792,8 +811,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
     const previous = catalogSession;
     const oldTrack = currentPlaylist[currentTrackIndex];
     if (action !== 'select' && (!previous || stationLoading)) return { success: false };
-    if (action === 'next' && (!oldTrack.interactions.includes('SKIP') ||
-        previous.position + 1 >= previous.selection.ids.length)) return { success: false };
+    if (action === 'next' && !canSkipCatalog(oldTrack)) return { success: false };
     if (action === 'previous' && (previous.position === 0 || !oldTrack.interactions.includes('PREVIOUS'))) {
         return { success: false };
     }
@@ -843,7 +861,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
             if (finished) {
                 if (!isCurrent()) return { success: false };
                 previous.finished = true;
-                if (wasPlaying && action === 'ended') {
+                if ((wasPlaying && action === 'ended') || action === 'next') {
                     await continueAfterCatalog(previous, oldTrack, () => isCurrent() &&
                         revision === pauseRevision && selectionRevision === requestRevision);
                 }
@@ -1440,6 +1458,7 @@ ipcMain.handle('NOTIFICATIONS:PLAYBACK', (event, report) =>
 ipcMain.handle('SETTINGS:AFTER_PLAYBACK', (event, value) => {
     if (!isAppRenderer(event) || !api?.hasPremiumAccess()) return null;
     if (value !== undefined && !config.setAfterPlayback(value)) return null;
+    if (value !== undefined && catalogSession) sendToUI('UI:PLAYER_STATE', queueState());
     return config.getAfterPlayback();
 });
 ipcMain.handle('TRAY:GET', event => isAppRenderer(event) ? desktopTray?.status() : null);

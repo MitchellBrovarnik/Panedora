@@ -799,6 +799,8 @@ app.whenReady().then(async () => {
     async function exerciseVolumeMemory() {
         const initial = await run("Number(document.getElementById('volume-slider').value)");
         await run("renderPage('settings')");
+        assert.equal(await run("document.querySelector('[data-category=support]').getAttribute('aria-pressed')"), 'true');
+        await run("document.querySelector('[data-category=appearance]').click()");
         assert.equal(await run("document.getElementById('remember-volume-toggle') === null"), true,
             'Volume memory has no settings toggle');
         for (const volume of [37, 0, initial]) {
@@ -1762,6 +1764,7 @@ app.whenReady().then(async () => {
 
     // Exercise the opt-in view with the real preload, renderer and Shuffle fixture.
     await run(`renderPage('settings');
+        document.querySelector('[data-category=appearance]').click();
         document.getElementById('home-layout').click();
         document.querySelector('#home-layout-menu [value="radio"]').click();
         renderPage('home')`);
@@ -1787,12 +1790,15 @@ app.whenReady().then(async () => {
         document.getElementById('radio-mix').click();
         const menu = document.getElementById('radio-mix-menu');
         const selected = menu.querySelector('[aria-selected=true]');
-        const visible = selected === document.activeElement && menu.scrollTop > 0 &&
+        const visible = selected === document.activeElement && selected.value === 'preset:Mix 49' &&
+            menu.querySelectorAll('[value^="preset:"]').length === 4 &&
+            menu.querySelector('[value="choose"]') &&
+            menu.querySelector('button').value === 'pandora' &&
             selected.getBoundingClientRect().bottom <= menu.getBoundingClientRect().bottom + 1;
         home.mix = saved;
         window.RadioHome.sync();
         return visible;
-    })()`), true, 'a long mix menu opens with the active mix in view');
+    })()`), true, 'a large collection shows Pandora and the four latest mixes with a chooser');
     await run(`(async () => {
         const saved = AppState.stations;
         AppState.stations = Array.from({ length: 250 }, (_, i) => ({ name: 'Station ' + i, stationId: String(i) }));

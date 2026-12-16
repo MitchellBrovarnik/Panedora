@@ -102,16 +102,16 @@ function themedPicker(id, label, choices, className) {
       </div>`;
 }
 
-function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
+function bindThemedPicker(picker, initialValue, onSelect, positionMenu, unlistedLabel) {
     const trigger = picker.querySelector('.station-mode-select');
     const menu = picker.querySelector('[role="listbox"]');
     const options = [...menu.querySelectorAll('[role="option"]')];
     let selected;
     const setValue = value => {
-        selected = options.find(option => option.value === String(value)) || options[0];
+        selected = options.find(option => option.value === String(value)) || (unlistedLabel ? null : options[0]);
         for (const option of options) option.setAttribute('aria-selected', String(option === selected));
-        const name = selected.querySelector('.station-mode-option-name').textContent;
-        trigger.value = selected.value;
+        const name = selected?.querySelector('.station-mode-option-name').textContent ?? unlistedLabel;
+        trigger.value = selected?.value ?? value;
         trigger.querySelector('span').textContent = name;
         trigger.setAttribute('aria-label', `${menu.getAttribute('aria-label')}, ${name}`);
     };
@@ -121,7 +121,7 @@ function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
         trigger.setAttribute('aria-expanded', String(open));
         if (open) {
             // The menu positioner scrolls the focused option into its available height.
-            selected.focus({ preventScroll: true });
+            (selected || options[0]).focus({ preventScroll: true });
             positionMenu?.();
         }
     };

@@ -3279,7 +3279,13 @@ body.mini-mode .stream-dialog-actions button { padding: 8px 10px; border-radius:
 }
 .swatch-check svg { width: 100%; stroke-width: 3; }
 .theme-swatch.active .swatch-check { display: flex; }
-.effect-preview { width: 48%; height: 28px; color: var(--settings-light); margin-top: 13px; }
+.effect-choice { min-height: 40px; justify-content: center; padding: 0 3px; }
+.effect-choice .swatch-label { font-size: clamp(12px, .95vw, 14px); }
+.settings-page .effect-choice.active {
+    background: color-mix(in srgb, var(--accent) 28%, var(--glass));
+    border-color: var(--settings-light);
+}
+.effect-choice.active .swatch-label { font-weight: 700; }
 .appearance-group .setting-help { margin-top: 11px; font-size: 12px; }
 .effect-speed-control { display: flex; align-items: center; gap: 16px; margin-block: 18px; font-weight: 540; }
 #effect-speed-slider {
@@ -3299,7 +3305,8 @@ body.mini-mode .stream-dialog-actions button { padding: 8px 10px; border-radius:
 @media (max-width: 1040px) {
     .theme-grid { gap: 8px; }
     .swatch-check { width: 15px; height: 15px; top: 4px; right: 4px; }
-    .swatch-label { font-size: 11px; }
+    .swatch-label, .effect-choice .swatch-label { font-size: 11px; }
+    .effect-choice .swatch-label { padding-inline: 0; }
 }
 @media (max-width: 890px) {
     .theme-grid:not(.lyrics-grid) { grid-template-columns: repeat(auto-fit, minmax(102px, 1fr)); }

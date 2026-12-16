@@ -2178,3 +2178,52 @@ test('adding another song while the next one loads preserves both the transition
     assert.equal(s.getCurrentState().trackToken, 'TR:22');
     assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:23']);
 });
+
+test('queue drag commits one validated move and rejects a stale or invalid destination', () => {
+    const s = catalogPlayer();
+    const ids = () => Array.from(s.getCurrentState().queue, song => song.id);
+    const move = (id, index, targetId) => s.handlers.get('CONTENT:QUEUE')(
+        { sender: s.window.webContents }, 'move', { id, index, targetId });
+    for (const id of ['TR:1', 'TR:2', 'TR:3', 'TR:4']) editQueue(s, 'add', id);
+    assert.equal(move('TR:1', 3, 'TR:4'), true);
+    assert.deepEqual(ids(), ['TR:2', 'TR:3', 'TR:4', 'TR:1']);
+    assert.equal(move('TR:2', 3, 'TR:4'), false);
+    assert.equal(move('TR:2', -1, 'TR:1'), false);
+    assert.equal(move('TR:2', 5, 'TR:1'), false);
+    assert.equal(move('TR:4', 0, 'TR:2'), true);
+    assert.deepEqual(ids(), ['TR:4', 'TR:2', 'TR:3', 'TR:1']);
+    assert.deepEqual(s.calls, []);
+});
+
+test('the final queued song can skip to a station or song radio and respects live preference changes', async () => {
+    for (const mode of ['return', 'radio']) {
+        let choice = 'stop';
+        const s = catalogPlayer({ getRememberedShuffle: () => null, getAfterPlayback: () => choice, setAfterPlayback(value) { choice = value; return true; } });
+        s.seed([track()]);
+        s.api.createStation = async id => { assert.equal(id, 'TR:42'); return { stationId: 'radio' }; };
+        s.api.getStations = async () => [{ stationId: 'radio' }];
+        editQueue(s, 'add', 'TR:42');
+        await s.command('next', s.position(15));
+        assert.equal(s.getCurrentState().catalogCanSkip, false);
+        assert.equal((await s.command('next', s.position(17))).success, false);
+        s.handlers.get('SETTINGS:AFTER_PLAYBACK')({ sender: s.window.webContents }, mode);
+        assert.equal(s.messages.at(-1).data.catalogCanSkip, true);
+        assert.equal((await s.command('next', s.position(20))).success, true);
+        assert.equal(s.getCurrentState().stationId, mode === 'return' ? 'station-1' : 'radio');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.deepEqual(s.calls.filter(([event]) => event === 'next' || event === 'ended'), [['next', 'TR:42', 20]]);
+    }
+});
+
+test('the final song requires both an available destination and permission to skip', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+    await s.select('catalog-track:TR:21');
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    assert.equal((await s.command('next', s.position(5))).success, false);
+    const blocked = catalogPlayer({ getAfterPlayback: () => 'radio' });
+    blocked.api.catalog.start = async () => ({ ...track(), catalogId: 'TR:21', interactions: [] });
+    await blocked.select('catalog-track:TR:21');
+    assert.equal(blocked.getCurrentState().catalogCanSkip, false);
+    assert.equal((await blocked.command('next', blocked.position(4))).success, false);
+    assert.deepEqual(blocked.calls, []);
+});

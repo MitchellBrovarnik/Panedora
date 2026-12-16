@@ -718,3 +718,15 @@ test('a rights refusal in a successful HTTP response also stops catalog playback
     await assert.rejects(api.catalog.start(selection, 0), /unavailable/);
     await assert.rejects(api.catalog.event(selection, { catalogId: 'TR:22', sourceIndex: 0 }, 'progress', 30), /did not grant/);
 });
+
+test('a final skip reports actual elapsed time and accepts SOURCE_ENDED only at the end', async () => {
+    const end = { status: 400, body: { errorString: 'SOURCE_ENDED' } };
+    const { api, calls } = setup([premium(), end, end]);
+    await api.login('test', 'test');
+    const selection = { albumId: 'AL:42', ids: ['TR:22'] };
+    const song = { catalogId: 'TR:22', sourceIndex: 0 };
+    await api.catalog.event(selection, song, 'next', 41);
+    assert.ok(calls.at(-1).url.endsWith('/action/skip'));
+    assert.equal(JSON.parse(calls.at(-1).body).elapsedTime, 41);
+    await assert.rejects(api.catalog.event(selection, song, 'next', 41, () => true, 1), { code: 'SOURCE_ENDED' });
+});

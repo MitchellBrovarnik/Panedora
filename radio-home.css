@@ -428,6 +428,8 @@ body:is(.mini-mode, [data-stage]) #queue-button { display: none; }
 }
 .track-row:has(.queue-add) { grid-template-columns: 24px minmax(0, 1fr) auto auto auto; }
 .queue-add {
+    display: grid;
+    place-items: center;
     width: 26px;
     height: 26px;
     padding: 0;
@@ -439,7 +441,7 @@ body:is(.mini-mode, [data-stage]) #queue-button { display: none; }
     font-size: 17px;
 }
 .queue-add:hover, .queue-add[aria-pressed="true"] { background: var(--accent); color: white; }
-#song-queue {
+#mix-shortcuts, #song-queue {
     margin: auto;
     width: min(480px, 92vw);
     padding: 24px;
@@ -448,13 +450,59 @@ body:is(.mini-mode, [data-stage]) #queue-button { display: none; }
     background: linear-gradient(var(--accent-soft), transparent), #121218;
     color: var(--text-1);
 }
-#song-queue::backdrop { background: #0009; backdrop-filter: blur(8px); }
-#song-queue ol { max-height: 54vh; overflow-y: auto; margin: 12px 0; }
-#song-queue li { display: flex; align-items: center; gap: 5px; padding-block: 5px; }
-#song-queue li + li { border-top: 1px solid var(--glass-border); }
-#song-queue button { color: inherit; border-radius: 9px; padding: 8px 12px; background: var(--glass); font-size: 15px; }
-#song-queue button:disabled { opacity: .35; }
-#song-queue button:hover:not(:disabled) { background: var(--accent-soft); }
+#mix-shortcuts::backdrop, #song-queue::backdrop { background: #0009; backdrop-filter: blur(8px); }
+#mix-shortcuts p { margin: 12px 0; color: var(--text-2); }
+#mix-shortcuts .shortcut-mixes { max-height: 48vh; overflow-y: auto; }
+#mix-shortcuts label {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px;
+    border-radius: 8px;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+}
+#mix-shortcuts label:hover { background: var(--glass-hover); }
+#mix-shortcuts label:has(:disabled) { opacity: .55; cursor: default; }
+#mix-shortcuts input { flex: none; width: 17px; height: 17px; accent-color: var(--accent); }
+#mix-shortcuts footer { display: flex; gap: 8px; margin-top: 18px; }
+#mix-shortcuts .latest { margin-right: auto; }
+#mix-shortcuts button.save { background: var(--accent-soft); border: 1px solid var(--accent); }
+#song-queue ol { max-height: 54vh; overflow: hidden auto; margin: 12px 0; padding: 0; }
+#song-queue li {
+    display: flex;
+    align-items: center;
+    height: 64px;
+    border-radius: 10px;
+    transition: transform .15s ease;
+}
+#song-queue li.dragging {
+    position: relative;
+    z-index: 1;
+    background: color-mix(in srgb, var(--accent) 22%, #121218);
+    box-shadow: 0 6px 16px #0005;
+    transition: none;
+}
+#song-queue li:not(.dragging):hover { background-color: var(--glass-hover); }
+#song-queue li button, #song-queue li button:hover:not(:disabled) { background: none; }
+#song-queue li [data-action=remove] { color: var(--text-2); font-size: 20px; }
+#song-queue li [data-action=remove]:hover { color: var(--text-1); }
+#song-queue li .queue-track {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 100%;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+#song-queue .dragging .queue-track { cursor: grabbing; }
+#song-queue .queue-track svg { flex: none; color: var(--text-2); }
+#song-queue .queue-track span { min-width: 0; }
+@media (prefers-reduced-motion: reduce) { #song-queue li { transition: none; } }
+#mix-shortcuts button, #song-queue button { color: inherit; border-radius: 9px; padding: 8px 12px; background: var(--glass); font-size: 15px; }
+#mix-shortcuts button:disabled, #song-queue button:disabled { opacity: .35; }
+#mix-shortcuts button:hover:not(:disabled), #song-queue button:hover:not(:disabled) { background: var(--accent-soft); }
 #song-queue .queue-track { flex: 1; min-width: 0; text-align: left; background: none; }
 #song-queue :is(strong, small) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #song-queue :is(p, small) { color: var(--text-2); margin-top: 4px; }

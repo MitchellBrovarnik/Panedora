@@ -63,6 +63,8 @@ Choose **Edit mix** on the Shuffle Stations card in Home or Library. Filter stat
 - **Pandora Shuffle** uses the station selection saved with Pandora. Edit that selection in Pandora to keep it consistent across devices.
 - **Custom · Local** lets you save named mixes on this computer. Start with an empty selection or use **Copy from Pandora** when available. Panedora plays one song from each selected station per round in My Station mode. Opening a station directly restores its previous mode when available.
 
+On **New Home (Beta)**, Pandora Shuffle stays first, followed by your four most recently saved named mixes. If you have more, select **Choose mixes** to pick up to four or **Use latest four** to restore automatic ordering. **Edit mixes** always shows the full list under **Custom · Local**.
+
 Thumbs up and down tune the station. To remove a rating, click the highlighted thumb again. If a thumbs-down skipped a song, find it under **Now Playing → Recently played** and click its highlighted thumbs-down. The panel keeps up to 20 previous tracks from this session, even with long-term history disabled. On-demand songs have no station rating controls.
 
 If Pandora is already playing on another device, **Let me listen** moves playback here. **Let them listen** keeps Panedora paused.
@@ -71,9 +73,9 @@ If Pandora is already playing on another device, **Let me listen** moves playbac
 
 Search for artists, songs or albums. With Plus, selecting an artist starts their station. With Premium, you can browse an artist’s top songs and albums, play an eligible recording or start artist radio. Choose **Start radio** on a song result to create a station from it.
 
-Click **+** beside a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. Open **Song queue** beside Lyrics in the player bar to reorder tracks, play a title immediately or clear the list. The queue works in both Home layouts, holds up to 100 distinct recordings and clears on sign-out or exit.
+Click **+** beside a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. Open **Song queue** beside Lyrics. Drag a song to reorder it or focus it and press **Alt + ↑ / ↓**. Click a title to play it immediately. The queue works in both Home layouts, holds up to 100 distinct recordings and clears on sign-out or exit.
 
-Queued songs take priority when advancing. With the queue empty, playback stops by default after an on-demand song or the last album track. In **Settings → Playback → After on-demand playback**, Premium listeners can instead return to the previous station or start song radio. Song radio can add a station to your collection. Returning without a previous station stops playback.
+Queued songs take priority when advancing. With the queue empty, playback stops by default after an on-demand song or the last album track. In **Settings → Playback → After on-demand playback**, Premium listeners can instead return to the previous station or start song radio. Song radio can add a station to your collection. You can skip the final song when Pandora allows it and the chosen destination is available. Returning without a previous station stops playback.
 
 Pandora determines [subscription and playback availability](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/). Individual recordings can be unavailable even with Premium.
 
@@ -89,7 +91,7 @@ The **Lyrics** button opens lyrics in Now Playing. Timed lines follow playback a
 
 ### Settings and history
 
-Open the sidebar gear and search for a control by name. Try “EQ” or “tray.” Press **Esc** in the search box to return to your previous category. **Reset to defaults** lists the affected preferences and asks for confirmation before resetting that category.
+Settings reopens on the last category you selected. Use the search box to find a control by name. Try “EQ” or “tray.” Press **Esc** in the search box to return to your previous category. **Reset to defaults** lists the affected preferences and asks for confirmation before resetting that category.
 
 | Category | What you can change |
 | --- | --- |
