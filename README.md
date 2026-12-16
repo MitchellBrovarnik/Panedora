@@ -9,7 +9,7 @@ Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux*
 > [!IMPORTANT]
 > Listening requires an internet connection and a **Pandora Plus or Premium** subscription. Both plans support stations. Premium adds on-demand playback and a song queue for eligible recordings. The silent website demo uses sample data and needs no account.
 
-[Getting started](#getting-started) · [Architecture](#architecture) · [Listening features](#listening-features) · [Development and testing](#development-and-testing) · [Privacy](#privacy-and-local-data) · [Support](#support)
+[Getting started](#getting-started) · [New Home (Beta)](#new-home-beta) · [Listening features](#listening-features) · [Architecture](#architecture) · [Development and testing](#development-and-testing) · [Privacy](#privacy-and-local-data) · [Support](#support)
 
 ![Panedora desktop window with station artwork, sidebar navigation and playback controls](screenshot.png?v=2)
 
@@ -38,7 +38,7 @@ The Windows uninstaller keeps your settings and saved sign-in by default. Select
 
 </details>
 
-### Home in Panedora 2.0.0
+## New Home (Beta)
 
 **Classic** remains the default. It shows up to six recent stations under **Jump Back In** and the next six under **More from Your Collection**.
 
@@ -51,6 +51,57 @@ The Windows uninstaller keeps your settings and saved sign-in by default. Select
 | Save a layout | Choose **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes. |
 
 The upgrade dialog appears once after sign-in when the main window is visible. Fresh installations skip it. If you dismiss the invitation, both layouts remain available in Settings.
+
+## Listening features
+
+### Stations, Shuffle and feedback
+
+On **Now Playing**, open **Tune your station** to see the modes Pandora offers for that station and account. Options can include Discovery, Deep Cuts and Artist Only. Artist Only requires Premium. A successful change starts the first song in the new mode, even if playback was paused. A failed change leaves the current song and playback state in place.
+
+Choose **Edit mix** on the Shuffle Stations card in Home or Library. Filter stations by name and use the artwork to identify them.
+
+- **Pandora Shuffle** uses the station selection saved with Pandora. Edit that selection in Pandora to keep it consistent across devices.
+- **Custom · Local** lets you save named mixes on this computer. Start with an empty selection or use **Copy from Pandora** when available. Panedora plays one song from each selected station per round in My Station mode. Opening a station directly restores its previous mode when available.
+
+Thumbs up and down tune the station. To remove a rating, click the highlighted thumb again. If a thumbs-down skipped a song, find it under **Now Playing → Recently played** and click its highlighted thumbs-down. The panel keeps up to 20 previous tracks from this session, even with long-term history disabled. On-demand songs have no station rating controls.
+
+If Pandora is already playing on another device, **Let me listen** moves playback here. **Let them listen** keeps Panedora paused.
+
+### Search and the Premium queue
+
+Search for artists, songs or albums. With Plus, selecting an artist starts their station. With Premium, you can browse an artist’s top songs and albums, play an eligible recording or start artist radio. Choose **Start radio** on a song result to create a station from it.
+
+Click **+** beside a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. Open **Song queue** beside Lyrics in the player bar to reorder tracks, play a title immediately or clear the list. The queue works in both Home layouts, holds up to 100 distinct recordings and clears on sign-out or exit.
+
+Queued songs take priority when advancing. With the queue empty, playback stops by default after an on-demand song or the last album track. In **Settings → Playback → After on-demand playback**, Premium listeners can instead return to the previous station or start song radio. Song radio can add a station to your collection. Returning without a previous station stops playback.
+
+Pandora determines [subscription and playback availability](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/). Individual recordings can be unavailable even with Premium.
+
+### Mini player, fullscreen and lyrics
+
+![Wide mini player with artwork, ratings, transport and volume controls](docs/assets/mini-wide.png)
+
+Click **Mini Player** to keep a floating controller above your work. For a taller, artwork-first window, enable **Use legacy miniplayer** in **Settings → General** before opening it again.
+
+Press **F11** for fullscreen. Choose **Cinematic** for a clock and large artwork or **Cinematic with Lyrics** for a side-by-side view. Search and switch stations without leaving fullscreen. **Esc** closes the current panel, then exits fullscreen.
+
+The **Lyrics** button opens lyrics in Now Playing. Timed lines follow playback automatically. When only plain text is available, scroll manually.
+
+### Settings and history
+
+Open the sidebar gear and search for a control by name. Try “EQ” or “tray.” Press **Esc** in the search box to return to your previous category. **Reset to defaults** lists the affected preferences and asks for confirmation before resetting that category.
+
+| Category | What you can change |
+| --- | --- |
+| Appearance | Choose a Home layout, one of ten themes, background effects and lyric highlighting. Adaptive matches the accent to the cover. Adaptive+ extends two colors across the player. Choose Static to keep the colors without animation. |
+| General | Choose the mini player, startup and tray behavior. On Windows, Launch minimized starts on the taskbar even with tray options enabled. Installed builds can start at sign-in. |
+| Playback | Enable the five-band EQ, save a custom curve or try experimental volume normalization. Both audio features start off. |
+| Shortcuts | Add keys for playback and ratings alongside the standard media keys. **Work in background** lets custom bindings work while another app has focus. |
+| Accessibility | Adjust thumbs-up and thumbs-down colors independently of the theme. |
+| Integrations | Enable Discord sharing or silent song notifications. A visible, always-on-top mini player suppresses those notifications. |
+| Support | Check the installed version and review diagnostic logs. |
+
+**History** is off by default. Open the sidebar clock to keep plays for 30, 90 or 365 days, or indefinitely. Filter by station or date, search songs, export JSON or clear the archive. **Statistics** and **Wrapped** use only plays saved on this device. Choose **Save recap as PNG** to export a yearly card. Nothing is posted automatically.
 
 ## Architecture
 
@@ -107,57 +158,6 @@ Dragging the playhead forward two minutes should never add two minutes to Wrappe
 [The Discord client](discord-rpc.js) communicates with the local desktop app through named pipes on Windows and Unix sockets on macOS and Linux. It buffers partial messages and matches acknowledgements to pending requests. [The presence controller](discord-presence.js) combines rapid updates and derives progress from timestamps, so a skip or seek can update the profile without sending a message every second.
 
 If Discord closes, the controller retries in the background with increasing delays. Playback continues independently. [Discord setup and testing](docs/discord.md) covers the connection lifecycle and how to check the information shown on a profile.
-
-## Listening features
-
-### Stations, Shuffle and feedback
-
-On **Now Playing**, open **Tune your station** to see the modes Pandora offers for that station and account. Options can include Discovery, Deep Cuts and Artist Only. Artist Only requires Premium. A successful change starts the first song in the new mode, even if playback was paused. A failed change leaves the current song and playback state in place.
-
-Choose **Edit mix** on the Shuffle Stations card in Home or Library. Filter stations by name and use the artwork to identify them.
-
-- **Pandora Shuffle** uses the station selection saved with Pandora. Edit that selection in Pandora to keep it consistent across devices.
-- **Custom · Local** lets you save named mixes on this computer. Start with an empty selection or use **Copy from Pandora** when available. Panedora plays one song from each selected station per round in My Station mode. Opening a station directly restores its previous mode when available.
-
-Thumbs up and down tune the station. To remove a rating, click the highlighted thumb again. If a thumbs-down skipped a song, find it under **Now Playing → Recently played** and click its highlighted thumbs-down. The panel keeps up to 20 previous tracks from this session, even with long-term history disabled. On-demand songs have no station rating controls.
-
-If Pandora is already playing on another device, **Let me listen** moves playback here. **Let them listen** keeps Panedora paused.
-
-### Search and the Premium queue
-
-Search for artists, songs or albums. With Plus, selecting an artist starts their station. With Premium, you can browse an artist’s top songs and albums, play an eligible recording or start artist radio. Choose **Start radio** on a song result to create a station from it.
-
-Click **+** beside a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. Open **Song queue** beside Lyrics in the player bar to reorder tracks, play a title immediately or clear the list. The queue works in both Home layouts, holds up to 100 distinct recordings and clears on sign-out or exit.
-
-Queued songs take priority when advancing. With the queue empty, playback stops by default after an on-demand song or the last album track. In **Settings → Playback → After on-demand playback**, Premium listeners can instead return to the previous station or start song radio. Song radio can add a station to your collection. Returning without a previous station stops playback.
-
-Pandora determines [subscription and playback availability](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/). Individual recordings can be unavailable even with Premium.
-
-### Mini player, fullscreen and lyrics
-
-![Wide mini player with artwork, ratings, transport and volume controls](docs/assets/mini-wide.png)
-
-Click **Mini Player** to keep a floating controller above your work. For a taller, artwork-first window, enable **Use legacy miniplayer** in **Settings → General** before opening it again.
-
-Press **F11** for fullscreen. Choose **Cinematic** for a clock and large artwork or **Cinematic with Lyrics** for a side-by-side view. Search and switch stations without leaving fullscreen. **Esc** closes the current panel, then exits fullscreen.
-
-The **Lyrics** button opens lyrics in Now Playing. Timed lines follow playback automatically. When only plain text is available, scroll manually.
-
-### Settings and history
-
-Open the sidebar gear and search for a control by name. Try “EQ” or “tray.” Press **Esc** in the search box to return to your previous category. **Reset to defaults** lists the affected preferences and asks for confirmation before resetting that category.
-
-| Category | What you can change |
-| --- | --- |
-| Appearance | Choose a Home layout, one of ten themes, background effects and lyric highlighting. Adaptive matches the accent to the cover. Adaptive+ extends two colors across the player. Choose Static to keep the colors without animation. |
-| General | Choose the mini player, startup and tray behavior. On Windows, Launch minimized starts on the taskbar even with tray options enabled. Installed builds can start at sign-in. |
-| Playback | Enable the five-band EQ, save a custom curve or try experimental volume normalization. Both audio features start off. |
-| Shortcuts | Add keys for playback and ratings alongside the standard media keys. **Work in background** lets custom bindings work while another app has focus. |
-| Accessibility | Adjust thumbs-up and thumbs-down colors independently of the theme. |
-| Integrations | Enable Discord sharing or silent song notifications. A visible, always-on-top mini player suppresses those notifications. |
-| Support | Check the installed version and review diagnostic logs. |
-
-**History** is off by default. Open the sidebar clock to keep plays for 30, 90 or 365 days, or indefinitely. Filter by station or date, search songs, export JSON or clear the archive. **Statistics** and **Wrapped** use only plays saved on this device. Choose **Save recap as PNG** to export a yearly card. Nothing is posted automatically.
 
 ## Development and testing
 
