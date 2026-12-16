@@ -1674,6 +1674,16 @@ function mixCandidates(ids) {
         (!selected || selected.has(s.stationId))).map(s => s.stationId);
 }
 
+// A station missing from the editor could not have been unchecked. Only the
+// signed-in account's stored preset can supply unavailable IDs, never the draft.
+function updatePresetMembers(previous, visible, eligible) {
+    if (!Array.isArray(previous)) return visible;
+    const selected = new Set(visible);
+    const kept = previous.filter(id => !eligible.has(id) || selected.has(id));
+    const existing = new Set(previous);
+    return kept.concat(visible.filter(id => !existing.has(id)));
+}
+
 function nextMixStation(mix) {
     const candidates = mixCandidates(mix.all ? null : mix.ids);
     mix.bag = mix.bag.filter(id => candidates.includes(id));
@@ -1705,18 +1715,22 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     const ids = mixCandidates(options.ids);
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
+    const previous = new Map((config.getLocalMix?.()?.presets || []).map(preset => [preset.name, preset.ids]));
+    const eligible = new Set(mixCandidates(null));
     const presets = [];
-    // Previously saved mixes can be larger than today's library. Bound the
-    // saved IDs by eligible library membership, independent of API page size.
+    let activePreset = null;
     for (const item of options.presets) {
         if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
             !Array.isArray(item.ids)) return false;
-        presets.push({ name:item.name.trim(), ids:mixCandidates(item.ids) });
+        const name = item.name.trim();
+        const visible = mixCandidates(item.ids);
+        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, eligible) };
+        presets.push(preset);
+        if (options.mode === 'custom' && name === options.activePreset && visible.length === ids.length &&
+            visible.every((id, index) => id === ids[index])) activePreset = preset;
     }
-    const activePreset = options.mode === 'custom' && presets.find(preset =>
-        preset.name === options.activePreset && preset.ids.length === ids.length &&
-        preset.ids.every((id, index) => id === ids[index]));
-    return config.setLocalMix({ mode:options.mode, ids, presets, activePreset:activePreset?.name ?? null });
+    // Playback filters against current eligibility each time it draws a station.
+    return config.setLocalMix({ mode:options.mode, ids:activePreset?.ids ?? ids, presets, activePreset:activePreset?.name ?? null });
 });
 
 async function playShuffle(expectedPause = null) {

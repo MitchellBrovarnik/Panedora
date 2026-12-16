@@ -2006,6 +2006,60 @@ test('stations beyond the first page reach the library, import, named mixes and 
     assert.equal(s.getCurrentState().stationId, 'station-264');
 });
 
+test('saving a different mix or switching to Pandora keeps missing and ineligible preset members', async () => {
+    const originals = [
+        { name: 'Evening', ids: ['missing', 'station-1', 'blocked'] },
+        { name: 'Offline', ids: ['absent'] }
+    ];
+    let saved = { mode: 'custom', ids: originals[0].ids, activePreset: 'Evening', presets: structuredClone(originals) };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const event = { sender: s.window.webContents };
+    const save = settings => s.handlers.get('MIX:SAVE')(event, settings);
+    s.api.getStations = async () => [
+        { stationId: 'station-1' }, { stationId: 'station-2' },
+        { stationId: 'blocked', canShuffleStation: false }
+    ];
+    await s.loadStations();
+    const other = { name: 'Morning', ids: ['station-2'] };
+    assert.equal(save({ mode: 'custom', ids: other.ids, presets: [...saved.presets, other], activePreset: other.name }), true);
+    assert.deepEqual(structuredClone(saved.presets), [...originals, other]);
+    assert.equal(save({ mode: 'pandora', ids: [], presets: saved.presets }), true);
+    assert.deepEqual(structuredClone(saved.presets), [...originals, other]);
+    assert.equal(saved.activePreset, null);
+    assert.equal(save({ mode: 'custom', ids: ['station-1'], presets: saved.presets, activePreset: 'Evening' }), true);
+    assert.equal(saved.activePreset, 'Evening');
+    assert.deepEqual(Array.from(saved.ids), originals[0].ids);
+    assert.equal(s.started.length, 0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'station-1');
+    s.api.getStations = async () => [{ stationId: 'missing' }];
+    await s.loadStations();
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'missing');
+});
+
+test('editing a preset changes visible members, honors deletion and never imports unknown ids from a draft', () => {
+    let saved = { presets: [{ name: 'Night', ids: ['hidden', 'station-1'] }] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; } });
+    const save = presets => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'custom', ids: ['station-2'], activePreset: 'Night', presets });
+    const edits = [{ name: 'Night', ids: ['station-2', 'unknown'] }];
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.ids), ['hidden', 'station-2']);
+    assert.deepEqual(structuredClone(saved.presets), [{ name: 'Night', ids: ['hidden', 'station-2'] }]);
+    assert.equal(save([]), true);
+    assert.equal(saved.presets.length, 0);
+    assert.equal(saved.activePreset, null);
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['station-2']);
+    saved = { presets: [{ name: 'Night', ids: ['second-account-only'] }] };
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.ids), ['second-account-only', 'station-2']);
+});
+
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
     const saved = [];
     const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});
