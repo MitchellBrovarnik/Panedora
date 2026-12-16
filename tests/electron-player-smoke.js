@@ -283,6 +283,9 @@ app.whenReady().then(async () => {
         try { return await win.webContents.executeJavaScript(script, true); }
         catch (error) { throw new Error('Renderer script failed: ' + script, { cause: error }); }
     };
+    const search = query => run(`renderPage('search');
+        document.getElementById('search-input').value = ${JSON.stringify(query)};
+        document.getElementById('search-input').dispatchEvent(new Event('input', { bubbles: true }))`);
     const capture = async name => {
         // Wait for entry animations and a compositor frame, not just DOM changes.
         await run('new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 500))');
@@ -1275,7 +1278,7 @@ app.whenReady().then(async () => {
     assert.ok(snooze.until > Date.now() + 23 * 60 * 60 * 1000);
     assert.equal(calls.filter(c => c.host === 'api.github.com').length, 1);
 
-    await run("AppState.searchQuery = 'fixture'; renderPage('search'); window.api.content.search('fixture')");
+    await search('fixture');
     assert.equal(await run("document.getElementById('main-header').hidden"), false, 'Search input stays available after update dismissal');
     await waitFor(() => run("document.querySelector('#search-songs img')?.naturalWidth > 0"), 'search artwork');
     assert.equal(await run("document.querySelector('#search-songs img').src"), art[0].url);
@@ -2239,7 +2242,7 @@ x11.XCloseDisplay(display)
         await exerciseKeyboardShortcuts();
     }
     // Drive the normal Search rows through Chromium's actual audio element.
-    await run("renderPage('search'); window.api.content.search('catalog')");
+    await search('catalog');
     await waitFor(() => run("!!document.querySelector('#search-albums .card')"), 'Premium album results');
     const covers = '#search-songs img, #search-albums img, #search-artists img, #search-stations img';
     assert.equal(await run(`document.querySelectorAll('${covers}').length`), 5);
