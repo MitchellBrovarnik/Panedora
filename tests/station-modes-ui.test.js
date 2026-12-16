@@ -1139,6 +1139,27 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
     assert.deepEqual(s.calls, []);
 });
 
+test('the last station in a large library is available in the filter and mix editor', async t => {
+    const s = setup(t);
+    const stations = Array.from({ length: 264 }, (_, i) => ({
+        id: String(i + 1), stationId: String(i + 1), name: 'Station ' + (i + 1)
+    }));
+    s.window.api.content.getMix = async () => ({ mode: 'custom', ids: ['264'] });
+    s.events.Collection(stations);
+    s.ui.state.libraryFilter = 'Station 264';
+    s.ui.render('library');
+    const cards = s.node('library-cards').querySelectorAll('.card');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].dataset.id, '264');
+    s.ui.state.libraryFilter = '';
+    s.ui.render('library');
+    s.window.document.querySelector('.mix-edit').click();
+    await tick();
+    const dialog = s.node('mix-editor');
+    assert.equal(dialog.querySelectorAll('input[type="checkbox"]').length, 264);
+    assert.equal(dialog.querySelector('input:checked').value, '264');
+});
+
 test('the editor opens a legacy local-all mix as Custom with all eligible stations selected', async t => {
     const s = setup(t);
     s.window.api.content.getMix = async () => ({ mode: 'all', ids: [] });

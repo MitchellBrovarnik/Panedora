@@ -1193,6 +1193,23 @@ test('ordinary playlist errors do not open a device conflict popup', async () =>
     assert.equal(s.getCurrentState().streamBlocked, false);
 });
 
+test('a station ID outside the loaded collection can play, and a rejected ID leaves the player usable', async () => {
+    const s = setup();
+    const play = id => s.handlers.get('NAV:PLAY_URI')({}, 'station:ST:' + id);
+    const created = [];
+    s.api.createStation = async id => { created.push(id); };
+    await play('251');
+    assert.equal(s.getCurrentState().stationId, '251');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    s.playlists.push({ tracks: [], error: 'Failed to load playlist. Please try again.' });
+    await play('252');
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.ok(s.messages.some(m => m.name === 'UI:ERROR' && /Failed to load playlist/.test(m.data.message)));
+    assert.deepEqual(created, []);
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
 test('normal pause and resume notify Pandora without forcing takeover', async () => {
     const s = setup();
     s.seed([track(1)]);
@@ -1957,6 +1974,36 @@ test('taking over a local shuffle stream checks the mode before starting audio',
     await pending;
     assert.equal(s.getCurrentState().trackToken, 'my-station');
     assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('stations beyond the first page reach the library, import, named mixes and playback', async () => {
+    let saved;
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const ids = Array.from({ length: 264 }, (_, i) => 'station-' + (i + 1));
+    s.api.getStations = async () => [...ids.map(stationId => ({ stationId })),
+        { stationId: 'shuffle', isShuffle: true }, { stationId: 'excluded', canShuffleStation: false }];
+    await s.loadStations();
+    const collection = s.messages.find(message => message.name === 'UI:COLLECTION_DATA');
+    assert.equal(collection.data[263].stationId, 'station-264');
+    s.api.getStations = async () => null;
+    assert.equal(await s.loadStations(), null);
+    assert.equal(s.messages.filter(message => message.name === 'UI:COLLECTION_DATA').length, 1);
+    const event = { sender: s.window.webContents };
+    s.api.getShuffleStation = async () => ({ shuffleStationIds: [...ids, 'shuffle', 'excluded'] });
+    const imported = await s.handlers.get('MIX:IMPORT')(event);
+    assert.deepEqual(Array.from(imported), ids);
+    const save = s.handlers.get('MIX:SAVE');
+    const preset = { name: 'All stations', ids: imported };
+    assert.equal(save(event, { mode: 'custom', ids: imported, presets: [preset], activePreset: preset.name }), true);
+    assert.equal(saved.activePreset, preset.name);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ids);
+    assert.equal(s.started.length, 0);
+    assert.equal(save(event, { mode: 'custom', ids: ['station-264'], presets: [preset] }), true);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'station-264');
 });
 
 test('mix editing rejects invalid station selections and imports only known ids', async () => {

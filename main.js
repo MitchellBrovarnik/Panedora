@@ -1669,8 +1669,9 @@ ipcMain.handle('NAV:PLAY_URI', async (event, payload) => {
 // A local mix owns no synthetic tracks. Start one eligible station at a time
 // through the normal session, pause, takeover and feedback paths.
 function mixCandidates(ids) {
+    const selected = ids && new Set(ids);
     return currentStations.filter(s => !isShuffleStation(s) && s.canShuffleStation !== false &&
-        (!ids || ids.includes(s.stationId))).map(s => s.stationId);
+        (!selected || selected.has(s.stationId))).map(s => s.stationId);
 }
 
 function nextMixStation(mix) {
@@ -1705,9 +1706,11 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
     const presets = [];
+    // Previously saved mixes can be larger than today's library. Bound the
+    // saved IDs by eligible library membership, independent of API page size.
     for (const item of options.presets) {
         if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
-            !Array.isArray(item.ids) || item.ids.length > 250) return false;
+            !Array.isArray(item.ids)) return false;
         presets.push({ name:item.name.trim(), ids:mixCandidates(item.ids) });
     }
     const activePreset = options.mode === 'custom' && presets.find(preset =>

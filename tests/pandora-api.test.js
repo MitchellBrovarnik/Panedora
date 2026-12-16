@@ -43,6 +43,77 @@ const blocked = () => ({ status: 403, body: { ...challenge } });
 const paid = () => ({ status: 200, body: { authToken: 'new-token', listenerId: 'listener', config: { branding: 'PandoraPlus' } } });
 const premium = (token = 'premium-token') => ({ status: 200, body: { authToken: token, config: { branding: 'PandoraPremium', flags: ['onDemand'] } } });
 
+function stationPage(start, count, totalStations) {
+    const stations = Array.from({ length: count }, (_, i) => ({ stationId: String(start + i) }));
+    return { status: 200, body: { stations, totalStations } };
+}
+
+test('station collections continue past 250 in order and stop at the reported total', async () => {
+    for (const count of [0, 249, 250, 251, 264, 500, 501]) {
+        const pages = [];
+        for (let offset = 0; offset < Math.max(1, count); offset += 250) {
+            pages.push(stationPage(offset, Math.min(250, count - offset), count));
+        }
+        const { api, calls } = setup(pages);
+        const stations = await api.getStations();
+        assert.deepEqual(Array.from(stations, s => s.stationId), Array.from({ length: count }, (_, i) => String(i)));
+        assert.equal(calls.length, Math.max(1, Math.ceil(count / 250)));
+        calls.forEach((call, i) => {
+            assert.ok(call.url.endsWith('/station/getStations'));
+            assert.deepEqual(JSON.parse(call.body), { pageSize: 250, startIndex: i * 250 });
+        });
+    }
+});
+
+test('station offsets count returned rows even on short, overlapping pages', async () => {
+    const { api, calls } = setup([stationPage(0, 2, 4), stationPage(1, 2), stationPage(3, 1)]);
+    const stations = await api.getStations();
+    assert.deepEqual(Array.from(stations, s => s.stationId), ['0', '1', '2', '3']);
+    assert.deepEqual(calls.map(call => JSON.parse(call.body).startIndex), [0, 2, 4]);
+});
+
+test('a short page can still leave stations to fetch within the 250-station account limit', async () => {
+    const { api, calls } = setup([stationPage(0, 200, '250'), stationPage(200, 50, 250)]);
+    const stations = await api.getStations();
+    assert.equal(stations.length, 250);
+    assert.equal(stations.at(-1).stationId, '249');
+    assert.deepEqual(calls.map(call => JSON.parse(call.body).startIndex), [0, 200]);
+});
+
+test('without a station total, a short or empty page finishes the collection', async () => {
+    for (const tail of [0, 14]) {
+        const { api, calls } = setup([stationPage(0, 250), stationPage(250, tail)]);
+        assert.equal((await api.getStations()).length, 250 + tail);
+        assert.equal(calls.length, 2);
+    }
+});
+
+test('repeated, missing or failed pages never publish an incomplete station collection', async () => {
+    for (const last of [stationPage(0, 250, 264), stationPage(250, 0), stationPage(250, 12, 262),
+        { status: 200, body: { stations: [{}] } }, { status: 200, body: {} },
+        { status: 500, body: {} }, new Error('offline')]) {
+        const { api, calls } = setup([stationPage(0, 250, 264), last]);
+        assert.equal(await api.getStations(), null);
+        assert.equal(calls.length, 2);
+    }
+});
+
+test('sign-out or a newer refresh cancels a pending second station page', async () => {
+    for (const logout of [true, false]) {
+        let release;
+        const pending = new Promise(resolve => { release = resolve; });
+        const { api, calls } = setup([stationPage(0, 250, 501), () => pending, stationPage(999, 1)]);
+        const stale = api.getStations();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(calls.length, 2);
+        if (logout) api.logout();
+        else assert.equal((await api.getStations())[0].stationId, '999');
+        release(stationPage(250, 250, 501));
+        assert.equal(await stale, null);
+        assert.equal(calls.length, logout ? 2 : 3);
+    }
+});
+
 test('artwork ignores missing URLs and retains valid resolutions in descending size order', () => {
     const API = setup([]).api.constructor;
     const art = [null, { size: 1080 }, { size: 900, url: ' ' }, { size: '100', url: 'https://fixture.invalid/small.jpg' },
