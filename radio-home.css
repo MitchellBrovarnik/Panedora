@@ -57,6 +57,21 @@
 .radio-pin:hover, .radio-edit:hover { background: var(--accent); color: white; transform: scale(1.05); }
 .radio-link { color: var(--light, var(--text-1)); font-weight: 550; font-size: clamp(12px, .74vw, 17px); padding-block: 5px; }
 .radio-link:hover { color: white; text-decoration: underline; }
+.radio-all { margin-left: auto; }
+#exit-home-preview {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-left: 6px;
+    padding: 7px 11px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--glass-border-hover);
+    background: var(--accent-soft);
+    color: var(--light);
+    font-size: clamp(12px, .74vw, 17px);
+    font-weight: 600;
+}
+#exit-home-preview:hover { background: var(--light); color: #151125; }
 .radio-live { font-weight: 760; font-size: clamp(11px, .68vw, 16px); text-transform: uppercase; letter-spacing: .1em; }
 .radio-live svg, .radio-shuffle h2 svg { width: 1.3em; height: 1.3em; color: var(--light); }
 .radio-shuffle h2 svg { width: .92em; }

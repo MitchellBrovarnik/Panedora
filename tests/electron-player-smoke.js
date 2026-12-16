@@ -13,9 +13,9 @@ const { app, BrowserWindow, session, screen, powerMonitor, globalShortcut } = re
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-player-test-'));
 app.setPath('userData', testData);
 app.disableHardwareAcceleration();
-// Exercise the v1.2.9 highlights and the update checker with intercepted network fixtures.
+// Exercise the v2.0.0 highlights and the update checker with intercepted network fixtures.
 Object.defineProperty(app, 'isPackaged', { value: true });
-Object.defineProperty(app, 'getVersion', { value: () => '1.2.9' });
+Object.defineProperty(app, 'getVersion', { value: () => '2.0.0' });
 // Allow the interactive website demo, window movement, artwork deadlines and Discord rate limits;
 // each individual waitFor check still has its own short timeout.
 const deadline = setTimeout(() => { console.error('Native player test timed out'); app.exit(1); }, 180000);
@@ -1253,9 +1253,15 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('.release-version').textContent"), 'v' + app.getVersion());
     await waitFor(() => require('../config').getWhatsNewVersion() === app.getVersion(), 'installed version recorded');
     await capture('whats-new');
+    await run("document.getElementById('try-new-home').click()");
+    await waitFor(() => run("!document.getElementById('whats-new').open && !!document.getElementById('exit-home-preview')"), 'temporary Home after upgrade');
+    assert.equal(await run("localStorage.getItem('panedora-home-layout')"), null);
+    assert.equal(await run("document.activeElement.id"), 'exit-home-preview');
+    await capture('new-home-preview');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-    await waitFor(() => run("!document.getElementById('whats-new').open"), 'Escape closes highlights');
+    await waitFor(() => run("!!document.getElementById('home-recent')"), 'Escape returns to Classic Home');
+    assert.equal(await run("localStorage.getItem('panedora-home-layout')"), null);
     // The empty test profile emits a startup sign-in toast before fixture login.
     await run("document.querySelectorAll('.error-toast').forEach(toast => toast.remove())");
     await capture('update-banner');

@@ -4470,6 +4470,17 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 .release-body h3 { font-size: 15px; font-weight: 650; letter-spacing: -.015em; margin-bottom: 3px; }
 .release-body p { font-size: 13px; line-height: 1.48; color: #ffffffb8; }
 .release-body b { font-weight: 600; color: var(--text-1); }
+#try-new-home {
+    flex: none;
+    padding: 9px 12px;
+    border-radius: var(--r-pill);
+    border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+    background: var(--accent-soft);
+    color: var(--release-ink);
+    font-size: 13px;
+    font-weight: 650;
+}
+#try-new-home:hover { background: var(--release-ink); color: #0b0b12; }
 .release-body summary, .release-notes {
     cursor: pointer;
     color: var(--release-ink);

@@ -4,7 +4,11 @@
 window.RadioHome = (() => {
     const layoutKey = 'panedora-home-layout';
     const recentKey = 'panedora-home-play-again';
-    const enabled = () => localStorage.getItem(layoutKey) === 'radio';
+    // The upgrade preview follows navigation within this session. Only Settings
+    // changes the preference that survives a reload.
+    let previewing = false;
+    const savedLayout = () => localStorage.getItem(layoutKey) === 'radio' ? 'radio' : 'classic';
+    const enabled = () => previewing || savedLayout() === 'radio';
     const showRecent = () => localStorage.getItem(recentKey) !== 'off';
     const idOf = station => String(station.stationId ?? station.id);
     const paths = {
@@ -14,6 +18,7 @@ window.RadioHome = (() => {
         edit: 'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4',
         open: 'M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6',
         arrow: 'M4 12h16m-6-6 6 6-6 6',
+        close: 'm6 6 12 12M18 6 6 18',
         play: 'M6 4v16l13-8z',
         plus: 'M12 5v14M5 12h14'
     };
@@ -25,6 +30,7 @@ window.RadioHome = (() => {
     let premium = false;
 
     function login(status) {
+        previewing = false;
         pinKey = status.isLoggedIn && status.historyKey ? 'panedora-pins-' + status.historyKey : null;
         premium = status.isLoggedIn && !!status.premium;
         pins = [];
@@ -34,6 +40,12 @@ window.RadioHome = (() => {
                 if (Array.isArray(saved)) pins = saved.filter(id => typeof id === 'string');
             } catch { /* Invalid local pins should never block login. */ }
         }
+    }
+
+    function startPreview() {
+        previewing = true;
+        renderPage('home');
+        document.getElementById('exit-home-preview')?.focus({ preventScroll: true });
     }
 
     function settings() {
@@ -53,15 +65,29 @@ window.RadioHome = (() => {
     function bindSettings(onChange) {
         const picker = document.getElementById('home-layout-picker');
         const row = document.getElementById('home-history-row');
-        row.hidden = !enabled() || !premium;
-        const setLayout = bindThemedPicker(picker, enabled() ? 'radio' : 'classic', value => {
+        const help = picker.parentElement.querySelector('.setting-help');
+        const defaultHelp = help.textContent;
+        const finishPreview = () => {
+            previewing = false;
+            help.textContent = defaultHelp;
+        };
+        if (previewing) {
+            help.textContent = 'You’re previewing New Home. Choose New Home (Beta) to keep it or Classic to end the preview.';
+            // The picker normally ignores reselecting the saved option.
+            picker.querySelector('[value="classic"]').addEventListener('click', finishPreview, { once: true });
+        }
+        const layout = savedLayout();
+        row.hidden = layout !== 'radio' || !premium;
+        const setLayout = bindThemedPicker(picker, layout, value => {
+            finishPreview();
             localStorage.setItem(layoutKey, value);
-            row.hidden = !enabled() || !premium;
+            row.hidden = value !== 'radio' || !premium;
             onChange?.();
         }, positionSettingsMenus);
         const recent = row.querySelector('input');
         recent.onchange = () => localStorage.setItem(recentKey, recent.checked ? 'on' : 'off');
         return () => {
+            finishPreview();
             localStorage.removeItem(layoutKey);
             localStorage.removeItem(recentKey);
             setLayout('classic');
@@ -132,7 +158,9 @@ window.RadioHome = (() => {
             <div class="radio-browse">
                 <section class="radio-shortcuts">
                     <div class="radio-line"><h2>Jump back in</h2>
-                        <button class="radio-link radio-all">All stations ${icon('arrow')}</button></div>
+                        <button class="radio-link radio-all">All stations ${icon('arrow')}</button>
+                        ${previewing ? `<button id="exit-home-preview" type="button" title="Return to Classic Home (Esc)">${icon('close')} Exit preview</button>` : ''}
+                    </div>
                     <div class="radio-grid"></div>
                 </section>
                 <section class="radio-recent" hidden>
@@ -143,6 +171,12 @@ window.RadioHome = (() => {
             </div>
         </div>`;
         const home = document.getElementById('radio-home');
+        const exit = home.querySelector('#exit-home-preview');
+        if (exit) exit.onclick = () => {
+            previewing = false;
+            renderPage('home');
+            document.querySelector('.nav-item[data-page="home"]').focus({ preventScroll: true });
+        };
         home.querySelector('.radio-all').onclick = () => {
             AppState.libraryFilter = '';
             renderPage('library');
@@ -375,7 +409,7 @@ window.RadioHome = (() => {
         }
     }
 
-    return { login, enabled, settings, bindSettings, mount, refreshMix, sync, addPin, image };
+    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, sync, addPin, image };
 })();
 
 // The main process owns the Premium queue. All entry points reflect the same list.

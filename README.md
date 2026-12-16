@@ -2,41 +2,36 @@
 
 [![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](https://creativecommons.org/licenses/by-nc-nd/4.0/)
 
-## Discord Rich Presence and Tune Your Station
+Panedora is an unofficial Pandora desktop player for Windows, macOS and Linux. Build custom Shuffle mixes, follow synced lyrics in fullscreen or keep playback controls close with the always-on-top mini player.
 
-**Discord Rich Presence.** Show your song, artist, album artwork, and playback progress on your Discord profile. Enable **Settings → Integrations → Share what I’m listening to on Discord** in Panedora. Sharing is off by default. The Discord desktop app must be running with activity sharing enabled.
-
-**Tune your station.** Click the artwork in the play bar to open Now Playing, then choose a mode from **Tune your station** above Recently Played.
-
-The themed menu shows the modes Pandora makes available for your station and account, such as Discovery, Deep Cuts, or Artist Only. Artist Only requires verified Pandora Premium access and an eligible station.
-
-## Project Purpose
-Panedora is a personal, educational, and experimental project created purely for fun. It was built as a creative exercise to explore modern UI design (Glassmorphism) and Electron-based desktop application development. This project is intended for personal use only and was developed with zero intent to cause harm, bypass security, or interfere with Pandora's business operations. It is shared as a demonstration of UI/UX design and technical integration.
-
-![App Interface](screenshot.png?v=2)
-*A preview of the Panedora immersive station library.* [Try the interactive demo](https://panedora.app/#demo-frame)
-
-A premium, immersive Pandora desktop client built with Electron. Panedora features a fully theme-driven Glassmorphism design system, persistent session management, and an enhanced playback experience that goes far beyond the standard Pandora web player.
+[Download Panedora](https://github.com/MitchellBrovarnik/Panedora/releases/latest) · [Try the interactive demo](https://panedora.app/#demo-frame) · [Release notes](https://github.com/MitchellBrovarnik/Panedora/releases)
 
 > [!IMPORTANT]
-> **Pandora Plus or Premium subscription required.** Both plans let you listen to stations. With Premium, you can also play available songs and albums on demand.
+> **Pandora Plus or Premium is required.** Both plans support station listening. Premium also lets you play available songs and albums on demand and queue individual songs.
 
-> ### A Note to Developers
-> This project is source-available and intended for educational purposes. You are free to explore and learn from the code. However, under the CC BY-NC-ND 4.0 license, you may not distribute modified versions of this software. Additionally, to prevent abuse of the legacy Pandora API, please do not modify or tamper with any of the application's backend logic.
+![Panedora desktop player and station collection](screenshot.png?v=2)
 
-## Recent Updates
+## Home in Panedora 2.0.0
 
-See the [release notes](https://github.com/MitchellBrovarnik/Panedora/releases) for changes by version.
+**Classic** is still the default. It shows your six most recent stations under **Jump Back In** and the next six under **More from Your Collection**.
 
-## Overview
+**New Home (Beta)** puts your current or most recent station next to your shortcuts. Pin favorites from Home or Library, change your Shuffle mix, or click the featured artwork during playback to open the larger player. Premium listeners can also replay eligible recent songs from **Play again**.
 
-Panedora is designed to provide the absolute best desktop listening experience for Pandora users. By providing real-time feedback synchronization with your Pandora account, it operates as a fully functional client — not just a web wrapper. Every visual element is driven by a live CSS custom property system, so the entire look of the app updates instantly whenever you switch themes or effects.
+- **Try it once.** When you upgrade to 2.0.0 with Classic selected, click **Try New Home** in **What’s new**. The preview uses your stations and leaves your saved layout alone.
+- **Return to Classic.** On Home, click **Exit preview** or press **Esc**. Your music keeps playing. Signing out or restarting also ends the preview.
+- **Keep it or switch later.** Choose **Settings → Appearance → Home layout → New Home (Beta)**. You can switch back to **Classic** there anytime. Your pins and saved Shuffle mixes stay available on this device.
 
 ## Key Features
 
-### New Home (Beta)
+### Premium song queue
 
-To try the redesigned homepage, choose **Settings → Appearance → Home layout → New Home (Beta)**. Pin favorite stations, edit a Shuffle mix, or open the larger player from the featured artwork. **Classic** remains the default. You can switch back at any time without losing your pins.
+Click **+** next to a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. The queue works with either Home layout.
+
+Open **Song queue** in the player bar beside Lyrics. Use the arrows to reorder songs, click a title to play it now, or choose **Clear queue**. You can queue up to 100 distinct recordings. The queue clears when you sign out or quit Panedora.
+
+### Settings
+
+Click the gear in the sidebar and search for a control by name. Try “EQ” or “tray.” Press **Esc** in the search box to return to the previous category. **Reset to defaults** shows what will change and asks for confirmation before resetting just that category.
 
 ### Immersive Glassmorphism Design
 *   **Theme-Driven Aesthetic:** The entire app background, accent colors, glows, and gradients are controlled by CSS custom properties that update at runtime. The look of the app is completely determined by whichever theme you have selected — there is no single fixed color scheme.
@@ -77,24 +72,23 @@ Your selected effect is saved and restored automatically on next launch.
 *   **Lyrics Button:** Show lyrics on Now Playing. Timed lyrics highlight and scroll with playback. When only plain text is available, scroll manually.
 *   **Lyrics Highlight Styles:** Choose how the active lyric line is highlighted — Text Glow (scaled, glowing text), Pill Box (a tightly padded container border), or Full Line (a full-width background block).
 
-### Intelligent Feedback & History System
-*   **Reactive Feedback:** Thumbs Up and Thumbs Down tune the station you’re listening to. Panedora hides them when playing a song or album on demand.
-*   **Smart Toggling:** Clicking an already-active feedback button calls the Pandora API to delete the feedback preference, rather than just toggling a local UI state.
-*   **Colorblind mode.** Choose **Settings → Accessibility → Colorblind mode** to adjust the thumbs-up and thumbs-down indicators independently of the selected theme.
-*   **Recently Played.** The Now Playing panel shows up to 20 tracks from the current session, with artwork and feedback status.
-*   **History.** Use the sidebar clock to enable local history for 30, 90 or 365 days or indefinitely. Off by default. Search, filter by station or time range, export JSON or clear the archive. It stores metadata and approximate listening time in a separate IndexedDB database for each login. This survives sign-out and is accessible to anyone with access to your local profile. It excludes audio, credentials and playback tokens.
-*   **Statistics and Wrapped.** History includes all-time statistics and a yearly recap. Only saved plays on this device count. Use Save recap as PNG to export a card. Nothing is posted automatically.
-*   **Undo Dislike:** If you dislike a song (which automatically skips it), you can find it in your history panel and click the "Undo" button to instantly remove the negative feedback via the Pandora API, returning the track to your rotation.
-*   **Live Synchronization:** The history list updates in real time as songs change or feedback is toggled, with no manual page refresh required.
+### Feedback and listening history
+
+- **Tune your station.** Click the artwork in the player bar to open **Now Playing**. Choose an available mode such as Discovery, Deep Cuts or Artist Only. Modes depend on your station and account. Artist Only requires Pandora Premium.
+- **Change a rating.** Click the highlighted thumb again to remove a rating. If a thumbs-down skipped the song, find it in **Now Playing → Recently played** and click its highlighted thumbs-down. Ratings sync with Pandora and are hidden during on-demand playback.
+- **Colorblind mode.** Use **Settings → Accessibility → Colorblind mode** to adjust the thumb indicators independently of the theme.
+- **Recently played** shows up to 20 previous tracks in the current session. You can use it without enabling long-term listening history.
+- **History** is off by default. Use the sidebar clock to keep plays for 30, 90 or 365 days, or indefinitely. Search, filter by station or date, export JSON or clear the archive. Each login has a separate local database of song metadata and approximate listening time. It survives sign-out and is accessible to anyone with access to your local profile. It excludes audio, credentials and playback tokens.
+- **Statistics and Wrapped** use plays saved on this device. Open History to see your all-time statistics or yearly recap. Choose **Save recap as PNG** to export a card. Nothing is posted automatically.
 
 ### Station Library
-*   **Shuffle Stations.** Choose **Edit mix** on the Shuffle Stations card in Home or Library.
+
+*   **Shuffle Stations.** Choose **Edit mix** on Home or in Library. Use the station pictures and filter to find the stations you want.
     *   **Pandora Shuffle** plays your usual Pandora mix. Choose it to use the same station selection across devices. Edit that selection in Pandora.
     *   **Custom · Local** lets you save separate mixes like *Focus* and *Weekend* on this device without changing your Pandora mix. Pick stations, use **Select all** for every eligible station, or start with **Copy from Pandora** when available. Your mixes and last selection return when you sign back in with the same account on this device.
 
         Panedora plays one song from each selected station per round in **My Station** mode. Switching stations can take a moment. Open a station directly and Panedora restores its previous mode, such as **Artist Only**, if still available.
-*   **Home Screen:** Displays a time-aware greeting ("Good Morning", "Good Afternoon", "Good Evening") and organizes your stations into two grids: "Jump Back In" (your 6 most recently played) and "More from Your Collection" (the next 6 by recency).
-*   **Full Library View:** The Library page shows all your stations sorted alphabetically with a live filter input — type to narrow down results instantly as you type, with a debounced update and preserved cursor position.
+*   **Your Library** lists all your stations alphabetically. Type in the filter to narrow the list.
 *   **Search.** On Pandora Premium, select a song to play that recording or an album to play its tracks in order. Select an artist to browse their top songs and albums, then choose **Start artist radio** to start their station. On Pandora Plus, selecting an artist starts their station directly. Use **Start radio** on a song result to create a station based on that song.
 
 ### Robust Session Management
@@ -108,14 +102,21 @@ Release builds containing the update checker look for a newer stable GitHub rele
 
 Older versions without this checker need one manual update before they can display notices for later releases. Development checkouts do not check automatically.
 
-When you upgrade to **v1.2.9**, **What’s new** shows the highlights once in the main player after sign-in. You can reopen it from **Settings → Support → What’s new** in v1.2.9. Fresh installs and other release versions skip the automatic popup.
+**What’s new** appears once in the main window after you sign in following an upgrade to **2.0.0**. Fresh installs skip it. If you dismiss it, you can still choose [New Home (Beta)](#home-in-panedora-200) directly in **Settings → Appearance → Home layout**.
 
-To preview the dialog from source, run `npm start -- --preview-whats-new`. The preview leaves the installed version marker alone.
+To test the upgrade dialog from source, run `npm start -- --preview-whats-new`. This leaves the installed version marker alone.
 
 ### Discord Rich Presence
-Builds configured for Discord include an optional Discord switch in **Settings → Integrations** to share the current song, artist, album artwork, and playback progress as a Listening activity. Sharing is off by default. Pausing keeps the song and artwork visible with a **Paused** label. The song progress bar disappears, though Discord may still show its own elapsed-activity clock. Discord's desktop app must be running with activity sharing enabled. Panedora reconnects quietly if Discord is opened later.
+In builds configured for Discord, enable **Settings → Integrations → Share what I’m listening to on Discord** to share the current song, artist, album artwork, and playback progress as a Listening activity. Sharing is off by default. Pausing keeps the song and artwork visible with a **Paused** label. The song progress bar disappears, though Discord may still show its own elapsed-activity clock. Discord's desktop app must be running with activity sharing enabled. Panedora reconnects quietly if Discord is opened later.
 
 Maintainers only need to configure one public Discord Application ID for all installations; users do not need their own developer application. See the [Discord setup and testing guide](docs/discord.md).
+
+## Project Purpose
+
+Panedora is a personal, educational, and experimental project created purely for fun. It was built as a creative exercise to explore modern UI design (Glassmorphism) and Electron-based desktop application development. This project is intended for personal use only and was developed with zero intent to cause harm, bypass security, or interfere with Pandora's business operations. It is shared as a demonstration of UI/UX design and technical integration.
+
+> ### A Note to Developers
+> This project is source-available and intended for educational purposes. You are free to explore and learn from the code. However, under the CC BY-NC-ND 4.0 license, you may not distribute modified versions of this software. Additionally, to prevent abuse of the legacy Pandora API, please do not modify or tamper with any of the application's backend logic.
 
 ## Technical Architecture
 
@@ -123,7 +124,8 @@ Panedora is built using a modern Electron stack, emphasizing security and separa
 
 *   **Main Process (`main.js`):** Acts as the orchestrator. It manages the application lifecycle, handles all API requests to Pandora from the secure Node.js context, builds playlist queues, manages the `songHistory` array, controls the Mini Player window state, and exposes functionality to the renderer via IPC handlers.
 *   **Pandora API Controller (`pandora-api.js`):** A dedicated class that handles all communication with Pandora's backend REST endpoints. It routes requests through Electron's `net.fetch` (Chromium's native network stack) and manages auth token and CSRF token lifecycle.
-*   **Renderer Process (`renderer.js`):** The frontend layer. Built with vanilla JavaScript, HTML5, and CSS3. Handles all DOM rendering, routing between pages (Home, Search, Library, Now Playing, Settings), audio playback via the HTML5 `<audio>` element, the full theme and background effect system, lyrics fetching and rendering, and the Adaptive theme color extraction algorithm.
+*   **Renderer Process (`renderer.js`):** The frontend layer. Built with vanilla JavaScript, HTML5, and CSS3. Handles all DOM rendering, routing between pages (Home, Search, Library, History, Now Playing, Settings), audio playback via the HTML5 `<audio>` element, the full theme and background effect system, lyrics fetching and rendering, and the Adaptive theme color extraction algorithm.
+*   **Home and queue (`radio-home.js`, `radio-home.css`).** The optional Home layout and the Premium queue controls use the same collection and player as Classic. The main process owns the queue.
 *   **Audio Visualizer (`visualizer.js`):** A standalone class powered by the Web Audio API. Initializes an `AudioContext`, taps into the HTML5 audio element via a `MediaElementSource`, and drives three Canvas-based reactive visualizer styles (Bars, Circle, Wave) with configurable FFT sizes and smoothing.
 *   **Preload Script (`preload-ui.js`):** Establishes a secure IPC bridge using Electron's `contextBridge`. Context isolation is enabled, meaning the renderer has zero direct access to Node.js or Electron APIs — all privileged calls go through the explicitly exposed `window.api` surface.
 *   **Styling (`styles.css`):** Built entirely on CSS custom properties (variables) for the theme system. Employs CSS Grid, Flexbox, `backdrop-filter`, CSS animations, and a transparent/frameless window setup to achieve the Glassmorphism aesthetic.
@@ -161,17 +163,11 @@ The uninstaller keeps your local data by default so your settings and saved sign
 
 ## Usage
 
-1. **Sign in.** Launch Panedora and sign in with an active Pandora Plus or Premium account. An internet connection is required.
-2. **Library Navigation:** Your stations populate the Home screen in two grids. Click any station card to begin playback. Use the Library page to browse and filter your full collection alphabetically.
-3. **Now Playing:** Click the album artwork in the footer player bar to open the full Now Playing view, which includes large artwork, track metadata, feedback buttons, and your Recently Played history.
-4. **Curating & History:**
-   *   Use the **Thumbs Up** / **Thumbs Down** buttons to inform Pandora's algorithm of your preferences.
-   *   Review your recently played tracks in the panel on the right side of the Now Playing page. Click **Undo** on any disliked track to remove the negative feedback from your Pandora account.
-   *   Click the artwork in the play bar to open the expanded song/history view. Use **Tune your station** above Recently Played to choose from Pandora's available modes. Once the new mode and its songs are confirmed, playback switches to the first new song and resumes even if it was paused. Failed changes keep the current song and its playback state. Pause works normally once the new song starts.
-5. **Lyrics:** Click the **Lyrics** button in the player footer to display synchronized, scrolling lyrics over the Now Playing page.
-6. **Mini Player.** Click the **Mini Player** button to open the floating player. You can choose the legacy layout in Settings.
-7. **Settings.** Use the sidebar gear to change your Home layout, theme, background and lyrics under **Appearance**. Search across categories by name or try terms like “EQ” and “tray.” Press **Esc** in the search box to clear it. **Reset to defaults** asks for confirmation and affects only the selected category.
-8. **Sign Out:** Hover over the left sidebar to expand it, then click the **Sign Out** button at the bottom to safely end your session.
+1. Sign in with an active Pandora Plus or Premium account. Panedora requires an internet connection.
+2. Pick a station on **Home**, browse **Your Library** or use **Search**. Both Home layouts use the same collection.
+3. Click the artwork in the player bar to open **Now Playing**. Under **Tune your station**, changing modes starts the first song in the new mode even if playback was paused. If the change fails, your current track and playback state stay the same.
+4. Choose **Lyrics** for synced lyrics when available, **Mini Player** for floating controls or **F11** for fullscreen.
+5. To sign out, hover over the left sidebar and select **Sign Out** at the bottom.
 
 ## Diagnostics and Support
 
@@ -179,7 +175,7 @@ Open **Settings → Support → Submit diagnostic log** to review recent app eve
 
 ## Current Limitations
 
-*   **On-demand availability.** Playing a specific recording requires a verified Pandora Premium session and on-demand rights for that recording. Panedora checks the track and album returned by Pandora before playing. Playback stops by default after a single song or the last album track. Premium listeners can choose Settings → Playback → After on-demand playback to restart their previous station or start song radio. Song radio can add a station to the Pandora collection. Without a previous station, Return stops playback. Pandora can decline a selection because of licensing, subscription status, or an active stream on another device. [Pandora subscription comparison](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/)
+*   **On-demand availability.** Playing a specific recording requires a verified Pandora Premium session and on-demand rights for that recording. Panedora checks the track and album returned by Pandora before playing. Queued songs play first when advancing. With the queue empty, playback stops by default after a single song or the last album track. Premium listeners can choose **Settings → Playback → After on-demand playback** to restart their previous station or start song radio. Song radio can add a station to the Pandora collection. Without a previous station, Return stops playback. Pandora can decline a selection because of licensing, subscription status, or an active stream on another device. [Pandora subscription comparison](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/)
 
 ## Privacy and Security
 
@@ -191,7 +187,7 @@ Panedora is designed with user privacy as a priority:
 
 ## License
 
-This project is **source-available** under the [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/) License. You are free to view and study the source code, but commercial use and derivative distribution are not permitted. See the LICENSE file for details.
+This project is **source-available** under the [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/) License. You are free to view and study the source code, but commercial use and derivative distribution are not permitted. See the [license](LICENSE.md) for details.
 
 Bundled third-party assets retain their own licenses: [Inter](assets/Inter-OFL.txt) uses SIL OFL 1.1; the website's [Boxicons font](docs/assets/Boxicons-OFL.txt) uses SIL OFL 1.1 and its [CSS](docs/assets/Boxicons-MIT.txt) uses MIT. Inter is sourced from [the official project](https://github.com/rsms/inter/tree/353b61b9f4430d5f420d56605a6e7993e0941470); Boxicons is the upstream 2.1.4 package, with its font paths changed to local files.
 

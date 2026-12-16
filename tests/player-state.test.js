@@ -139,14 +139,14 @@ test('a background refill publishes upcoming cover sizes before the current song
     assert.equal(s.started.some(([, token]) => token === 'refilled'), false);
 });
 
-test('What’s new opens once when upgrading to v1.2.9 and links to that release', async () => {
+test('What’s new opens once when upgrading to v2.0.0 and links to that release', async () => {
     let marker;
     const s = setup({
         hasProfile: () => true,
         getWhatsNewVersion: () => marker,
         setWhatsNewVersion: version => { marker = version; }
     });
-    s.electron.app.getVersion = () => '1.2.9';
+    s.electron.app.getVersion = () => '2.0.0';
     const shown = s.handlers.get('APP:WHATS_NEW_SHOWN');
     const event = { sender: s.window.webContents };
     assert.equal(s.initRelease().pending, true);
@@ -155,32 +155,32 @@ test('What’s new opens once when upgrading to v1.2.9 and links to that release
     assert.equal(marker, undefined);
     assert.equal(s.initRelease().pending, true, 'An unseen update is still pending on restart');
     shown(event);
-    assert.equal(marker, '1.2.9');
+    assert.equal(marker, '2.0.0');
     assert.equal(s.initRelease().pending, false);
 
     const notes = s.handlers.get('APP:RELEASE_NOTES');
     assert.equal(await notes({ sender: {} }), false);
     assert.equal(await notes(event, 'https://example.invalid'), true);
-    assert.deepEqual(s.calls, [['openExternal', 'https://github.com/MitchellBrovarnik/Panedora/releases/tag/v1.2.9']]);
+    assert.deepEqual(s.calls, [['openExternal', 'https://github.com/MitchellBrovarnik/Panedora/releases/tag/v2.0.0']]);
 });
 
-test('What’s new skips fresh installs and packaged versions outside v1.2.9', () => {
+test('What’s new skips fresh installs and packaged versions outside v2.0.0', () => {
     const s = setup({
         hasProfile: () => true,
         getWhatsNewVersion: () => undefined,
         setWhatsNewVersion: () => assert.fail('Other releases must not record What’s new')
     });
-    for (const version of ['1.2.8', '1.2.9-beta.1', '1.2.10', '1.3.0']) {
+    for (const version of ['1.2.9', '2.0.0-beta.1', '2.0.1', '2.1.0']) {
         s.electron.app.getVersion = () => version;
-        assert.equal(s.initRelease(), null, `No highlights or Settings entry in ${version}`);
+        assert.equal(s.initRelease(), null, `No highlights in ${version}`);
         s.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: s.window.webContents });
     }
 
     const saved = [];
     const fresh = setup({ hasProfile: () => false, setWhatsNewVersion: version => saved.push(version) });
-    fresh.electron.app.getVersion = () => '1.2.9';
+    fresh.electron.app.getVersion = () => '2.0.0';
     assert.equal(fresh.initRelease().pending, false);
-    assert.deepEqual(saved, ['1.2.9']);
+    assert.deepEqual(saved, ['2.0.0']);
 });
 
 test('source previews never write an installed version', () => {

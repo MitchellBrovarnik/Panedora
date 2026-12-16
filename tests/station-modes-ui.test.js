@@ -503,12 +503,12 @@ test('a preload finishing after the song changes replaces the pending mini cover
     assert.equal(clock.timers.size, 0);
 });
 
-test('What’s new defers in mini mode and behind other dialogs, then reopens from Settings without changing playback', async t => {
+test('What’s new defers in mini mode and behind other dialogs, then shows once without a Settings replay', async t => {
     let shown = 0;
     const s = setup(t, { updates: { whatsNewShown: async () => shown++, releaseNotes: async () => false } });
     const dialog = s.node('whats-new');
     s.events.MiniMode({ isMini: true });
-    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '1.3.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: true } });
     assert.equal(dialog.open, false);
     s.ui.update({ streamPrompt: { id: 1, pending: false } });
     s.events.MiniMode({ isMini: false });
@@ -517,20 +517,122 @@ test('What’s new defers in mini mode and behind other dialogs, then reopens fr
     s.ui.update({ streamPrompt: null });
     s.node('stream-conflict-dialog').dispatchEvent(new s.window.Event('close'));
     assert.equal(dialog.open, true);
-    assert.equal(dialog.querySelector('.release-version').textContent, 'v1.3.0');
-    assert.equal(shown, 1);
-    dialog.close();
-    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '1.3.0', pending: false } });
-    assert.equal(dialog.open, false);
-    s.ui.render('settings');
-    s.node('show-whats-new').click();
-    assert.equal(dialog.open, true);
+    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.0.0');
     assert.equal(shown, 1);
     dialog.querySelector('.release-notes').click();
     await tick();
     assert.equal(dialog.querySelector('.release-error').hidden, false);
+    dialog.close();
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', whatsNew: { version: '2.0.0', pending: false } });
+    s.ui.render('settings');
+    assert.equal(s.node('show-whats-new'), null);
+    assert.equal(dialog.open, false);
+    assert.equal(shown, 1);
     assert.equal(s.ui.state.playerState.isPlaying, true);
     assert.equal(s.ui.state.currentPage, 'settings');
+});
+
+function upgradeHome(t, savedLayout) {
+    const s = setup(t, { updates: { whatsNewShown: async () => {} } });
+    if (savedLayout) s.window.localStorage.setItem('panedora-home-layout', savedLayout);
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', historyKey: 'listener',
+        whatsNew: { version: '2.0.0', pending: true } });
+    assert.ok(s.node('whats-new').open);
+    return s;
+}
+
+test('Try New Home works before the collection loads and Exit preview preserves playback and the saved layout', t => {
+    const { window, node, ui, events } = upgradeHome(t);
+    const layout = () => window.localStorage.getItem('panedora-home-layout');
+    assert.equal(node('try-new-home').hidden, false);
+    node('try-new-home').click();
+    assert.equal(node('whats-new').open, false);
+    assert.equal(layout(), null);
+    assert.equal(window.document.activeElement, node('exit-home-preview'));
+    events.Collection([{ id: 'station-1', name: 'Fixture Radio' }]);
+    assert.equal(node('radio-home').querySelector('h1').textContent, 'Fixture Radio');
+    node('radio-home').querySelector('.radio-sleeve').click();
+    assert.ok(window.document.querySelector('.radio-player'));
+    node('np-back-btn').click();
+    assert.ok(node('exit-home-preview'));
+    node('exit-home-preview').click();
+    assert.ok(node('home-recent'));
+    assert.equal(node('radio-home'), null);
+    assert.equal(layout(), null);
+    assert.equal(ui.state.playerState.trackToken, 'current');
+    assert.equal(ui.state.playerState.isPlaying, true);
+    assert.equal(window.document.activeElement.dataset.page, 'home');
+    window.document.dispatchEvent(new window.Event('visibilitychange'));
+    assert.equal(node('whats-new').open, false);
+});
+
+test('Escape dismisses menus first and does not exit a preview behind the mini player', async t => {
+    const { window, node, events } = upgradeHome(t);
+    const escape = () => window.document.activeElement.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [] });
+    events.Collection([{ id: 'station-1', name: 'Fixture Radio' }]);
+    node('try-new-home').click();
+    await tick();
+    node('radio-mix').click();
+    assert.equal(node('radio-mix-menu').hidden, false);
+    escape();
+    assert.equal(node('radio-mix-menu').hidden, true);
+    events.MiniMode({ isMini: true });
+    escape();
+    events.MiniMode({ isMini: false });
+    assert.ok(node('exit-home-preview'));
+    escape();
+    assert.ok(node('home-recent'));
+});
+
+test('preview leaves Classic selected in Settings until the user chooses New Home', t => {
+    const { window, node, ui } = upgradeHome(t, 'classic');
+    node('try-new-home').click();
+    ui.render('settings');
+    assert.equal(node('home-layout').value, 'classic');
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'classic');
+    node('home-layout').click();
+    node('home-layout-menu').querySelector('[value=radio]').click();
+    ui.render('home');
+    assert.ok(node('radio-home'));
+    assert.equal(node('exit-home-preview'), null);
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'radio');
+});
+
+test('choosing Classic again or resetting Appearance ends the temporary preview', async t => {
+    for (const reset of [false, true]) {
+        const { window, node, ui } = upgradeHome(t);
+        window.Element.prototype.getAnimations = () => [];
+        window.visualizer = { stop() {} };
+        node('try-new-home').click();
+        ui.render('settings');
+        if (reset) {
+            node('settings-appearance').querySelector('.settings-reset').click();
+            node('settings-restore').click();
+            await tick();
+        } else {
+            node('home-layout').click();
+            node('home-layout-menu').querySelector('[value=classic]').click();
+        }
+        ui.render('home');
+        assert.ok(node('home-recent'));
+        assert.equal(window.localStorage.getItem('panedora-home-layout'), null);
+    }
+});
+
+test('preview ends at sign-out and never replaces a saved New Home layout', t => {
+    const s = upgradeHome(t);
+    s.node('try-new-home').click();
+    s.events.LoginStatus({ isLoggedIn: false });
+    s.events.LoginStatus({ isLoggedIn: true, historyKey: 'other' });
+    assert.ok(s.node('home-recent'));
+    const saved = upgradeHome(t, 'radio');
+    assert.equal(saved.node('try-new-home').hidden, true);
+    saved.node('try-new-home').click();
+    assert.ok(saved.node('radio-home'));
+    assert.equal(saved.node('exit-home-preview'), null);
+    assert.equal(saved.window.localStorage.getItem('panedora-home-layout'), 'radio');
 });
 
 test('What’s new waits for a minimized window to become visible', t => {
@@ -1702,7 +1804,7 @@ function settingsPage(t, { premium = true, tray, afterPlayback } = {}) {
     api.notifications = { setEnabled: async value => (state.alerts = value) };
     window.visualizer = { stop() {}, setEqualizer() {}, setNormalizationEnabled() {} };
     window.Element.prototype.getAnimations = () => [];
-    events.LoginStatus({ isLoggedIn: true, premium, appVersion: '1.2.9' });
+    events.LoginStatus({ isLoggedIn: true, premium, appVersion: '2.0.0' });
     ui.render('settings');
     async function reset(id) {
         category(id).click();
@@ -1721,7 +1823,7 @@ test('Settings filters live controls across categories, clears with Escape and s
     assert.deepEqual([...window.document.querySelectorAll('[data-category]')].map(el => el.dataset.category),
         ['appearance', 'general', 'playback', 'shortcuts', 'accessibility', 'integrations', 'support']);
     assert.deepEqual(visible(), ['settings-appearance']);
-    assert.match(node('settings-support').textContent, /Version 1.2.9/);
+    assert.match(node('settings-support').textContent, /Version 2\.0\.0/);
     assert.equal(choose('#settings-support .settings-reset'), null);
     const key = (element, key) => element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
     key(category('appearance'), 'ArrowDown');

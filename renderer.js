@@ -2113,12 +2113,11 @@ function renderSettingsPage({ preview = false } = {}) {
                 </div>
                 <input class="setting-toggle" id="song-notifications-toggle" type="checkbox" role="switch" aria-describedby="song-notifications-description">
             </div>` : ''}`,
-        support: !preview && (whatsNew || api.diagnostics || AppState.appVersion) && `
-            ${whatsNew || AppState.appVersion ? `<div class="setting-row" data-setting="about version release updates changes">
+        support: !preview && (api.diagnostics || AppState.appVersion) && `
+            ${AppState.appVersion ? `<div class="setting-row" data-setting="about version release">
                 <div><span class="setting-label">Panedora</span>
-                    ${AppState.appVersion ? `<p class="setting-help">Version ${escapeHtml(AppState.appVersion)}</p>` : ''}
+                    <p class="setting-help">Version ${escapeHtml(AppState.appVersion)}</p>
                 </div>
-                ${whatsNew ? '<button class="shortcut-button" id="show-whats-new">What’s new</button>' : ''}
             </div>` : ''}
             ${api.diagnostics ? `<div class="setting-row" data-setting="troubleshooting debug report bugs logs github">
                 <div><span class="setting-label">Diagnostics</span>
@@ -2130,7 +2129,6 @@ function renderSettingsPage({ preview = false } = {}) {
     DOM.pageContent.innerHTML = settingsLayout(panels, preview);
     const filter = bindSettingsNavigation();
     const resetAppearance = bindAppearanceSettings(filter);
-    document.getElementById('show-whats-new')?.addEventListener('click', () => showWhatsNew());
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
     const colorblind = document.getElementById('colorblind-mode');
     colorblind.onchange = () => applyColorblindMode(colorblind.value);
@@ -2481,6 +2479,8 @@ document.addEventListener('keydown', event => {
     } else if (event.key === 'Escape' && immersive) {
         if (immersive.browsing) showImmersiveLayout();
         else closeImmersive();
+    } else if (event.key === 'Escape' && !event.defaultPrevented && !document.body.classList.contains('mini-mode')) {
+        document.getElementById('exit-home-preview')?.click();
     }
 });
 
@@ -2894,29 +2894,29 @@ function renderStationsList() {
 let stationRemoval = null;
 let whatsNew = null;
 
-function showWhatsNew() {
-    if (!whatsNew || !AppState.isLoggedIn || document.hidden || immersive ||
+function showPendingWhatsNew() {
+    if (!whatsNew?.pending || !AppState.isLoggedIn || document.hidden || immersive ||
         document.body.classList.contains('mini-mode') || document.querySelector('dialog[open]')) return;
 
     const dialog = document.getElementById('whats-new');
     dialog.querySelector('.release-version').textContent = whatsNew.version ? 'v' + whatsNew.version : 'Preview';
+    dialog.querySelector('#try-new-home').hidden = !window.RadioHome || window.RadioHome.enabled();
     dialog.querySelector('details').open = false;
     dialog.querySelector('.release-error').hidden = true;
     dialog.showModal();
     dialog.querySelector('.release-body').scrollTop = 0;
-    if (whatsNew.pending) {
-        whatsNew.pending = false;
-        void window.api.updates.whatsNewShown().catch(() => {});
-    }
-}
-
-function showPendingWhatsNew() {
-    if (whatsNew?.pending) showWhatsNew();
+    whatsNew.pending = false;
+    void window.api.updates.whatsNewShown().catch(() => {});
 }
 
 function initWhatsNew() {
     const dialog = document.getElementById('whats-new');
     if (!dialog || !window.api.updates?.whatsNewShown) return;
+    dialog.querySelector('#try-new-home').addEventListener('click', () => {
+        if (!dialog.open || !AppState.isLoggedIn || !window.RadioHome || window.RadioHome.enabled()) return;
+        dialog.close();
+        window.RadioHome.startPreview();
+    });
     const more = dialog.querySelector('details');
     more.addEventListener('toggle', () => {
         if (more.open) more.scrollIntoView({ block: 'nearest' });

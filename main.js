@@ -44,7 +44,7 @@ let diagnostics = null;
 const APPEARANCE_STATUSES = new Set(['saved', 'missing', 'invalid', 'unavailable']);
 const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
 const MY_STATION_MODE_ID = 0;
-const WHATS_NEW_RELEASE_VERSION = '1.2.9';
+const WHATS_NEW_RELEASE_VERSION = '2.0.0';
 
 // Current state
 let currentStations = [];
