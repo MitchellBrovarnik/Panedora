@@ -75,7 +75,9 @@ a, summary, label { -webkit-tap-highlight-color: transparent; }
 .player-details { display: flex; flex-wrap: wrap; gap: 8px 20px; list-style: none; margin: 28px 0 0; padding: 18px 0 0; border-top: 1px solid var(--border); color: var(--muted); font-size: .78rem; }
 .player-details li::before { content: '↗'; color: var(--accent); margin-right: 7px; }
 .preview-note { font-size: .73rem; margin-top: 27px; color: #9694a3; }
-.preview-label { display: inline-block; margin-left: 7px; color: var(--accent); font-size: .65rem; font-weight: 500; letter-spacing: 0; vertical-align: middle; }
+#desktop-highlights { border-top: 1px solid var(--border); }
+#desktop-highlights article { padding-left: 0; }
+#desktop-highlights h3 { color: var(--accent); }
 .discord-layout { display: grid; grid-template-columns: 1fr 1fr; gap: 100px; align-items: center; }
 .discord-preview { min-width: 0; }
 .activity-card { max-width: 370px; margin-inline: auto; padding: 22px; background: #25262b; border: 1px solid #3c3d45; border-radius: 9px; box-shadow: 0 8px 28px #0003; }
