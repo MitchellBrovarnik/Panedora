@@ -36,29 +36,37 @@ window.RadioHome = (() => {
     }
 
     function settings() {
-        return `<section class="settings-section">
-            <h2 class="section-title">Appearance</h2>
-            <div class="setting-row">
+        return `<div class="home-layout-settings">
+            <div class="setting-row" data-setting="home layout classic radio pins shuffle">
                 <div><label class="setting-label" for="home-layout">Home layout</label>
-                <p class="setting-help">Choose the original station grid or Radio with a featured station, pins and quick access to Shuffle.</p></div>
+                <p class="setting-help">Classic shows a station grid. Radio adds a featured station, pins and quick access to Shuffle.</p></div>
                 ${themedPicker('home-layout', 'Home layout', [['classic', 'Classic'], ['radio', 'Radio']], 'after-playback-picker')}
             </div>
-            <div class="setting-row" id="home-history-row" hidden>
+            <div class="setting-row" data-setting="radio recent songs history" id="home-history-row" hidden>
                 <div><label class="setting-label" for="home-history">Show Play again on Home</label>
-                <p class="setting-help">Hiding recent songs gives the same stations more room. Recently played stays in the player.</p></div>
+                <p class="setting-help">Hide recent songs to give station shortcuts more room.</p></div>
                 <input id="home-history" class="setting-toggle" type="checkbox" role="switch" ${showRecent() ? 'checked' : ''}>
-            </div></section>`;
+            </div></div>`;
     }
 
-    function bindSettings() {
+    function bindSettings(onChange) {
         const picker = document.getElementById('home-layout-picker');
         const row = document.getElementById('home-history-row');
         row.hidden = !enabled() || !premium;
-        bindThemedPicker(picker, enabled() ? 'radio' : 'classic', value => {
+        const setLayout = bindThemedPicker(picker, enabled() ? 'radio' : 'classic', value => {
             localStorage.setItem(layoutKey, value);
             row.hidden = !enabled() || !premium;
-        });
-        row.querySelector('input').onchange = event => localStorage.setItem(recentKey, event.target.checked ? 'on' : 'off');
+            onChange?.();
+        }, positionSettingsMenus);
+        const recent = row.querySelector('input');
+        recent.onchange = () => localStorage.setItem(recentKey, recent.checked ? 'on' : 'off');
+        return () => {
+            localStorage.removeItem(layoutKey);
+            localStorage.removeItem(recentKey);
+            setLayout('classic');
+            row.hidden = true;
+            recent.checked = true;
+        };
     }
 
     function pinButton(station) {

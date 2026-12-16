@@ -76,7 +76,9 @@ test('the Use legacy miniplayer switch sits with the other Panedora settings and
     await s.ui.load();
     s.ui.render('settings');
     const section = s.node('legacy-miniplayer-toggle').closest('.settings-section');
-    assert.equal(section.querySelector('.section-title').textContent, 'Panedora Settings');
+    s.window.document.querySelector('[data-category="general"]').click();
+    assert.equal(section.hidden, false);
+    assert.equal(section.querySelector('.section-title').textContent, 'General');
     assert.equal(s.node('remember-volume-toggle'), null);
     assert.equal(s.node('legacy-miniplayer-toggle').checked, false);
     assert.equal(s.node('legacy-miniplayer-toggle').getAttribute('role'), 'switch');

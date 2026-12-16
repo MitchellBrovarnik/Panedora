@@ -229,18 +229,12 @@
     renderLibraryPage = () => { nativeLibrary(); enhanceCards(); };
     const nativeSettings = renderSettingsPage;
     renderSettingsPage = () => {
-        const scroll = document.getElementById('main-scroll').scrollTop;
-        const focused = document.activeElement?.dataset;
-        const restore = focused?.theme ? ['theme', focused.theme] : focused?.effect ? ['effect', focused.effect] : null;
-        nativeSettings();
-        document.querySelectorAll('.settings-section').forEach(section => {
-            if (section.querySelector('#legacy-miniplayer-toggle, #discord-sharing-toggle')) section.hidden = true;
-        });
-        document.querySelectorAll('[data-theme], [data-effect]').forEach(button => button.setAttribute('aria-pressed', String(button.classList.contains('active'))));
-        const effects = document.querySelector('[data-effect]')?.closest('section');
-        if (effects) effects.querySelector('.settings-description').textContent = 'Try animated backgrounds. Reactive previews use a simulated signal; the demo has no audio.';
-        document.getElementById('main-scroll').scrollTop = scroll;
-        if (restore) document.querySelector(`[data-${restore[0]}="${restore[1]}"]`)?.focus({ preventScroll: true });
+        nativeSettings({ preview: true });
+        const effects = document.querySelector('[data-effect]').closest('.appearance-group');
+        const help = document.createElement('p');
+        help.className = 'setting-help';
+        help.textContent = 'Reactive previews use a simulated signal. The demo has no audio.';
+        effects.append(help);
     };
     renderPage = page => {
         if (page === 'search' && !AppState.searchResults) AppState.searchResults = { songs, artists: [], stations: AppState.stations };

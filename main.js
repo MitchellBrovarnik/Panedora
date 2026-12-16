@@ -349,6 +349,7 @@ function sendLoginStatus(isLoggedIn, account) {
         songNotifications?.dispose();
     }
     const status = { isLoggedIn };
+    if (isLoggedIn) status.appVersion = app.getVersion();
     if (isLoggedIn && api?.hasPremiumAccess?.()) status.premium = true;
     if (isLoggedIn && whatsNew) status.whatsNew = { ...whatsNew };
     if (isLoggedIn && account) status.historyKey = require('node:crypto').createHash('sha256')

@@ -814,7 +814,10 @@ app.whenReady().then(async () => {
             assert.equal(await run("Number(document.getElementById('classic-volume-slider').value)"), volume);
         }
         await run('new Promise(resolve => setTimeout(resolve, 750))');
+        assert.equal(await run("document.querySelector('[data-category=appearance]').getAttribute('aria-pressed')"), 'true');
+        assert.equal(await run("document.getElementById('main-scroll').scrollWidth <= document.getElementById('main-scroll').clientWidth"), true);
         await capture('player-settings');
+        await run("document.querySelector('[data-category=integrations]').click()");
         // Native desktop preference is opt-in and persists via main-process IPC.
         assert.equal(await run('window.api.notifications.getEnabled()'), false);
         assert.equal(await run("document.getElementById('song-notifications-toggle').checked"), false);
@@ -823,11 +826,13 @@ app.whenReady().then(async () => {
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference save');
         await run("renderPage('home'); renderPage('settings')");
         assert.equal(await run("document.getElementById('song-notifications-toggle').checked"), true);
+        await run("document.querySelector('[data-category=integrations]').click()");
         await run("document.getElementById('song-notifications-toggle').scrollIntoView({block:'center'})");
         await capture('song-notifications-settings');
         await run("document.getElementById('song-notifications-toggle').click()");
         await waitFor(() => !require('../config').getSongNotificationsEnabled(), 'song notifications disabled');
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference disabled');
+        await run("document.querySelector('[data-category=playback]').click()");
         assert.equal(await run("document.getElementById('eq-enabled').checked"), false);
         await run(`(() => {
             document.getElementById('eq-enabled').click();
@@ -835,6 +840,7 @@ app.whenReady().then(async () => {
             slider.value = '5';
             slider.dispatchEvent(new Event('input'));
             renderPage('settings');
+            document.querySelector('[data-category=playback]').click();
         })()`);
         assert.equal(await run("document.querySelector('#eq-panel select').value"), 'Custom');
         assert.equal(await run("document.querySelector('#eq-panel input').value"), '5');
@@ -938,6 +944,7 @@ app.whenReady().then(async () => {
         assert.equal(measured.report?.epoch, 42);
         assert.ok(Math.abs(measured.report.measured - (-6.0206)) < 0.05);
         assert.ok(Math.abs(measured.report.measured + 20 * Math.log10(measured.report.gain) - (-16)) < 0.05);
+        await run("document.querySelector('[data-category=playback]').click()");
         await run("document.getElementById('normalize-volume-toggle').scrollIntoView({block:'center'})");
         await capture('volume-normalization-settings');
         await run("document.getElementById('normalize-volume-toggle').click()");
@@ -1553,6 +1560,7 @@ app.whenReady().then(async () => {
     assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
     await run("renderPage('settings')");
     await waitFor(() => run("!document.getElementById('after-playback-row').hidden"), 'Premium after-playback settings');
+    await run("document.querySelector('[data-category=playback]').click()");
     await run("document.getElementById('after-playback').scrollIntoView({ block: 'center' }); document.getElementById('after-playback').click()");
     assert.equal(await run("document.querySelector('#after-playback-menu [aria-selected=true]').value"), 'stop');
     await capture('after-playback-dropdown');
@@ -2029,7 +2037,10 @@ app.whenReady().then(async () => {
     // Review a locally persisted report through the real Settings and preload.
     win.webContents.emit('unresponsive');
     win.webContents.emit('responsive');
-    await run("renderPage('settings'); document.getElementById('submit-diagnostic-log').click()");
+    await run("renderPage('settings'); document.querySelector('[data-category=support]').click()");
+    assert.equal(await run("document.getElementById('settings-support').textContent.includes('Version ' + AppState.appVersion)"), true);
+    assert.equal(await run('AppState.appVersion'), app.getVersion());
+    await run("document.getElementById('submit-diagnostic-log').click()");
     await waitFor(() => run("document.getElementById('diagnostics-dialog').open"), 'diagnostic log preview');
     const diagnosticReport = JSON.parse(await run("document.getElementById('diagnostics-preview').value"));
     assert.equal(diagnosticReport.format, 'Panedora diagnostics');
@@ -2143,6 +2154,7 @@ x11.XCloseDisplay(display)
         win.focus();
         await waitFor(() => win.isFocused(), 'Panedora has keyboard focus');
         await run("renderPage('settings')");
+        await run("document.querySelector('[data-category=shortcuts]').click()");
         await waitFor(() => run("!document.getElementById('shortcut-background').disabled"), 'keyboard shortcut settings load');
         assert.equal(await run("document.getElementById('shortcut-background').checked"), true);
         assert.deepEqual((await settings()).bindings, {});
@@ -2281,6 +2293,7 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("document.querySelector('audio').readyState >= 3 && !document.querySelector('audio').paused"), 'Discord fixture audio');
     // Feedback accessibility: all presets preview live, persist, and leave the theme intact.
     await run("renderPage('settings')");
+    await run("document.querySelector('[data-category=accessibility]').click()");
     const feedbackThemeBefore = await run("getComputedStyle(document.documentElement).getPropertyValue('--accent')");
     const feedbackPalettes = {
         none: ['rgb(29, 185, 84)', 'rgb(17, 120, 59)', 'rgb(232, 17, 35)', 'rgb(151, 11, 23)'],
@@ -2307,7 +2320,7 @@ x11.XCloseDisplay(display)
     await run("localStorage.setItem('panedora-colorblind-mode', 'invalid'); loadSavedColorblindMode(); renderSettingsPage()");
     assert.equal(await run("document.getElementById('colorblind-mode').value"), 'none');
 
-    await run("renderPage('settings'); document.getElementById('discord-sharing-toggle').click()");
+    await run("renderPage('settings'); document.querySelector('[data-category=integrations]').click(); document.getElementById('discord-sharing-toggle').click()");
     await waitFor(() => discordServer.active?.details === 'Fixture Song 1', 'listening activity');
     assert.equal(discordServer.active.type, 2);
     assert.equal(discordServer.active.state, 'Fixture Artist');

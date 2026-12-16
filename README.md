@@ -4,7 +4,7 @@
 
 ## Discord Rich Presence and Tune Your Station
 
-**Discord Rich Presence.** Show your song, artist, album artwork, and playback progress on your Discord profile. Enable **Settings → Discord → Share what I'm listening to** in Panedora; sharing is off by default. The Discord desktop app must be running with activity sharing enabled.
+**Discord Rich Presence.** Show your song, artist, album artwork, and playback progress on your Discord profile. Enable **Settings → Integrations → Share what I’m listening to on Discord** in Panedora. Sharing is off by default. The Discord desktop app must be running with activity sharing enabled.
 
 **Tune your station.** Click the artwork in the play bar to open Now Playing, then choose a mode from **Tune your station** above Recently Played.
 
@@ -36,7 +36,7 @@ Panedora is designed to provide the absolute best desktop listening experience f
 
 ### Immersive Glassmorphism Design
 *   **Theme-Driven Aesthetic:** The entire app background, accent colors, glows, and gradients are controlled by CSS custom properties that update at runtime. The look of the app is completely determined by whichever theme you have selected — there is no single fixed color scheme.
-*   **10 Built-In Themes.** In **Settings → Color Theme**, choose Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, or one of two adaptive themes.
+*   **10 Built-In Themes.** In **Settings → Appearance → Color theme**, choose Midnight Violet, Deep Ocean, Emerald Forest, Sunset Blaze, Rose Quartz, Arctic Frost, Neon Cyber, Classic Dark, or one of two adaptive themes.
 *   **Adaptive (Dynamic).** Keeps the background dark and matches the accent color to the current album cover.
 *   **Adaptive+ (Experimental).** Uses two colors or shades from the cover across the background, sidebar, cards, player, Waves and visualizers. Choose **Static** under **Background Effects** to keep the colors without the animation.
 *   **Frosted Glass Panels:** The side navigation and footer player bar render as floating, translucent islands using `backdrop-filter: blur()` on a fully transparent Electron window.
@@ -46,7 +46,7 @@ Panedora is designed to provide the absolute best desktop listening experience f
 *   **Custom Frameless Window:** The application runs as a fully frameless, transparent Electron window with a custom drag-region title bar and standard minimize/maximize/close controls.
 
 ### Background Effects
-In **Settings → Background Effects**, choose one of nine animations or **Static**. Each uses your theme’s colors.
+In **Settings → Appearance → Background effects**, choose one of nine animations or **Static**. Each uses your theme’s colors.
 *   **Waves**
 *   **Orbs**
 *   **Space**
@@ -64,12 +64,12 @@ Your selected effect is saved and restored automatically on next launch.
 *   **High-Quality Audio:** The client requests the `aacplus` (HE-AAC) streaming format, ensuring a clear and consistent listening experience.
 *   **Seamless Playback Controls:** Standard controls (Play, Pause, Skip, Previous) integrated cleanly into a floating player footer. The previous button intelligently restarts the current track if you are more than a few seconds in, mirroring natural playback behavior.
 *   **Immersive player.** Choose Fullscreen in Now Playing or press F11. Cinematic shows a large clock above the cover, with playback, seeking and volume below. Cinematic with Lyrics places the lyrics beside the cover. Both keep your chosen background effect. Search, switch stations or open Tune & recent without leaving fullscreen. Esc returns from a panel to the player. Press Esc again or F11 to leave.
-*   **Mini Player.** Keep playback controls, artwork, and feedback within reach in a floating bar that stays on top of other windows. Enable **Settings → Panedora Settings → Use legacy miniplayer** for a taller, artwork-first layout the next time you open it.
+*   **Mini Player.** Keep playback controls, artwork, and feedback within reach in a floating bar that stays on top of other windows. Enable **Settings → General → Use legacy miniplayer** for a taller, artwork-first layout the next time you open it.
 *   **Volume normalization.** Enable **Settings → Playback → Normalize volume (Experimental)** to turn down louder tracks as they play. It’s off by default, and the level can take a few seconds to settle after a track change.
 *   **Equalizer.** Enable **Settings → Playback → Equalizer** for five adjustable bands, presets and a saved custom curve. Panedora balances boosts across the frequency range and limits peaks after the volume control. Perceived loudness can still vary with the song. The EQ is off by default.
-*   **Keyboard shortcuts.** Built-in media keys control play/pause and previous/next track. In **Settings → Keyboard Shortcuts**, you can add custom bindings for those controls and for thumbs up and thumbs down. **Work in background** is on by default and lets custom shortcuts work while another app has focus.
-*   **Song change notifications.** Turn on **Settings → Notifications → Song change notifications** for silent desktop notifications when a new track starts while the app is in the background. A visible always-on-top mini player suppresses these notifications.
-*   **System tray and startup.** Expand this section in Panedora Settings to minimize or close to the tray or launch minimized. On Windows, Launch minimized starts Panedora on the taskbar even if both tray options are enabled. Installed Windows builds can start at sign-in. While Panedora is hidden in the tray, use the icon to control playback, show the player or quit. These options are off by default.
+*   **Keyboard shortcuts.** Built-in media keys control play/pause and previous/next track. In **Settings → Shortcuts**, you can add custom bindings for those controls and for thumbs up and thumbs down. **Work in background** is on by default and lets custom shortcuts work while another app has focus.
+*   **Song change notifications.** Turn on **Settings → Integrations → Song change notifications** for silent desktop notifications when a new track starts while the app is in the background. A visible always-on-top mini player suppresses these notifications.
+*   **System tray and startup.** Open **Settings → General** to minimize or close to the tray or launch minimized. On Windows, Launch minimized starts Panedora on the taskbar even if both tray options are enabled. Installed Windows builds can start at sign-in. While Panedora is hidden in the tray, use the icon to control playback, show the player or quit. These options are off by default.
 *   **Lyrics Button:** Show lyrics on Now Playing. Timed lyrics highlight and scroll with playback. When only plain text is available, scroll manually.
 *   **Lyrics Highlight Styles:** Choose how the active lyric line is highlighted — Text Glow (scaled, glowing text), Pill Box (a tightly padded container border), or Full Line (a full-width background block).
 
@@ -104,12 +104,12 @@ Release builds containing the update checker look for a newer stable GitHub rele
 
 Older versions without this checker need one manual update before they can display notices for later releases. Development checkouts do not check automatically.
 
-When you upgrade to **v1.2.9**, **What’s new** shows the highlights once in the main player after sign-in. You can reopen it from **Settings → What’s new** in v1.2.9. Fresh installs and other release versions skip the automatic popup.
+When you upgrade to **v1.2.9**, **What’s new** shows the highlights once in the main player after sign-in. You can reopen it from **Settings → Support → What’s new** in v1.2.9. Fresh installs and other release versions skip the automatic popup.
 
 To preview the dialog from source, run `npm start -- --preview-whats-new`. The preview leaves the installed version marker alone.
 
 ### Discord Rich Presence
-Builds configured for Discord include an optional **Settings → Discord** switch to share the current song, artist, album artwork, and playback progress as a Listening activity. Sharing is off by default. Pausing keeps the song and artwork visible with a **Paused** label. The song progress bar disappears, though Discord may still show its own elapsed-activity clock. Discord's desktop app must be running with activity sharing enabled. Panedora reconnects quietly if Discord is opened later.
+Builds configured for Discord include an optional Discord switch in **Settings → Integrations** to share the current song, artist, album artwork, and playback progress as a Listening activity. Sharing is off by default. Pausing keeps the song and artwork visible with a **Paused** label. The song progress bar disappears, though Discord may still show its own elapsed-activity clock. Discord's desktop app must be running with activity sharing enabled. Panedora reconnects quietly if Discord is opened later.
 
 Maintainers only need to configure one public Discord Application ID for all installations; users do not need their own developer application. See the [Discord setup and testing guide](docs/discord.md).
 
@@ -166,7 +166,7 @@ The uninstaller keeps your local data by default so your settings and saved sign
    *   Click the artwork in the play bar to open the expanded song/history view. Use **Tune your station** above Recently Played to choose from Pandora's available modes. Once the new mode and its songs are confirmed, playback switches to the first new song and resumes even if it was paused. Failed changes keep the current song and its playback state. Pause works normally once the new song starts.
 5. **Lyrics:** Click the **Lyrics** button in the player footer to display synchronized, scrolling lyrics over the Now Playing page.
 6. **Mini Player.** Click the **Mini Player** button to open the floating player. You can choose the legacy layout in Settings.
-7. **Themes, Effects & Settings:** Click the **Settings** gear in the sidebar to choose a Color Theme, Background Effect, and Lyrics Highlight Style.
+7. **Settings.** Use the sidebar gear to change your Home layout, theme, background and lyrics under **Appearance**. Search across categories by name or try terms like “EQ” and “tray.” Press **Esc** in the search box to clear it. **Reset to defaults** asks for confirmation and affects only the selected category.
 8. **Sign Out:** Hover over the left sidebar to expand it, then click the **Sign Out** button at the bottom to safely end your session.
 
 ## Diagnostics and Support

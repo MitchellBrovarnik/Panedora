@@ -163,6 +163,71 @@ function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
     return setValue;
 }
 
+// Settings uses the same line icons, accents and selection states as the player.
+function settingsIcon(name) {
+    const paths = {
+        appearance: 'M12 3a9 9 0 1 0 0 18 2 2 0 0 0 1.5-3.4 2.2 2.2 0 0 1 1.6-3.6H18a3 3 0 0 0 3-3c0-4.4-4-8-9-8zM7 12h.4M9 8h.4M14 7.5h.4M17 10.5h.4',
+        general: 'M4 7h8m5 0h3M4 17h3m5 0h8M17 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M12 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0',
+        playback: 'M3 10v4m4-9v14m5-16v18m5-14v10m4-7v4',
+        shortcuts: 'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2zM6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6',
+        accessibility: 'M14 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0M3 8q9 3 18 0M12 10v4m-5 7 5-7 5 7',
+        integrations: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
+        support: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9.5 9a2.6 2.6 0 1 1 4.3 2.2c-1 .8-1.8 1-1.8 2.3m0 3h.01',
+        search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.5 15.5 21 21',
+        clear: 'm6 6 12 12M6 18 18 6',
+        reset: 'M3 4v6h6M3 10a9 9 0 1 1 2.4 8.1',
+        check: 'M5 12l4 4 10-10'
+    };
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+}
+
+function settingsLayout(panels, preview) {
+    const available = Object.entries(panels).filter(([, content]) => content);
+    const label = id => id[0].toUpperCase() + id.slice(1);
+    return `<div class="settings-page fade-in">
+        <aside class="settings-sidebar">
+            <h1>Settings</h1>
+            <div class="settings-filter">
+                ${settingsIcon('search')}
+                <input type="search" id="settings-search" aria-label="Search settings" placeholder="Search settings" autocomplete="off" spellcheck="false">
+                <button id="settings-clear" aria-label="Clear search" hidden>${settingsIcon('clear')}</button>
+            </div>
+            <nav aria-label="Settings categories">
+                ${available.map(([id]) => `<button data-category="${id}" aria-controls="settings-${id}">
+                    ${settingsIcon(id)}${label(id)}</button>`).join('')}
+            </nav>
+        </aside>
+        <div class="settings-content">
+            <p id="settings-results" role="status"></p>
+            ${available.map(([id, content]) => `
+                <section id="settings-${id}" class="settings-section" aria-labelledby="title-${id}" hidden>
+                    <div class="settings-heading">
+                        <h2 class="section-title" id="title-${id}">${label(id)}</h2>
+                        ${preview || id === 'support' ? '' : `<button class="settings-reset" aria-label="Reset ${label(id)} to defaults">
+                            ${settingsIcon('reset')}Reset to defaults</button>`}
+                    </div>
+                    ${content}
+                </section>`).join('')}
+        </div>
+        <dialog id="settings-confirm" aria-labelledby="settings-confirm-title" aria-describedby="settings-confirm-text">
+            <h2 id="settings-confirm-title"></h2>
+            <p id="settings-confirm-text"></p>
+            <div class="shortcut-actions">
+                <button class="shortcut-button" id="settings-cancel" autofocus>Cancel</button>
+                <button class="shortcut-button" id="settings-restore">Reset to defaults</button>
+            </div>
+        </dialog>
+    </div>`;
+}
+
+function settingsSwatch(attribute, id, name, title, preview) {
+    return `<button class="theme-swatch" data-${attribute}="${id}" title="${escapeAttribute(title)}" aria-pressed="false">
+        ${preview}<span class="swatch-label">${name}</span>
+        <span class="swatch-check">${settingsIcon('check')}</span>
+    </button>`;
+}
+
 /**
  * Panedora - Audio Visualizer
  * Uses Web Audio API to create a live, reactive canvas background
@@ -1104,7 +1169,7 @@ const DOM = {
 let archive = null;
 function renderPage(page) {
     if (archive && page !== 'history') archive.changed = () => {};
-    if (AppState.currentPage === 'settings' && page !== 'settings') {
+    if (AppState.currentPage === 'settings') {
         void window.api?.shortcuts?.record(null).catch(() => {});
     }
     AppState.currentPage = page;
@@ -1870,7 +1935,7 @@ const THEMES = {
     },
     adaptive: {
         name: 'Adaptive (Dynamic)',
-        preview: ['#1e1e24', 'linear-gradient(to right, #ff0000, #00ff00, #0000ff)', '#ffffff'],
+        preview: ['#181b3a', 'linear-gradient(120deg, #3668c3, #7548bc)', 'linear-gradient(110deg, #4ed9de, #9472ff, #ff8bab)'],
         vars: {
             // These are defaults; they will be overwritten dynamically when a song plays
             '--bg-base': '#0a0a0a',
@@ -2312,9 +2377,8 @@ let shortcutSettings = null;
 
 function keyboardShortcutsHtml() {
     return `
-        <section class="settings-section" id="keyboard-shortcuts">
-          <h2 class="section-title">Keyboard Shortcuts</h2>
-          <div class="setting-row">
+        <div id="keyboard-shortcuts">
+          <div class="setting-row" data-setting="keyboard hotkeys key bindings global">
             <div>
               <label class="setting-label" for="shortcut-background">Work in background</label>
               <p class="setting-help" id="shortcut-background-help">Use custom shortcuts while another app has focus.</p>
@@ -2323,7 +2387,7 @@ function keyboardShortcutsHtml() {
                 aria-describedby="shortcut-background-help" checked disabled>
           </div>
           ${Object.entries(SHORTCUT_CONTROLS).map(([action, { label, mediaKey }]) => `
-            <div class="setting-row">
+            <div class="setting-row" data-setting="keyboard hotkeys key bindings">
               <div>
                 <span class="setting-label">${label}</span>
                 ${mediaKey ? `<p class="setting-help" data-default-shortcut="${action}">${mediaKey} · Default</p>` : ''}
@@ -2338,7 +2402,7 @@ function keyboardShortcutsHtml() {
               </div>
             </div>`).join('')}
           <p class="setting-help" id="shortcut-status" role="status"></p>
-        </section>`;
+        </div>`;
 }
 
 function updateKeyboardShortcutsSettings() {
@@ -2459,13 +2523,17 @@ async function bindTrayOptions() {
     const container = document.getElementById('tray-options');
     if (!container || !window.api.tray) return;
     let options = await window.api.tray.get().catch(() => null);
-    if (!container.isConnected || !options) return;
+    if (!container.isConnected) return;
+    if (!options) {
+        container.textContent = 'Could not load system tray and startup options.';
+        return;
+    }
     const toggles = new Map();
-    for (const [key, label] of [
-        ['minimize', 'Minimize to system tray'],
-        ['close', 'Close to system tray'],
-        ['startHidden', 'Launch minimized'],
-        ['login', 'Start with Windows']
+    for (const [key, label, help] of [
+        ['minimize', 'Minimize to system tray', 'Use the tray icon to reopen Panedora after minimizing.'],
+        ['close', 'Close to system tray', 'Keep listening when you close the window. Quit from the tray menu.'],
+        ['startHidden', 'Launch minimized', `Start ${window.api.platform === 'darwin' ? 'in the Dock' : 'on the taskbar'}, even when Minimize to system tray is on.`],
+        ['login', 'Start with Windows', 'Open Panedora when you sign in to Windows.']
     ]) {
         if (key === 'login' && !options.loginSupported) continue;
         const row = document.createElement('label');
@@ -2488,9 +2556,13 @@ async function bindTrayOptions() {
             }
         };
         toggles.set(key, toggle);
-        row.append(label, toggle);
+        row.innerHTML = `<span>${label}<span class="setting-help">${help}</span></span>`;
+        row.append(toggle);
         container.append(row);
     }
+    return async () => {
+        for (const toggle of toggles.values()) await turnOffSetting(toggle);
+    };
 }
 
 const EQ_PRESETS = {
@@ -2519,12 +2591,18 @@ function loadEqualizer() {
     } catch { /* Malformed preferences leave the EQ off. */ }
 }
 
+function saveEqualizer() {
+    applyEqSettings();
+    try { localStorage.setItem('panedora-equalizer', JSON.stringify(eqSettings)); }
+    catch { showErrorToast('Equalizer changes will only apply in this session.'); }
+}
+
 function bindEqualizer() {
     const container = document.getElementById('eq-controls');
     if (!container || !window.visualizer?.setEqualizer) return;
     container.innerHTML = `<div class="setting-row">
         <div><label class="setting-label" for="eq-enabled">Equalizer</label>
-        <p class="setting-help">Choose a preset or adjust five bands. Panedora balances the level as you boost frequencies.</p></div>
+        <p class="setting-help">Use a preset or adjust five bands. Panedora balances boosts automatically.</p></div>
         <input class="setting-toggle" id="eq-enabled" type="checkbox" role="switch"></div>
         <div id="eq-panel">
           <select class="colorblind-select" aria-label="Equalizer preset">
@@ -2549,10 +2627,8 @@ function bindEqualizer() {
         });
     }
     function save() {
-        applyEqSettings();
+        saveEqualizer();
         render();
-        try { localStorage.setItem('panedora-equalizer', JSON.stringify(eqSettings)); }
-        catch { showErrorToast('Equalizer changes will only apply in this session.'); }
     }
     toggle.onchange = () => { eqSettings.enabled = toggle.checked; save(); };
     preset.onchange = () => { eqSettings.preset = preset.value; save(); };
@@ -2587,7 +2663,7 @@ async function bindAfterPlayback() {
     const picker = row.querySelector('.after-playback-picker');
     const trigger = picker.querySelector('.station-mode-select');
     trigger.setAttribute('aria-describedby', 'after-playback-description');
-    const setValue = bindThemedPicker(picker, choice, async requested => {
+    async function save(requested) {
         trigger.setAttribute('aria-disabled', 'true');
         const saved = await preference(requested).catch(() => null);
         if (!row.isConnected) return;
@@ -2595,234 +2671,378 @@ async function bindAfterPlayback() {
         choice = saved || choice;
         setValue(choice);
         trigger.removeAttribute('aria-disabled');
-    }, positionAfterPlaybackMenu);
+    }
+    const setValue = bindThemedPicker(picker, choice, save, positionSettingsMenus);
     row.hidden = false;
+    return async () => {
+        if (!row.isConnected || choice === 'stop') return;
+        if (trigger.hasAttribute('aria-disabled')) throw new Error('Choice is still saving');
+        await save('stop');
+    };
 }
 
-function positionAfterPlaybackMenu() {
-    const menu = document.getElementById('after-playback-menu');
-    if (!menu || menu.hidden) return;
-    const trigger = document.getElementById('after-playback');
-    const viewport = document.getElementById('main-scroll').getBoundingClientRect();
-    if (!positionPickerMenu(menu, trigger, viewport)) {
-        menu.hidden = true;
-        trigger.setAttribute('aria-expanded', 'false');
+function positionSettingsMenus() {
+    for (const id of ['after-playback', 'home-layout']) {
+        const menu = document.getElementById(id + '-menu');
+        if (!menu || menu.hidden) continue;
+        const trigger = document.getElementById(id);
+        const viewport = document.getElementById('main-scroll').getBoundingClientRect();
+        if (!positionPickerMenu(menu, trigger, viewport)) {
+            menu.hidden = true;
+            trigger.setAttribute('aria-expanded', 'false');
+        }
     }
 }
 
-function renderSettingsPage() {
-    const currentTheme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
-    const currentEffect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'aurora';
+function appearanceSettingsHtml() {
+    const themes = Object.entries(THEMES).map(([id, { name, preview }]) => {
+        const [base, middle, accent] = preview;
+        const label = id === 'adaptivePlus' ? 'Adaptive+' : id === 'adaptive' ? 'Adaptive' : name;
+        return settingsSwatch('theme', id, label, name, `
+            <span class="swatch-preview" aria-hidden="true" style="background:${base}">
+                <span style="background:${middle}"></span><span style="background:${accent}"></span>
+            </span>`);
+    });
+    // Small, static representations keep the ten choices inexpensive even when a visualizer is running.
+    const drawings = {
+        waves: 'M0 16Q12 4 24 16T48 16T72 16M0 23Q12 11 24 23T48 23T72 23',
+        orbs: 'M36 16a9 9 0 1 1-18 0 9 9 0 0 1 18 0M51 21a6 6 0 1 1-12 0 6 6 0 0 1 12 0M56 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
+        space: 'M12 21h6m-3-3v6m14-13h12m-6-6v12m16 5h8m-4-4v8M50 5h.4M26 25h.4M62 12h.4M10 9h.4',
+        grid: 'M17 8h38l16 20H1zM14 12h44M9 19h54M36 8v20M26 8 18 28M46 8l8 20',
+        particles: 'M8 17h1M14 7h1M20 24h1M26 13h1M35 6h1M36 21h1M46 15h1M56 25h1M57 6h1M63 16h1',
+        rings: 'M50 16a14 14 0 1 1-28 0 14 14 0 0 1 28 0M45 16a9 9 0 1 1-18 0 9 9 0 0 1 18 0M40 16a4 4 0 1 1-8 0 4 4 0 0 1 8 0',
+        'reactive-bars': 'M6 26v-6m6 6V14m6 12V9m6 17V4m6 22V12m6 14V17m6 9V8m6 18V5m6 21V9m6 17V16m6 10v-5',
+        'reactive-circle': 'M44 16a8 8 0 1 1-16 0 8 8 0 0 1 16 0M36 5V1m5 5 1-2m2 4 3-3m-1 7 3-1m-2 5h6m-7 4 3 1m-5 3 2 2m-5 0 2 3m-7-2v4m-5-5-1 2m-2-4-3 3m1-7-4 2m3-6h-6m7-4-2-1m4-3-3-3m6 1-1-2',
+        'reactive-wave': 'M1 16h12l3-6 5 13 5-18 6 24 5-20 4 14 6-18 5 18 4-12 4 5h11',
+        static: 'M8 16h56'
+    };
+    const effects = Object.entries(BG_EFFECTS).map(([id, { name, desc }]) => settingsSwatch('effect', id, name, desc,
+        `<svg class="effect-preview" viewBox="0 0 72 32" fill="none" stroke="currentColor" stroke-width="${id === 'particles' ? 3 : 1.8}"
+            stroke-linecap="round" aria-hidden="true"><path d="${drawings[id]}"/></svg>`));
+    const lyrics = Object.entries(LYRICS_STYLES).map(([id, { name, desc }]) => settingsSwatch('lyrics-style', id, name, desc,
+        `<span class="lyrics-content style-${id}" aria-hidden="true"><span class="lyrics-line active"><span class="lyric-text">Sample</span></span></span>`));
+    return `${window.RadioHome?.settings() || ''}
+        <div class="appearance-group" data-setting="palette colors colours dynamic album artwork">
+            <h3>Color theme</h3>
+            <div class="theme-grid">${themes.join('')}</div>
+            <p class="setting-help">Adaptive follows the album artwork. Adaptive+ (Experimental) uses two colors from the cover.</p>
+        </div>
+        <div class="appearance-group" data-setting="motion visualizer spectrum animation speed reactive">
+            <h3>Background effects</h3>
+            <div class="theme-grid">${effects.join('')}</div>
+            <div class="effect-speed-control">
+                <label for="effect-speed-slider">Animation speed</label>
+                <input type="range" id="effect-speed-slider" min="0.2" max="3" step="0.1">
+                <output id="speed-label" for="effect-speed-slider"></output>
+            </div>
+        </div>
+        <div class="appearance-group" data-setting="lyric text highlight style">
+            <h3>Lyrics highlight style</h3>
+            <div class="theme-grid lyrics-grid">${lyrics.join('')}</div>
+        </div>`;
+}
 
-    let themeSwatches = '';
-    Object.entries(THEMES).forEach(([id, theme]) => {
-        const isActive = id === currentTheme;
-        themeSwatches += `
-            <button class="theme-swatch ${isActive ? 'active' : ''}" data-theme="${id}" title="${theme.name}">
-                <div class="swatch-preview">
-                    <div class="swatch-color" style="background: ${theme.preview[0]}"></div>
-                    <div class="swatch-color" style="background: ${theme.preview[1]}"></div>
-                    <div class="swatch-accent" style="background: ${theme.preview[2]}"></div>
+function bindAppearanceSettings(onLayoutChange) {
+    const panel = document.getElementById('settings-appearance');
+    const resetLayout = window.RadioHome?.bindSettings(onLayoutChange);
+    const speed = document.getElementById('effect-speed-slider');
+    const output = document.getElementById('speed-label');
+    function sync() {
+        const effect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'waves';
+        const theme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
+        const lyrics = AppState.currentLyricsStyle || localStorage.getItem('panedora-lyrics-style') || 'glow';
+        for (const button of panel.querySelectorAll('.theme-swatch')) {
+            const active = button.dataset.theme === theme || button.dataset.effect === effect || button.dataset.lyricsStyle === lyrics;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', String(active));
+        }
+        speed.parentElement.hidden = effect.startsWith('reactive-') || effect === 'static';
+        speed.value = parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
+        output.textContent = speed.valueAsNumber.toFixed(1) + '×';
+    }
+    panel.addEventListener('click', event => {
+        const button = event.target.closest('.theme-swatch');
+        if (!button) return;
+        const { theme, effect, lyricsStyle } = button.dataset;
+        if (theme) applyTheme(theme);
+        if (effect) applyBgEffect(effect);
+        if (lyricsStyle) applyLyricsStyle(lyricsStyle);
+        if (theme || effect) window.api.diagnostics?.reportAppearance({ changed: theme ? 'theme' : 'effect' });
+        sync();
+    });
+    speed.oninput = () => {
+        applyEffectSpeed(speed.valueAsNumber);
+        output.textContent = speed.valueAsNumber.toFixed(1) + '×';
+    };
+    sync();
+    return () => {
+        resetLayout?.();
+        applyTheme('midnight');
+        applyEffectSpeed(1);
+        applyBgEffect('waves');
+        applyLyricsStyle('glow');
+        sync();
+        window.api.diagnostics?.reportAppearance({ changed: 'theme' });
+        window.api.diagnostics?.reportAppearance({ changed: 'effect' });
+    };
+}
+
+// Keep the original controls mounted while filtering. The hidden attribute belongs to
+// account/platform availability, so clearing a search cannot reveal an unavailable option.
+function bindSettingsNavigation() {
+    const page = document.querySelector('.settings-page');
+    const search = page.querySelector('#settings-search');
+    const clear = page.querySelector('#settings-clear');
+    const results = page.querySelector('#settings-results');
+    const scroll = document.getElementById('main-scroll');
+    const categories = [...page.querySelectorAll('[data-category]')];
+    let current = categories[0];
+    const normalize = value => value.toLowerCase().replace(/[’']/g, '').replace(/[-/]/g, ' ').replace(/\s+/g, ' ').trim();
+    // Index labels and choices, so e.g. “EQ” won't match “frequency” in an effect tooltip.
+    function matchesSetting(item, category, words) {
+        const labels = item.querySelectorAll('h3, .setting-label, .discord-setting-label, .swatch-label, .shortcut-button, [data-default-shortcut], option, .station-mode-option-name');
+        const text = normalize([category, item.dataset.setting, ...Array.from(labels, el => el.textContent)].join(' '));
+        return words.every(word => text.includes(word));
+    }
+    function filter() {
+        if (!page.isConnected) return;
+        const query = normalize(search.value);
+        const words = query.split(' ');
+        let matches = 0;
+        clear.hidden = !search.value;
+        for (const button of categories) {
+            const panel = document.getElementById(button.getAttribute('aria-controls'));
+            const active = !query && button === current;
+            button.setAttribute('aria-pressed', String(active));
+            let found = false;
+            for (const item of panel.querySelectorAll('[data-setting]')) {
+                const match = !query || matchesSetting(item, button.dataset.category, words);
+                item.classList.toggle('settings-filtered', !match);
+                if (match && !item.hidden && item.childElementCount) {
+                    found = true;
+                    matches++;
+                }
+            }
+            panel.hidden = query ? !found : !active;
+            const reset = panel.querySelector('.settings-reset');
+            if (reset) reset.hidden = !!query;
+        }
+        results.textContent = !query ? '' : matches ? `${matches} matching ${matches === 1 ? 'setting' : 'settings'}` :
+            'No settings found. Try a different search.';
+    }
+    function cancelRecording() {
+        if (shortcutSettings?.recording) void changeKeyboardShortcuts(() => window.api.shortcuts.record(null));
+    }
+    function select(button) {
+        cancelRecording();
+        current = button;
+        search.value = '';
+        filter();
+        scroll.scrollTop = 0;
+    }
+    for (const button of categories) button.onclick = () => select(button);
+    page.querySelector('nav').onkeydown = event => {
+        const index = categories.indexOf(event.target);
+        const next = { ArrowDown: index + 1, ArrowRight: index + 1, ArrowUp: index - 1, ArrowLeft: index - 1,
+            Home: 0, End: categories.length - 1 }[event.key];
+        if (index < 0 || typeof next !== 'number') return;
+        event.preventDefault();
+        select(categories[(next + categories.length) % categories.length]);
+        current.focus();
+    };
+    page.querySelector('.settings-sidebar').addEventListener('focusin', cancelRecording);
+    search.oninput = () => {
+        filter();
+        scroll.scrollTop = 0;
+    };
+    clear.onclick = () => {
+        select(current);
+        search.focus();
+    };
+    search.onkeydown = event => {
+        if (event.key !== 'Escape' || !search.value) return;
+        event.preventDefault();
+        clear.click();
+    };
+    filter();
+    return filter;
+}
+
+function bindSettingsReset(resets) {
+    const dialog = document.getElementById('settings-confirm');
+    const cancel = document.getElementById('settings-cancel');
+    const confirm = document.getElementById('settings-restore');
+    const descriptions = {
+        appearance: 'Restore Classic Home, Midnight Violet, Waves at normal speed and Text Glow. Your pins and Shuffle mixes stay saved.',
+        general: 'Use the standard mini player and turn off system tray and startup options.',
+        playback: 'Turn off volume normalization and the equalizer, clear custom EQ levels and stop after on-demand playback. Your volume stays the same.',
+        shortcuts: 'Clear your custom key bindings and turn on background shortcuts. Default media keys stay available.',
+        accessibility: 'Use the original thumbs-up and thumbs-down colors.',
+        integrations: 'Turn off Discord sharing and song change notifications.'
+    };
+    cancel.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (confirm.disabled) event.preventDefault(); };
+    for (const [id, reset] of Object.entries(resets)) {
+        const panel = document.getElementById('settings-' + id);
+        if (!panel) continue;
+        const button = panel.querySelector('.settings-reset');
+        button.onclick = () => {
+            if (shortcutSettings?.recording) void window.api.shortcuts.record(null).catch(() => {});
+            const title = panel.querySelector('h2').textContent;
+            dialog.querySelector('h2').textContent = `Reset ${title} to defaults?`;
+            dialog.querySelector('p').textContent = descriptions[id];
+            confirm.onclick = async () => {
+                cancel.disabled = confirm.disabled = true;
+                try {
+                    await reset();
+                } catch {
+                    showErrorToast('Some settings could not be reset. Please try again.');
+                } finally {
+                    cancel.disabled = confirm.disabled = false;
+                    if (dialog.open) dialog.close();
+                }
+            };
+            dialog.showModal();
+        };
+    }
+}
+
+async function resetShortcuts() {
+    const shortcuts = window.api.shortcuts;
+    const { bindings, background } = await shortcuts.get();
+    for (const action of Object.keys(bindings)) await shortcuts.clear(action);
+    if (!background) await shortcuts.setBackground(true);
+    const saved = await shortcuts.get();
+    if (!saved.background || Object.keys(saved.bindings).length) throw new Error('Shortcut reset failed');
+}
+
+function renderSettingsPage({ preview = false } = {}) {
+    const { api } = window;
+    const panels = {
+        appearance: appearanceSettingsHtml(),
+        general: !preview && `
+            <div class="setting-row" data-setting="mini player compact classic window">
+                <div>
+                    <label class="setting-label" for="legacy-miniplayer-toggle">Use legacy miniplayer</label>
+                    <p class="setting-help" id="legacy-miniplayer-description">Show a compact window with large album art the next time you open the mini player.</p>
                 </div>
-                <span class="swatch-label">${theme.name}</span>
-                ${isActive ? '<span class="swatch-check">\u2713</span>' : ''}
-            </button>`;
-    });
-
-    let effectButtons = '';
-    Object.entries(BG_EFFECTS).forEach(([id, effect]) => {
-        const isActive = id === currentEffect;
-        effectButtons += `
-            <button class="theme-swatch ${isActive ? 'active' : ''}" data-effect="${id}" title="${effect.desc}" style="height: auto; padding: 16px;">
-                <span class="swatch-label" style="font-size: 14px; font-weight: 600; text-transform: capitalize; margin-bottom: 4px;">${effect.name}</span>
-                <span style="font-size: 12px; color: var(--text-2); display: block; text-align: center;">${effect.desc}</span>
-                ${isActive ? '<span class="swatch-check">\u2713</span>' : ''}
-            </button>`;
-    });
-
-    const currentLyricsStyle = AppState.currentLyricsStyle || localStorage.getItem('panedora-lyrics-style') || 'glow';
-    let lyricsStyleButtons = '';
-    Object.entries(LYRICS_STYLES).forEach(([id, style]) => {
-        const isActive = id === currentLyricsStyle;
-        lyricsStyleButtons += `
-            <button class="theme-swatch ${isActive ? 'active' : ''}" data-lyrics-style="${id}" title="${style.desc}">
-                <div class="swatch-preview" style="background: var(--glass-hover); justify-content: center; align-items: center; border-bottom: 1px solid var(--glass-border);">
-                    <div class="lyrics-content style-${id}" style="width: 100%; height: 100%; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                        <div class="lyrics-line active" style="margin: 0; width: 100%; font-size: 15px; transform: scale(1); opacity: 1; display: flex; justify-content: center;">
-                            <span class="lyric-text" style="display: inline-block;">Sample</span>
-                        </div>
-                    </div>
+                <input class="setting-toggle" id="legacy-miniplayer-toggle" type="checkbox" role="switch" aria-describedby="legacy-miniplayer-description">
+            </div>
+            ${api.tray ? `<div class="tray-settings" data-setting="startup start launch minimize close system tray">
+                <h3>System tray and startup</h3>
+                <div id="tray-options"></div>
+            </div>` : ''}`,
+        playback: api.settings?.getNormalizeVolume && `
+            <div id="after-playback-row" class="setting-row" data-setting="premium autoplay auto play song album queue" hidden>
+                <div>
+                    <label class="setting-label" for="after-playback">${AFTER_PLAYBACK_LABEL}</label>
+                    <p class="setting-help" id="after-playback-description">Choose what plays next. Song radio can add a station to your collection.</p>
                 </div>
-                <span class="swatch-label">${style.name}</span>
-                <span style="font-size: 12px; color: var(--text-2); display: block; text-align: left; padding: 0 14px 14px 14px; line-height: 1.4; white-space: normal;">${style.desc}</span>
-                ${isActive ? '<span class="swatch-check">\u2713</span>' : ''}
-            </button>`;
-    });
-
-    DOM.pageContent.innerHTML = `
-    <div class="fade-in" style="display: flex; flex-direction: column; gap: 32px;">
-      <section class="settings-section">
-        <div class="settings-heading">
-          <h2 class="section-title">Panedora Settings</h2>
-          ${whatsNew ? '<button class="shortcut-button" type="button" id="show-whats-new">What’s new</button>' : ''}
-        </div>
-        <div class="setting-row">
-          <div>
-            <label class="setting-label" for="legacy-miniplayer-toggle">Use legacy miniplayer</label>
-            <p class="setting-help" id="legacy-miniplayer-description">Open the mini player as a compact, album-art-first window in the style of the original Pandora desktop player. Takes effect the next time you open the mini player.</p>
-          </div>
-          <input class="setting-toggle" id="legacy-miniplayer-toggle" type="checkbox" role="switch" aria-describedby="legacy-miniplayer-description">
-        </div>
-        ${window.api.tray ? `
-        <details class="tray-settings">
-          <summary class="setting-label">System tray and startup</summary>
-          <div class="tray-settings-content">
-            <p class="setting-help">Launch minimized starts Panedora ${window.api.platform === 'darwin' ? 'in the Dock' : 'on the taskbar'}. When hidden in the tray, use the icon to reopen or quit Panedora.</p>
-            <div id="tray-options"></div>
-          </div>
-        </details>` : ''}
-      </section>
-      <section class="settings-section">
-        <h2 class="section-title">Accessibility</h2>
-        <div class="setting-row colorblind-setting">
-          <div>
-            <label class="setting-label" for="colorblind-mode">Colorblind mode</label>
-            <p class="setting-help" id="colorblind-description">Adjust thumbs-up and thumbs-down colors throughout Panedora. Your theme and album artwork stay unchanged.</p>
-          </div>
-          <select class="colorblind-select" id="colorblind-mode" aria-describedby="colorblind-description">
-            ${Object.entries(COLORBLIND_MODES).map(([id, name]) => `<option value="${id}"${id === (AppState.colorblindMode || 'none') ? ' selected' : ''}>${name}</option>`).join('')}
-          </select>
-          <div class="colorblind-preview" aria-label="Feedback color preview">
-            <span><span class="mini-thumb-btn" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Inactive</span>
-            <span><span class="mini-thumb-btn liked" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Liked</span>
-            <span><span class="mini-thumb-btn disliked" aria-hidden="true">${HISTORY_THUMB_DOWN_ICON}</span>Disliked</span>
-          </div>
-        </div>
-      </section>
-      ${window.api?.shortcuts ? keyboardShortcutsHtml() : ''}
-      <section class="settings-section">
-        <h2 class="section-title">Discord</h2>
-        <div class="discord-setting">
-          <div>
-            <label class="discord-setting-label" for="discord-sharing-toggle">Share what I'm listening to</label>
-            <p class="discord-setting-description" id="discord-sharing-description">Show the song, artist, album artwork, and progress on your Discord profile. Paused songs stay visible.</p>
-            <p class="discord-setting-status" id="discord-sharing-status" role="status"></p>
-          </div>
-          <input class="discord-sharing-toggle" id="discord-sharing-toggle" type="checkbox" role="switch" aria-describedby="discord-sharing-description discord-sharing-status">
-        </div>
-      </section>
-      ${window.api?.notifications ? `
-      <section class="settings-section">
-        <h2 class="section-title">Notifications</h2>
-        <div class="setting-row">
-          <div>
-            <label class="setting-label" for="song-notifications-toggle">Song change notifications</label>
-            <p class="setting-help" id="song-notifications-description">Show a silent desktop notification when a new song starts while Panedora is in the background and no visible mini player is always on top.</p>
-          </div>
-          <input class="setting-toggle" id="song-notifications-toggle" type="checkbox" role="switch" aria-describedby="song-notifications-description">
-        </div>
-      </section>` : ''}
-      ${window.api.settings?.getNormalizeVolume ? `
-      <section class="settings-section">
-        <h2 class="section-title">Playback</h2>
-        <div id="after-playback-row" class="setting-row" hidden>
-          <div>
-            <label class="setting-label" for="after-playback">${AFTER_PLAYBACK_LABEL}</label>
-            <p class="setting-help" id="after-playback-description">When a song or album finishes. Song radio can save a new station to your Pandora collection.</p>
-          </div>
-          ${themedPicker('after-playback', AFTER_PLAYBACK_LABEL, AFTER_PLAYBACK_OPTIONS, 'after-playback-picker')}
-        </div>
-        <div class="setting-row">
-          <div>
-            <label class="setting-label" for="normalize-volume-toggle">Normalize volume (Experimental)</label>
-            <p class="setting-help" id="normalize-volume-description">Turns down louder tracks as it measures them. The level can take a few seconds to settle after a track change.</p>
-            <p class="setting-help" id="normalize-volume-status" role="status"></p>
-          </div>
-          <input class="setting-toggle" id="normalize-volume-toggle" type="checkbox" role="switch" aria-describedby="normalize-volume-description normalize-volume-status">
-        </div>
-        <div id="eq-controls"></div>
-      </section>` : ''}
-      ${window.RadioHome?.settings() || ''}
-      <section class="settings-section">
-        <h2 class="section-title">Color Theme</h2>
-        <p class="settings-description">Choose a color palette to personalize your experience.</p>
-        <div class="theme-grid">${themeSwatches}</div>
-      </section>
-
-      <section class="settings-section">
-        <h2 class="section-title">Background Effects</h2>
-        <p class="settings-description">Make the background feel alive with animated effects.</p>
-        <div class="theme-grid" style="grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));">${effectButtons}</div>
-        ${!currentEffect.startsWith('reactive-') && currentEffect !== 'static' ? `
-        <div class="effect-speed-control" style="margin-top: 20px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-            <label style="font-size: 13px; font-weight: 600; color: var(--text-1);">Animation Speed</label>
-            <span id="speed-label" style="font-size: 12px; color: var(--text-2);">${(parseFloat(localStorage.getItem('panedora-effect-speed')) || 1).toFixed(1)}x</span>
-          </div>
-          <input type="range" id="effect-speed-slider" min="0.2" max="3" step="0.1" value="${parseFloat(localStorage.getItem('panedora-effect-speed')) || 1}"
-            style="width: 100%; height: 4px; -webkit-appearance: none; appearance: none; background: rgba(255,255,255,0.1); border-radius: 2px; cursor: pointer; accent-color: var(--accent);">
-          <div style="display: flex; justify-content: space-between; margin-top: 4px;">
-            <span style="font-size: 10px; color: var(--text-3);">Slow</span>
-            <span style="font-size: 10px; color: var(--text-3);">Fast</span>
-          </div>
-        </div>
-        ` : ''}
-      </section>
-
-      <section class="settings-section">
-        <h2 class="section-title">Lyrics Highlight Style</h2>
-        <p class="settings-description">Choose how the currently playing line is highlighted.</p>
-        <div class="theme-grid" style="grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));">${lyricsStyleButtons}</div>
-      </section>
-      ${window.api?.diagnostics ? `
-      <section class="settings-section">
-        <h2 class="section-title">Support</h2>
-        <div class="setting-row">
-          <p class="setting-help">Review recent app activity and share it in a GitHub issue.</p>
-          <button class="shortcut-button" id="submit-diagnostic-log" type="button">Submit diagnostic log</button>
-        </div>
-      </section>` : ''}
-    </div>`;
-
+                ${themedPicker('after-playback', AFTER_PLAYBACK_LABEL, AFTER_PLAYBACK_OPTIONS, 'after-playback-picker')}
+            </div>
+            <div class="setting-row" data-setting="audio loudness normalization">
+                <div>
+                    <label class="setting-label" for="normalize-volume-toggle">Normalize volume (Experimental)</label>
+                    <p class="setting-help" id="normalize-volume-description">Turn down loud tracks. The level may take a few seconds to settle.</p>
+                    <p class="setting-help" id="normalize-volume-status" role="status"></p>
+                </div>
+                <input class="setting-toggle" id="normalize-volume-toggle" type="checkbox" role="switch" aria-describedby="normalize-volume-description normalize-volume-status">
+            </div>
+            <div id="eq-controls" data-setting="audio eq bass treble equalizer preset"></div>`,
+        shortcuts: api.shortcuts && keyboardShortcutsHtml(),
+        accessibility: `<div class="setting-row colorblind-setting" data-setting="color blind colourblind vision contrast feedback thumbs up down">
+            <div>
+                <label class="setting-label" for="colorblind-mode">Colorblind mode</label>
+                <p class="setting-help" id="colorblind-description">Adjust thumbs-up and thumbs-down colors throughout Panedora. Your theme and album artwork stay unchanged.</p>
+            </div>
+            <select class="colorblind-select" id="colorblind-mode" aria-describedby="colorblind-description">
+                ${Object.entries(COLORBLIND_MODES).map(([id, name]) => `<option value="${id}"${id === (AppState.colorblindMode || 'none') ? ' selected' : ''}>${name}</option>`).join('')}
+            </select>
+            <div class="colorblind-preview" aria-label="Feedback color preview">
+                <span><span class="mini-thumb-btn" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Inactive</span>
+                <span><span class="mini-thumb-btn liked" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Liked</span>
+                <span><span class="mini-thumb-btn disliked" aria-hidden="true">${HISTORY_THUMB_DOWN_ICON}</span>Disliked</span>
+            </div>
+        </div>`,
+        integrations: !preview && (api.discord || api.notifications) && `
+            ${api.discord ? `<div class="discord-setting" data-setting="rich presence rpc activity privacy">
+                <div>
+                    <label class="discord-setting-label" for="discord-sharing-toggle">Share what I’m listening to on Discord</label>
+                    <p class="discord-setting-description" id="discord-sharing-description">Show the song, artist, album artwork and progress on your profile. Paused songs stay visible.</p>
+                    <p class="discord-setting-status" id="discord-sharing-status" role="status"></p>
+                </div>
+                <input class="discord-sharing-toggle" id="discord-sharing-toggle" type="checkbox" role="switch" aria-describedby="discord-sharing-description discord-sharing-status">
+            </div>` : ''}
+            ${api.notifications ? `<div class="setting-row" data-setting="alerts toast popup">
+                <div>
+                    <label class="setting-label" for="song-notifications-toggle">Song change notifications</label>
+                    <p class="setting-help" id="song-notifications-description">Show a silent desktop notification when a new song starts in the background and no visible mini player is always on top.</p>
+                </div>
+                <input class="setting-toggle" id="song-notifications-toggle" type="checkbox" role="switch" aria-describedby="song-notifications-description">
+            </div>` : ''}`,
+        support: !preview && (whatsNew || api.diagnostics || AppState.appVersion) && `
+            ${whatsNew || AppState.appVersion ? `<div class="setting-row" data-setting="about version release updates changes">
+                <div><span class="setting-label">Panedora</span>
+                    ${AppState.appVersion ? `<p class="setting-help">Version ${escapeHtml(AppState.appVersion)}</p>` : ''}
+                </div>
+                ${whatsNew ? '<button class="shortcut-button" id="show-whats-new">What’s new</button>' : ''}
+            </div>` : ''}
+            ${api.diagnostics ? `<div class="setting-row" data-setting="troubleshooting debug report bugs logs github">
+                <div><span class="setting-label">Diagnostics</span>
+                    <p class="setting-help">Review recent app activity before sharing a log in a GitHub issue.</p>
+                </div>
+                <button class="shortcut-button" id="submit-diagnostic-log">Submit diagnostic log</button>
+            </div>` : ''}`
+    };
+    DOM.pageContent.innerHTML = settingsLayout(panels, preview);
+    const filter = bindSettingsNavigation();
+    const resetAppearance = bindAppearanceSettings(filter);
     document.getElementById('show-whats-new')?.addEventListener('click', () => showWhatsNew());
-    bindKeyboardShortcutsSettings();
-    window.RadioHome?.bindSettings();
-    void bindAfterPlayback();
-    void bindTrayOptions();
-    bindEqualizer();
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
+    const colorblind = document.getElementById('colorblind-mode');
+    colorblind.onchange = () => applyColorblindMode(colorblind.value);
+    if (preview) return;
 
-    document.getElementById('colorblind-mode').addEventListener('change', event => {
-        applyColorblindMode(event.target.value);
-    });
+    bindKeyboardShortcutsSettings();
+    bindEqualizer();
+    const tray = bindTrayOptions();
+    const afterPlayback = bindAfterPlayback();
+    void tray.then(filter);
+    void afterPlayback.then(filter);
+    filter();
+
+
 
     const legacyToggle = document.getElementById('legacy-miniplayer-toggle');
     legacyToggle.checked = useLegacyMiniplayer;
-    legacyToggle.addEventListener('change', async event => {
-        if (legacyMiniplayerPending) { event.target.checked = useLegacyMiniplayer; return; }
+    legacyToggle.disabled = legacyMiniplayerPending;
+    legacyToggle.onchange = async () => {
         legacyMiniplayerPending = true;
         legacyToggle.disabled = true;
         try {
-            const saved = await window.api.settings.setLegacyMiniplayer(event.target.checked);
+            const saved = await api.settings.setLegacyMiniplayer(legacyToggle.checked);
             if (typeof saved !== 'boolean') throw new Error('Miniplayer setting was not saved');
             useLegacyMiniplayer = saved;
         } catch {
             showErrorToast('Could not save the miniplayer setting. Please try again.');
         } finally {
             legacyMiniplayerPending = false;
-            legacyToggle.checked = useLegacyMiniplayer;
-            legacyToggle.disabled = false;
+            const toggle = document.getElementById('legacy-miniplayer-toggle');
+            if (toggle) {
+                toggle.checked = useLegacyMiniplayer;
+                toggle.disabled = false;
+            }
         }
-    });
+    };
 
+    const discord = document.getElementById('discord-sharing-toggle');
     renderDiscordSettings();
-    document.getElementById('discord-sharing-toggle').addEventListener('change', async event => {
-        if (discordSettingsPending) return;
-        const enabled = event.target.checked;
+    if (discord) discord.onchange = async () => {
+        const enabled = discord.checked;
         discordSettingsPending = true;
         renderDiscordSettings();
         try {
-            const status = await window.api.discord.setEnabled(enabled);
+            const status = await api.discord.setEnabled(enabled);
             if (status) discordStatus = status;
             else showErrorToast('Could not save Discord sharing. Please try again.');
         } catch {
@@ -2831,16 +3051,15 @@ function renderSettingsPage() {
             discordSettingsPending = false;
             renderDiscordSettings();
         }
-    });
+    };
 
+    const notifications = document.getElementById('song-notifications-toggle');
     renderSongNotificationToggle();
-    document.getElementById('song-notifications-toggle')?.addEventListener('change', async event => {
-        if (songNotificationsPending) { renderSongNotificationToggle(); return; }
-        const enabled = event.target.checked;
+    if (notifications) notifications.onchange = async () => {
         songNotificationsPending = true;
-        event.target.disabled = true;
+        notifications.disabled = true;
         try {
-            const saved = await window.api.notifications.setEnabled(enabled);
+            const saved = await api.notifications.setEnabled(notifications.checked);
             if (typeof saved !== 'boolean') throw new Error('Notification setting was not saved');
             songNotificationsEnabled = saved;
         } catch {
@@ -2849,66 +3068,62 @@ function renderSettingsPage() {
             songNotificationsPending = false;
             renderSongNotificationToggle();
         }
-    });
+    };
 
+    const normalize = document.getElementById('normalize-volume-toggle');
     renderNormalizeVolumeToggle();
-    document.getElementById('normalize-volume-toggle')?.addEventListener('change', async event => {
-        if (normalizeVolumePending) { renderNormalizeVolumeToggle(); return; }
-        const enabled = event.target.checked;
+    if (normalize) normalize.onchange = async () => {
+        const enabled = normalize.checked;
         normalizeVolumePending = true;
         renderNormalizeVolumeToggle();
         try {
-            const saved = await window.api.settings.setNormalizeVolume(enabled);
+            const saved = await api.settings.setNormalizeVolume(enabled);
             if (typeof saved !== 'boolean') throw new Error('Normalization setting was not saved');
             normalizeVolumeEnabled = saved;
             window.visualizer?.setNormalizationEnabled?.(saved);
         } catch {
-            showErrorToast('Could not save the volume normalization setting. Please try again.');
+            showErrorToast('Could not save volume normalization. Please try again.');
         } finally {
             normalizeVolumePending = false;
             renderNormalizeVolumeToggle();
         }
-    });
+    };
 
-    // Attach click handlers for themes
-    document.querySelectorAll('.theme-swatch[data-theme]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const themeId = btn.dataset.theme;
-            applyTheme(themeId);
-            window.api.diagnostics?.reportAppearance({ changed: 'theme' });
-            renderSettingsPage();
-        });
+    bindSettingsReset({
+        appearance: resetAppearance,
+        general: async () => {
+            const resetTray = await tray;
+            await turnOffSetting(legacyToggle);
+            await resetTray?.();
+        },
+        playback: async () => {
+            const resetAfter = await afterPlayback;
+            await turnOffSetting(normalize);
+            await resetAfter?.();
+            if (document.getElementById('eq-enabled')) {
+                Object.assign(eqSettings, { enabled: false, preset: 'Flat', custom: [...EQ_PRESETS.Flat] });
+                saveEqualizer();
+                bindEqualizer();
+            }
+        },
+        shortcuts: resetShortcuts,
+        accessibility: () => {
+            colorblind.value = 'none';
+            colorblind.onchange();
+        },
+        integrations: async () => {
+            await turnOffSetting(discord);
+            await turnOffSetting(notifications);
+        }
     });
+}
 
-    // Attach click handlers for effects
-    document.querySelectorAll('.theme-swatch[data-effect]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const effectId = btn.dataset.effect;
-            applyBgEffect(effectId);
-            window.api.diagnostics?.reportAppearance({ changed: 'effect' });
-            renderSettingsPage();
-        });
-    });
-
-    // Attach click handlers for lyrics styles
-    document.querySelectorAll('.theme-swatch[data-lyrics-style]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const styleId = btn.dataset.lyricsStyle;
-            applyLyricsStyle(styleId);
-            renderSettingsPage();
-        });
-    });
-
-    // Effect speed slider
-    const speedSlider = document.getElementById('effect-speed-slider');
-    const speedLabel = document.getElementById('speed-label');
-    if (speedSlider) {
-        speedSlider.addEventListener('input', () => {
-            const speed = parseFloat(speedSlider.value);
-            if (speedLabel) speedLabel.textContent = speed.toFixed(1) + 'x';
-            applyEffectSpeed(speed);
-        });
-    }
+// Resets use the same save path, hardware effects and error recovery as manual changes.
+async function turnOffSetting(toggle) {
+    if (!toggle || !toggle.isConnected || !toggle.checked) return;
+    if (toggle.disabled) throw new Error('Setting unavailable');
+    toggle.checked = false;
+    await toggle.onchange();
 }
 
 const HISTORY_THUMB_UP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" /></svg>';
@@ -4396,10 +4611,10 @@ function initEventListeners() {
         if (!event.target.closest('.station-mode-picker')) closeStationModeMenu();
     });
     window.addEventListener('resize', positionStationModeMenu);
-    window.addEventListener('resize', positionAfterPlaybackMenu);
+    window.addEventListener('resize', positionSettingsMenus);
     const mainScroll = document.getElementById('main-scroll');
     mainScroll.addEventListener('scroll', positionStationModeMenu);
-    mainScroll.addEventListener('scroll', positionAfterPlaybackMenu);
+    mainScroll.addEventListener('scroll', positionSettingsMenus);
     // Navigation
     DOM.navItems.forEach(item => {
         item.addEventListener('click', (e) => {
@@ -5011,6 +5226,8 @@ function initAPIListeners() {
         mixRequest++;
         document.querySelector('#mix-editor[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
+        AppState.appVersion = status.appVersion;
+        document.querySelector('#settings-confirm[open]')?.close();
         window.RadioHome?.login(status);
         window.SongQueue?.login(status);
         whatsNew = status.isLoggedIn && status.whatsNew ? { ...status.whatsNew } : null;
@@ -5083,6 +5300,8 @@ function initAPIListeners() {
             document.querySelector('#whats-new[open]')?.close();
             mixRequest++;
             document.querySelector('#song-queue[open]')?.close();
+            document.querySelector('#settings-confirm[open]')?.close();
+            if (shortcutSettings?.recording) void window.api.shortcuts.record(null).catch(() => {});
             document.querySelector('#mix-editor[open]')?.close();
             DOM.volumeSlider.classList.add('collapsed');
         } else {

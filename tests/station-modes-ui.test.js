@@ -1666,3 +1666,200 @@ test('a stale login queue snapshot never undoes an edit received from the player
     node('queue-button').click();
     assert.match(choose('#song-queue ol').textContent, /New song/);
 });
+function settingsPage(t, { premium = true, tray, afterPlayback } = {}) {
+    const s = setup(t, { keyboard: true });
+    const { events, window, ui, node } = s;
+    const { document, api } = window;
+    const choose = selector => document.querySelector(selector);
+    const category = id => choose(`[data-category="${id}"]`);
+    const visible = () => [...document.querySelectorAll('.settings-section:not([hidden])')].map(el => el.id);
+    const type = value => {
+        node('settings-search').value = value;
+        node('settings-search').dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    const state = { after: 'return', normalization: false, legacy: false, alerts: false };
+    api.settings = {
+        getNormalizeVolume: async () => false,
+        setNormalizeVolume: async enabled => (state.normalization = enabled),
+        setLegacyMiniplayer: async enabled => (state.legacy = enabled),
+        afterPlayback: afterPlayback || (async value => premium ? (state.after = value ?? state.after) : null)
+    };
+    api.tray = tray;
+    api.notifications = { setEnabled: async value => (state.alerts = value) };
+    window.visualizer = { stop() {}, setEqualizer() {}, setNormalizationEnabled() {} };
+    window.Element.prototype.getAnimations = () => [];
+    events.LoginStatus({ isLoggedIn: true, premium, appVersion: '1.2.9' });
+    ui.render('settings');
+    async function reset(id) {
+        category(id).click();
+        choose(`#settings-${id} .settings-reset`).click();
+        assert.ok(node('settings-confirm').open);
+        node('settings-restore').click();
+        await tick();
+        assert.equal(node('settings-confirm').open, false);
+    }
+    return { ...s, state, choose, category, visible, type, reset };
+}
+
+test('Settings filters live controls across categories, clears with Escape and supports keyboard navigation', async t => {
+    const { window, node, visible, category, type, choose } = settingsPage(t);
+    await tick();
+    assert.deepEqual([...window.document.querySelectorAll('[data-category]')].map(el => el.dataset.category),
+        ['appearance', 'general', 'playback', 'shortcuts', 'accessibility', 'integrations', 'support']);
+    assert.deepEqual(visible(), ['settings-appearance']);
+    assert.match(node('settings-support').textContent, /Version 1.2.9/);
+    assert.equal(choose('#settings-support .settings-reset'), null);
+    const key = (element, key) => element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+    key(category('appearance'), 'ArrowDown');
+    assert.equal(window.document.activeElement, category('general'));
+    assert.deepEqual(visible(), ['settings-general']);
+    type('    eQ  ');
+    assert.deepEqual(visible(), ['settings-playback']);
+    assert.equal(choose('#settings-playback .settings-reset').hidden, true);
+    assert.ok(node('normalize-volume-toggle').closest('.settings-filtered'));
+    node('eq-enabled').click();
+    type('THUMBS-up');
+    assert.deepEqual(visible(), ['settings-shortcuts', 'settings-accessibility']);
+    type('<img src=x onerror=alert(1)>');
+    assert.deepEqual(visible(), []);
+    assert.match(node('settings-results').textContent, /No settings found/);
+    key(node('settings-search'), 'Escape');
+    assert.deepEqual(visible(), ['settings-general']);
+    assert.equal(window.document.activeElement, node('settings-search'));
+    type('bass');
+    assert.equal(node('eq-enabled').checked, true);
+    assert.equal(node('eq-panel').hidden, false);
+    category('playback').click();
+    assert.equal(node('settings-search').value, '');
+    assert.equal(choose('#settings-playback .settings-reset').hidden, false);
+});
+
+test('Settings respects delayed Premium and Windows availability without exposing hidden controls', async t => {
+    let resolveChoice, resolveTray;
+    const { node, visible, type } = settingsPage(t, {
+        afterPlayback: () => new Promise(resolve => { resolveChoice = resolve; }),
+        tray: { get: () => new Promise(resolve => { resolveTray = resolve; }) }
+    });
+    type('after on demand');
+    assert.deepEqual(visible(), []);
+    resolveChoice('stop');
+    await tick();
+    assert.deepEqual(visible(), ['settings-playback']);
+    type('start with windows');
+    assert.deepEqual(visible(), []);
+    resolveTray({ loginSupported: true, login: false });
+    await tick();
+    assert.deepEqual(visible(), ['settings-general']);
+    node('settings-clear').click();
+    assert.equal(node('home-history-row').hidden, true);
+    const plus = settingsPage(t, { premium: false, tray: { get: async () => ({ loginSupported: false }) } });
+    await tick();
+    plus.node('home-layout').click();
+    plus.choose('#home-layout-menu [value=radio]').click();
+    for (const query of ['play again', 'after on demand', 'start with windows']) {
+        plus.type(query);
+        assert.deepEqual(plus.visible(), [], query);
+    }
+    plus.node('settings-clear').click();
+    assert.equal(plus.node('home-history-row').hidden, true);
+    assert.equal(plus.node('after-playback-row').hidden, true);
+});
+
+test('Appearance changes in place and resets only its own controls after confirmation', async t => {
+    const { window, node, choose, type, reset } = settingsPage(t);
+    const storage = window.localStorage;
+    storage.setItem('panedora-pins-local', '["one"]');
+    storage.setItem('panedora-equalizer', 'unchanged');
+    node('home-layout').click();
+    choose('#home-layout-menu [value=radio]').click();
+    assert.equal(node('home-history-row').hidden, false);
+    node('home-history').click();
+    type('ocean');
+    const theme = choose('[data-theme=ocean]');
+    theme.focus();
+    theme.click();
+    assert.equal(theme.getAttribute('aria-pressed'), 'true');
+    assert.equal(window.document.activeElement, theme);
+    assert.equal(node('settings-search').value, 'ocean');
+    node('settings-clear').click();
+    choose('[data-lyrics-style=bar]').click();
+    choose('[data-effect=static]').click();
+    assert.equal(choose('.effect-speed-control').hidden, true);
+    choose('.settings-reset').click();
+    node('settings-cancel').click();
+    assert.equal(storage.getItem('panedora-theme'), 'ocean');
+    await reset('appearance');
+    assert.equal(node('home-layout').value, 'classic');
+    assert.equal(node('home-history').checked, true);
+    assert.equal(storage.getItem('panedora-theme'), 'midnight');
+    assert.equal(storage.getItem('panedora-effect'), 'waves');
+    assert.equal(storage.getItem('panedora-lyrics-style'), 'glow');
+    assert.equal(choose('.effect-speed-control').hidden, false);
+    assert.equal(storage.getItem('panedora-pins-local'), '["one"]');
+    assert.equal(storage.getItem('panedora-equalizer'), 'unchanged');
+});
+
+test('Playback and General resets use the existing save paths and keep independent preferences', async t => {
+    let options = { minimize: true, close: true, startHidden: true, loginSupported: false };
+    const { node, window, state, choose, category, reset } = settingsPage(t, { tray: {
+        get: async () => options,
+        set: async (key, value) => (options = { ...options, [key]: value })
+    } });
+    await tick();
+    category('general').click();
+    node('legacy-miniplayer-toggle').click();
+    category('playback').click();
+    node('normalize-volume-toggle').click();
+    node('eq-enabled').click();
+    const slider = choose('#eq-panel input');
+    slider.value = '6';
+    slider.dispatchEvent(new window.Event('input'));
+    const volume = node('volume-slider').value;
+    await tick();
+    assert.equal(state.normalization, true);
+    await reset('playback');
+    assert.equal(state.normalization, false);
+    assert.equal(state.after, 'stop');
+    assert.equal(node('after-playback').value, 'stop');
+    assert.equal(node('volume-slider').value, volume);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-equalizer')),
+        { enabled: false, preset: 'Flat', custom: [0,0,0,0,0] });
+    assert.equal(state.legacy, true);
+    assert.equal(options.minimize, true);
+    await reset('general');
+    assert.equal(state.legacy, false);
+    assert.deepEqual(options, { minimize: false, close: false, startHidden: false, loginSupported: false });
+});
+
+test('Leaving shortcut capture cancels recording and category resets keep the default media keys', async t => {
+    const { node, window, shortcuts, category, choose, reset, state } = settingsPage(t);
+    await tick();
+    category('shortcuts').click();
+    choose('[data-record-shortcut=thumbUp]').click();
+    assert.equal(shortcuts.status().recording, 'thumbUp');
+    node('settings-search').focus();
+    assert.equal(shortcuts.status().recording, null);
+    choose('[data-record-shortcut=toggle]').click();
+    const input = { key: 'p', code: 'KeyP', control: true };
+    for (const type of ['keyDown', 'keyUp']) shortcuts.capture('toggle', { ...input, type });
+    assert.equal(shortcuts.status().bindings.toggle, 'Ctrl+P');
+    node('shortcut-background').click();
+    await reset('shortcuts');
+    assert.deepEqual(shortcuts.status().bindings, {});
+    assert.equal(shortcuts.status().background, true);
+    assert.match(choose('[data-default-shortcut=toggle]').textContent, /Media Play\/Pause/);
+    category('integrations').click();
+    node('discord-sharing-toggle').click();
+    node('song-notifications-toggle').click();
+    await tick();
+    assert.ok(state.alerts && node('discord-sharing-toggle').checked);
+    category('accessibility').click();
+    node('colorblind-mode').value = 'monochrome';
+    node('colorblind-mode').dispatchEvent(new window.Event('change'));
+    await reset('integrations');
+    assert.equal(node('discord-sharing-toggle').checked, false);
+    assert.equal(state.alerts, false);
+    assert.equal(window.localStorage.getItem('panedora-colorblind-mode'), 'monochrome');
+    await reset('accessibility');
+    assert.equal(window.localStorage.getItem('panedora-colorblind-mode'), 'none');
+});

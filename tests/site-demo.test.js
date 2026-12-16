@@ -215,13 +215,17 @@ test('confirmed station removal immediately updates Library, Home, Search and th
 test('every app theme and effect is available, with silent simulated reactive movement', async t => {
     const s = await setup(t), d = s.document;
     s.api.renderPage('settings');
+    assert.deepEqual([...d.querySelectorAll('[data-category]')].map(button => button.dataset.category),
+        ['appearance', 'accessibility']);
+    assert.equal(d.querySelector('.settings-reset'), null);
     assert.equal(d.querySelectorAll('[data-theme]').length, 10);
     assert.equal(d.querySelectorAll('[data-effect]').length, 10);
     for (const theme of Object.keys(s.api.THEMES)) {
         d.querySelector(`[data-theme="${theme}"]`).click(); await tick();
         assert.equal(s.app.currentTheme, theme);
         assert.equal(d.querySelector(`[data-theme="${theme}"]`).getAttribute('aria-pressed'), 'true');
-        assert.equal(d.querySelector('#legacy-miniplayer-toggle').closest('section').hidden, true);
+        assert.equal(d.querySelector('#legacy-miniplayer-toggle'), null);
+        assert.equal(d.querySelector('#discord-sharing-toggle'), null);
     }
     for (const effect of Object.keys(s.api.BG_EFFECTS)) {
         d.querySelector(`[data-effect="${effect}"]`).click();
