@@ -737,7 +737,7 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
                 artist: typeof item.artist === 'string' ? item.artist.slice(0, 240) : '' });
         } else if (index < 0) return false;
         else if (action === 'remove') songQueue.splice(index, 1);
-        else if (action === 'play') return playQueued(songQueue[index]);
+        else if (action === 'play') return trackSelection(playQueued(songQueue[index]));
         else {
             const offset = action === 'up' ? -1 : action === 'down' ? 1 : 0;
             if (!offset || index + offset < 0 || index + offset >= songQueue.length) return false;

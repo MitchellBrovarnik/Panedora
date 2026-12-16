@@ -886,16 +886,22 @@ function renderLibraryPage() {
     // Attach filter handler
     const filterInput = document.getElementById('library-filter');
     if (filterInput) {
-        filterInput.addEventListener('input', debounce((e) => {
-            AppState.libraryFilter = e.target.value;
+        const refresh = debounce(() => {
+            // A collection update or navigation may have replaced this input.
+            if (!filterInput.isConnected || AppState.currentPage !== 'library') return;
+            const focused = document.activeElement === filterInput;
+            const { selectionStart, selectionEnd, selectionDirection } = filterInput;
             renderLibraryPage();
-            // Re-focus input and restore cursor position
-            const el = document.getElementById('library-filter');
-            if (el) {
-                el.focus();
-                el.selectionStart = el.selectionEnd = el.value.length;
+            if (focused) {
+                const next = document.getElementById('library-filter');
+                next.focus({ preventScroll: true });
+                next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
             }
-        }, 150));
+        }, 150);
+        filterInput.addEventListener('input', () => {
+            AppState.libraryFilter = filterInput.value;
+            refresh();
+        });
     }
 
     // Attach click handlers
@@ -2484,7 +2490,7 @@ function renderStationModes() {
     if (panel.dataset.modeMarkup === markup && panel.dataset.modeSession === sessionKey) return;
     panel.dataset.modeMarkup = markup;
     panel.dataset.modeSession = sessionKey;
-    const restoreFocus = !!document.activeElement?.closest('.station-mode-picker');
+    const restoreFocus = panel.contains(document.activeElement?.closest('.station-mode-picker'));
     panel.innerHTML = markup;
     panel.setAttribute('aria-busy', String(!!stationId && (loading || state.changing || stationLoading)));
     const select = document.getElementById('np-mode-select');
@@ -4152,7 +4158,8 @@ function initAPIListeners() {
         // race conditions with media key toggles (the IPC round-trip can let stale
         // state re-toggle the audio before the new state arrives).
 
-        void refreshArtworkTheme(state.coverArt);
+        // Queue edits and other partial updates omit the current cover.
+        void refreshArtworkTheme(AppState.playerState.coverArt);
 
         // Pausing, changing feedback or receiving mode details also emits a
         // full player state. Keep the active line and scroll position intact.

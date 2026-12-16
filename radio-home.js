@@ -162,10 +162,9 @@ window.RadioHome = (() => {
         sync();
     }
 
-    function drawMix(home, state, stations) {
+    function drawMix(home, state, mix) {
         const settings = home.mix;
         const source = home.querySelector('.radio-source');
-        const mix = mixDetails(settings, stations);
         const { local, members } = mix;
         const count = members.length;
         const presets = settings.presets || [];
@@ -206,7 +205,7 @@ window.RadioHome = (() => {
         };
         const picker = source.querySelector('.radio-mix-picker');
         const trigger = picker.querySelector('.station-mode-select');
-        trigger.disabled = play.disabled = !stations.length || !!home.savingMix;
+        trigger.disabled = play.disabled = !AppState.stations.length || !!home.savingMix;
         const reset = bindThemedPicker(picker, key, async choice => {
             if (choice === 'edit') {
                 reset(key);
@@ -215,8 +214,12 @@ window.RadioHome = (() => {
             const preset = presets.find(item => 'preset:' + item.name === choice);
             home.savingMix = true;
             trigger.disabled = play.disabled = home.querySelector('.radio-edit').disabled = true;
+            // Older presets can contain more IDs than the current collection.
+            const available = new Set(AppState.stations.filter(s => !isShuffleCollectionStation(s) &&
+                s.canShuffleStation !== false).map(idOf));
+            const ids = (preset?.ids || settings.ids || []).filter(id => available.has(id));
             const saved = await window.api.content.saveMix({
-                mode: preset ? 'custom' : 'pandora', ids: preset?.ids || settings.ids,
+                mode: preset ? 'custom' : 'pandora', ids,
                 presets, activePreset: preset?.name || null
             }).catch(() => false);
             if (!home.isConnected) return;
@@ -358,12 +361,18 @@ window.RadioHome = (() => {
             drawSongs(home, songs);
         }
         home.querySelector('.radio-edit').disabled = !stations.length || !!home.savingMix;
-        const mixKey = JSON.stringify([home.mix, state.isShuffle, state.shuffleMix, AppState.stations.length,
+        const mixKey = JSON.stringify([home.mix, state.isShuffle, state.shuffleMix, stations.length,
             stations.find(isShuffleCollectionStation)?.shuffleStationIds]);
         if (home.mix && (home.mixKey !== mixKey || home.collection !== AppState.stations)) {
-            home.mixKey = mixKey;
             home.collection = AppState.stations;
-            drawMix(home, state, stations);
+            const mix = mixDetails(home.mix, stations);
+            // Keep an open picker and its focus on equivalent collection updates.
+            const art = JSON.stringify([mix.members.length, mix.members.slice(0, 3).map(s => s.image)]);
+            if (home.mixKey !== mixKey || home.mixArt !== art) {
+                home.mixKey = mixKey;
+                home.mixArt = art;
+                drawMix(home, state, mix);
+            }
         }
     }
 
