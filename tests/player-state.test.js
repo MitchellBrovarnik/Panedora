@@ -2128,6 +2128,24 @@ test('Play retries a queue lookup or stream failure after a natural end and repo
     }
 });
 
+test('a failed Play now lookup does not swallow the current song ending during the request', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    editQueue(s, 'add', 'TR:31');
+    const select = s.api.catalog.selection;
+    let rejectChoice;
+    s.api.catalog.selection = id => id === 'TR:31' ? new Promise((_, reject) => { rejectChoice = reject; }) : select(id);
+    const choice = editQueue(s, 'play', 'TR:31');
+    const end = s.command('next', { ...s.position(180), natural: true });
+    rejectChoice(new Error('Unavailable'));
+    assert.equal(await choice, false);
+    await end;
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:31']);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+});
+
 test('a failed manual search lookup leaves the pending natural queue advance intact', async () => {
     const s = catalogPlayer();
     await s.select('catalog-track:TR:21');

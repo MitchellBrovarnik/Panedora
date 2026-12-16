@@ -1564,6 +1564,57 @@ test('New Home limits Jump back in, isolates pins by account and preserves playe
     assert.equal(choose('.radio-tile').dataset.id, 'station-3');
 });
 
+test('late station modes and an unchanged collection leave the Shuffle picker open', async t => {
+    const { ui, node, window, events, stations } = radioHome(t);
+    await tick();
+    ui.update({ stationModes: { status: 'loading' } });
+    node('radio-mix').click();
+    const option = window.document.activeElement;
+    assert.equal(option.value, 'pandora');
+    ui.update({ stationModes: modes() });
+    assert.equal(node('radio-mix-menu').hidden, false, 'Tune must not take focus from Shuffle');
+    events.Collection(stations.map(station => ({ ...station })));
+    assert.equal(node('radio-mix-menu').hidden, false);
+    assert.equal(window.document.activeElement, option);
+});
+
+test('switching to a saved mix ignores stations no longer in the collection', async t => {
+    const { choose, node, window } = radioHome(t);
+    const ids = ['station-1', ...Array.from({ length: 15 }, (_, i) => 'removed-' + i)];
+    let saved = { mode: 'pandora', ids: [], presets: [{ name: 'Focus', ids }] };
+    window.api.content.getMix = async () => saved;
+    window.api.content.saveMix = async choice => { saved = choice; return true; };
+    await window.RadioHome.refreshMix();
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value="preset:Focus"]').click();
+    await tick();
+    assert.deepEqual(Array.from(saved.ids), ['station-1']);
+    assert.equal(saved.activePreset, 'Focus');
+});
+
+test('a pending Library filter never replaces another view or steals focus after a refresh', async t => {
+    const { window, ui, events, node, stations } = radioHome(t);
+    ui.render('library');
+    const type = text => {
+        const input = node('library-filter');
+        input.focus();
+        input.value = text;
+        input.dispatchEvent(new window.Event('input'));
+    };
+    type('Station 2');
+    events.Collection(stations);
+    assert.equal(node('library-filter').value, 'Station 2');
+    type('Station 3');
+    ui.render('home');
+    const sleeve = window.document.querySelector('.radio-sleeve');
+    sleeve.focus();
+    await new Promise(resolve => window.setTimeout(resolve, 200));
+    assert.equal(node('library-filter'), null);
+    assert.equal(window.document.activeElement, sleeve);
+    ui.render('library');
+    assert.equal(node('library-filter').value, 'Station 3');
+});
+
 test('New Home mix selector saves for the next shuffle and the editor filters without dropping other selections', async t => {
     const { ui, choose, node, window, calls } = radioHome(t);
     await tick();
@@ -1814,6 +1865,37 @@ test('Appearance changes in place and resets only its own controls after confirm
     assert.equal(choose('.effect-speed-control').hidden, false);
     assert.equal(storage.getItem('panedora-pins-local'), '["one"]');
     assert.equal(storage.getItem('panedora-equalizer'), 'unchanged');
+});
+
+test('Playback reset waits for in-flight changes before restoring Stop and turning normalization off', async t => {
+    let release;
+    const saving = new Promise(resolve => { release = resolve; });
+    let after = 'stop';
+    const { window, node, category, state, choose } = settingsPage(t, {
+        afterPlayback: async value => {
+            if (value === 'return') await saving;
+            return after = value ?? after;
+        }
+    });
+    window.api.settings.setNormalizeVolume = async enabled => {
+        if (enabled) await saving;
+        return state.normalization = enabled;
+    };
+    await tick();
+    category('playback').click();
+    node('normalize-volume-toggle').click();
+    node('after-playback').click();
+    choose('#after-playback-menu [value=return]').click();
+    choose('#settings-playback .settings-reset').click();
+    node('settings-restore').click();
+    await tick();
+    release();
+    await tick();
+    assert.equal(after, 'stop');
+    assert.equal(state.normalization, false);
+    assert.equal(node('after-playback').value, 'stop');
+    assert.equal(node('normalize-volume-toggle').checked, false);
+    assert.equal(node('settings-confirm').open, false);
 });
 
 test('Playback and General resets use the existing save paths and keep independent preferences', async t => {

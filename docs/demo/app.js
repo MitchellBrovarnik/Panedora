@@ -1753,16 +1753,22 @@ function renderLibraryPage() {
     // Attach filter handler
     const filterInput = document.getElementById('library-filter');
     if (filterInput) {
-        filterInput.addEventListener('input', debounce((e) => {
-            AppState.libraryFilter = e.target.value;
+        const refresh = debounce(() => {
+            // A collection update or navigation may have replaced this input.
+            if (!filterInput.isConnected || AppState.currentPage !== 'library') return;
+            const focused = document.activeElement === filterInput;
+            const { selectionStart, selectionEnd, selectionDirection } = filterInput;
             renderLibraryPage();
-            // Re-focus input and restore cursor position
-            const el = document.getElementById('library-filter');
-            if (el) {
-                el.focus();
-                el.selectionStart = el.selectionEnd = el.value.length;
+            if (focused) {
+                const next = document.getElementById('library-filter');
+                next.focus({ preventScroll: true });
+                next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
             }
-        }, 150));
+        }, 150);
+        filterInput.addEventListener('input', () => {
+            AppState.libraryFilter = filterInput.value;
+            refresh();
+        });
     }
 
     // Attach click handlers
@@ -2519,6 +2525,18 @@ function initDiagnostics() {
     });
 }
 
+// A reset must read the saved values, including changes still crossing IPC.
+const pendingSettings = { general: new Set(), playback: new Set(), integrations: new Set() };
+function trackSettingSave(category, save) {
+    return async (...args) => {
+        const pending = pendingSettings[category];
+        const request = save(...args);
+        pending.add(request);
+        try { return await request; }
+        finally { pending.delete(request); }
+    };
+}
+
 async function bindTrayOptions() {
     const container = document.getElementById('tray-options');
     if (!container || !window.api.tray) return;
@@ -2543,7 +2561,7 @@ async function bindTrayOptions() {
         toggle.type = 'checkbox';
         toggle.setAttribute('role', 'switch');
         toggle.checked = !!options[key];
-        toggle.onchange = async () => {
+        toggle.onchange = trackSettingSave('general', async () => {
             const enabled = toggle.checked;
             for (const input of toggles.values()) input.disabled = true;
             const saved = await window.api.tray.set(key, enabled).catch(() => null);
@@ -2554,7 +2572,7 @@ async function bindTrayOptions() {
                 input.checked = !!options[name];
                 input.disabled = false;
             }
-        };
+        });
         toggles.set(key, toggle);
         row.innerHTML = `<span>${label}<span class="setting-help">${help}</span></span>`;
         row.append(toggle);
@@ -2672,11 +2690,10 @@ async function bindAfterPlayback() {
         setValue(choice);
         trigger.removeAttribute('aria-disabled');
     }
-    const setValue = bindThemedPicker(picker, choice, save, positionSettingsMenus);
+    const setValue = bindThemedPicker(picker, choice, trackSettingSave('playback', save), positionSettingsMenus);
     row.hidden = false;
     return async () => {
         if (!row.isConnected || choice === 'stop') return;
-        if (trigger.hasAttribute('aria-disabled')) throw new Error('Choice is still saving');
         await save('stop');
     };
 }
@@ -2894,6 +2911,7 @@ function bindSettingsReset(resets) {
             confirm.onclick = async () => {
                 cancel.disabled = confirm.disabled = true;
                 try {
+                    if (pendingSettings[id]?.size) await Promise.all(pendingSettings[id]);
                     await reset();
                 } catch {
                     showErrorToast('Some settings could not be reset. Please try again.');
@@ -3016,7 +3034,7 @@ function renderSettingsPage({ preview = false } = {}) {
     const legacyToggle = document.getElementById('legacy-miniplayer-toggle');
     legacyToggle.checked = useLegacyMiniplayer;
     legacyToggle.disabled = legacyMiniplayerPending;
-    legacyToggle.onchange = async () => {
+    legacyToggle.onchange = trackSettingSave('general', async () => {
         legacyMiniplayerPending = true;
         legacyToggle.disabled = true;
         try {
@@ -3033,11 +3051,11 @@ function renderSettingsPage({ preview = false } = {}) {
                 toggle.disabled = false;
             }
         }
-    };
+    });
 
     const discord = document.getElementById('discord-sharing-toggle');
     renderDiscordSettings();
-    if (discord) discord.onchange = async () => {
+    if (discord) discord.onchange = trackSettingSave('integrations', async () => {
         const enabled = discord.checked;
         discordSettingsPending = true;
         renderDiscordSettings();
@@ -3051,11 +3069,11 @@ function renderSettingsPage({ preview = false } = {}) {
             discordSettingsPending = false;
             renderDiscordSettings();
         }
-    };
+    });
 
     const notifications = document.getElementById('song-notifications-toggle');
     renderSongNotificationToggle();
-    if (notifications) notifications.onchange = async () => {
+    if (notifications) notifications.onchange = trackSettingSave('integrations', async () => {
         songNotificationsPending = true;
         notifications.disabled = true;
         try {
@@ -3068,11 +3086,11 @@ function renderSettingsPage({ preview = false } = {}) {
             songNotificationsPending = false;
             renderSongNotificationToggle();
         }
-    };
+    });
 
     const normalize = document.getElementById('normalize-volume-toggle');
     renderNormalizeVolumeToggle();
-    if (normalize) normalize.onchange = async () => {
+    if (normalize) normalize.onchange = trackSettingSave('playback', async () => {
         const enabled = normalize.checked;
         normalizeVolumePending = true;
         renderNormalizeVolumeToggle();
@@ -3087,7 +3105,7 @@ function renderSettingsPage({ preview = false } = {}) {
             normalizeVolumePending = false;
             renderNormalizeVolumeToggle();
         }
-    };
+    });
 
     bindSettingsReset({
         appearance: resetAppearance,
@@ -3501,7 +3519,7 @@ function renderStationModes() {
     if (panel.dataset.modeMarkup === markup && panel.dataset.modeSession === sessionKey) return;
     panel.dataset.modeMarkup = markup;
     panel.dataset.modeSession = sessionKey;
-    const restoreFocus = !!document.activeElement?.closest('.station-mode-picker');
+    const restoreFocus = panel.contains(document.activeElement?.closest('.station-mode-picker'));
     panel.innerHTML = markup;
     panel.setAttribute('aria-busy', String(!!stationId && (loading || state.changing || stationLoading)));
     const select = document.getElementById('np-mode-select');
@@ -5169,7 +5187,8 @@ function initAPIListeners() {
         // race conditions with media key toggles (the IPC round-trip can let stale
         // state re-toggle the audio before the new state arrives).
 
-        void refreshArtworkTheme(state.coverArt);
+        // Queue edits and other partial updates omit the current cover.
+        void refreshArtworkTheme(AppState.playerState.coverArt);
 
         // Pausing, changing feedback or receiving mode details also emits a
         // full player state. Keep the active line and scroll position intact.
