@@ -1674,12 +1674,13 @@ function mixCandidates(ids) {
         (!selected || selected.has(s.stationId))).map(s => s.stationId);
 }
 
-// A station missing from the editor could not have been unchecked. Only the
-// signed-in account's stored preset can supply unavailable IDs, never the draft.
-function updatePresetMembers(previous, visible, eligible) {
+// A refresh can add or remove stations while the editor is open. Use the
+// original checkboxes for edits to saved members, and current eligibility
+// for additions. Only this account's saved preset can supply missing IDs.
+function updatePresetMembers(previous, visible, editable, checked) {
     if (!Array.isArray(previous)) return visible;
-    const selected = new Set(visible);
-    const kept = previous.filter(id => !eligible.has(id) || selected.has(id));
+    const selected = new Set(checked);
+    const kept = previous.filter(id => !editable.has(id) || selected.has(id));
     const existing = new Set(previous);
     return kept.concat(visible.filter(id => !existing.has(id)));
 }
@@ -1710,8 +1711,10 @@ ipcMain.handle('MIX:IMPORT', async event => {
     return mixCandidates(shuffle.shuffleStationIds);
 });
 ipcMain.handle('MIX:SAVE', (event, options) => {
-    if (!isAppRenderer(event) || !['pandora','custom'].includes(options?.mode) ||
-        !Array.isArray(options.ids) || options.ids.length > currentStations.length) return false;
+    if (!isAppRenderer(event) || !currentStations.length || !['pandora','custom'].includes(options?.mode) ||
+        !Array.isArray(options.ids)) return false;
+    // The editor can list more stations than the latest collection. Only
+    // current, playable stations count towards a valid selection.
     const ids = mixCandidates(options.ids);
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
@@ -1724,10 +1727,8 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
             !Array.isArray(item.ids) || (item.editableIds !== undefined && !Array.isArray(item.editableIds))) return false;
         const name = item.name.trim();
         const visible = mixCandidates(item.ids);
-        // The editor snapshot can only restrict removals. Added IDs still have
-        // to be eligible in the current collection, and only IDs are persisted.
-        const editable = item.editableIds ? new Set(mixCandidates(item.editableIds)) : eligible;
-        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, editable) };
+        const editable = item.editableIds ? new Set(item.editableIds) : eligible;
+        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, editable, item.ids) };
         presets.push(preset);
         if (options.mode === 'custom' && name === options.activePreset && visible.length === ids.length &&
             visible.every((id, index) => id === ids[index])) activePreset = preset;

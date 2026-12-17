@@ -2081,6 +2081,54 @@ test('a station returning mid-edit is kept until the user can explicitly uncheck
     assert.equal(submit('first'), false);
 });
 
+test('saving a named mix still works if the collection shrinks while the editor is open', async () => {
+    const members = ['first', 'second', 'third'];
+    let saved = { presets: [{ name: 'Study', ids: members }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    s.api.getStations = async () => members.map(stationId => ({ stationId }));
+    await s.loadStations();
+    const submit = ids => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids, activePreset: 'Study',
+        presets: [{ name: 'Study', ids, editableIds: members }]
+    });
+    s.api.getStations = async () => [{ stationId: 'first' }];
+    await s.loadStations();
+    assert.equal(submit(['first', 'second']), true);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'second']);
+    assert.equal(saved.activePreset, 'Study');
+    assert.equal(s.started.length, 0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'first');
+    assert.equal(submit(['second']), false);
+    s.api.getStations = async () => [];
+    await s.loadStations();
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'pandora', ids: [], presets: [] }), false);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'second']);
+});
+
+test('unchecking a station before it disappears keeps it out when the collection recovers', async () => {
+    let saved = { presets: [{ name: 'Morning', ids: ['first', 'second', 'hidden'] }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    s.api.getStations = async () => [{ stationId: 'first' }];
+    await s.loadStations();
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids: ['first'], activePreset: 'Morning',
+        presets: [{ name: 'Morning', ids: ['first', 'unknown'], editableIds: ['first', 'second'] }]
+    }), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first', 'hidden']);
+    s.api.getStations = async () => [{ stationId: 'second' }, { stationId: 'first' }];
+    await s.loadStations();
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'first');
+});
+
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
     const saved = [];
     const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});
