@@ -4974,6 +4974,7 @@ function initAPIListeners() {
         const key = JSON.stringify([currentAudioGeneration, currentAudioToken]);
         if (preparationKey === key) return;
         preparationKey = key;
+        if (state.shuffleMix.canPreload) console.log('[Smart Shuffle] Preloading next station...');
         const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
         const candidate = await window.api.player.prepareMix(expected).catch(() => null);
         const latest = AppState.playerState;
@@ -4991,7 +4992,9 @@ function initAPIListeners() {
             if (preparedMixAudio === slot) discardPreparedAudio();
         }, slot.expires - Date.now());
         audio.addEventListener('loadeddata', () => {
-            if (preparedMixAudio === slot && !audio.error) window.api.player.mixBuffer(slot.id, true);
+            if (preparedMixAudio !== slot || audio.error) return;
+            console.log('[Smart Shuffle] Next song buffered successfully');
+            window.api.player.mixBuffer(slot.id, true);
         }, { once: true });
         audio.addEventListener('error', () => {
             if (preparedMixAudio !== slot) return;
@@ -5336,7 +5339,13 @@ function initAPIListeners() {
                 DOM.totalTime.textContent = formatTime(state.duration || 0);
                 syncClassicProgress();
                 catalogStarted = false;
-                if (!warmed) currentAudio.src = state.audioURL;
+                // A prepared playlist alone doesn't mean the buffered audio was used.
+                if (warmed) {
+                    console.log('[Smart Shuffle] Using preloaded audio');
+                } else {
+                    if (state.preloadTransition) console.log('[Smart Shuffle] Falling back to normal playback');
+                    currentAudio.src = state.audioURL;
+                }
                 window.visualizer?.setNormalizationTrack?.(state.trackToken);
                 if (state.resumeAt > 0 && state.catalogCanSeek) currentAudio.currentTime = state.resumeAt;
                 if (state.isPlaying !== false) void playAudio();

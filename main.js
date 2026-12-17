@@ -425,6 +425,7 @@ function sendStations(stations) {
 function getCurrentState() {
     const track = currentPlaylist[currentTrackIndex];
     const currentFeedback = feedbackForTrack(track);
+    const preloadNextStation = activeMix?.smart?.preload && mixCandidates(activeMix.all ? null : activeMix.ids).length > 1;
 
     return {
         track: track?.songTitle || null,
@@ -439,14 +440,14 @@ function getCurrentState() {
         ...queueState(),
         isShuffle: !!activeMix || isShuffleStation(currentStation),
         shuffleMix: activeMix ? { name: activeMix.name, ids: activeMix.ids, all: activeMix.all,
+            canPreload: preloadNextStation && !activeMix.preloadBlocked,
             tuneMode: activeMix.tuneMode, ...SmartShuffle.options(activeMix.smart) } : null,
         stationLoading,
         audioRecovery: audioRecovery?.generation === playbackGeneration,
         stationModes: { ...stationModes, changing: stationModeChange?.generation === playbackGeneration },
         coverArt: PandoraAPI.getHighResArt(track?.albumArt),
         coverArtSources: PandoraAPI.getArtUrls(track?.albumArt),
-        upcomingArtwork: stationLoading || streamReclaimed ||
-            (activeMix?.smart?.preload && mixCandidates(activeMix.all ? null : activeMix.ids).length > 1) ? [] : currentPlaylist
+        upcomingArtwork: stationLoading || streamReclaimed || preloadNextStation ? [] : currentPlaylist
             .slice(currentTrackIndex + 1, currentTrackIndex + 3)
             .map(next => PandoraAPI.getArtUrls(next.albumArt)).filter(sources => sources.length),
         time: 0, // UI will track via audio element
@@ -1136,6 +1137,8 @@ async function getStationPlaylist(stationId, generation, { start = false, starti
 
 async function playStation(stationId, startingAtTrackId = null, mix = null, prepared = null) {
     const previousStationId = currentStation?.stationId;
+    // Only a move within the same mix can be a preload hit or fallback.
+    const preloadTransition = mix?.smart?.preload && mix === activeMix && stationId !== previousStationId;
     const previousMode = stationModes.status === 'ready' ? stationModes.currentModeId : null;
     if (mix && !activeMix && previousMode != null && (previousMode > MY_STATION_MODE_ID || mix.tuneMode) &&
         mixCandidates(mix.all ? null : mix.ids).includes(previousStationId) &&
@@ -1190,7 +1193,8 @@ async function playStation(stationId, startingAtTrackId = null, mix = null, prep
         rememberTrack(currentPlaylist[0]);
         if (!isPaused) api.trackStarted(stationId, currentPlaylist[0].trackToken);
     }
-    sendPlayerState({ ...getCurrentState(), preparedId: result.preparedId });
+    sendPlayerState({ ...getCurrentState(), preparedId: result.preparedId,
+        ...(preloadTransition ? { preloadTransition: true } : {}) });
     return getCurrentState();
 }
 
