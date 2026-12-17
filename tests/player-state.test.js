@@ -1864,6 +1864,104 @@ test('local shuffle cycles eligible stations without changing Pandora Shuffle, a
     assert.equal(s.getCurrentState().trackToken,'station-1-next');
 });
 
+test('mix tuning uses each station’s offer and leaves the original mode intact when opened directly', async () => {
+    for (const reset of [true, false]) {
+        const ids = ['station-1', 'station-2'];
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids, tuneMode: 'Discovery' }) });
+        const current = new Map([[ids[0], 0], [ids[1], 3]]);
+        const offer = id => ({ success: true, available: true, currentModeId: current.get(id), modes: [
+            { id: 0, name: 'My Station', available: true },
+            { id: 3, name: 'Deep Cuts', available: true },
+            { id: 47, name: 'Discovery', available: id === ids[0] }
+        ] });
+        s.api.getStationModes = async id => offer(id);
+        s.api.setStationMode = async (id, mode) => {
+            assert.ok(offer(id).modes.some(m => m.id === mode && m.available));
+            current.set(id, mode);
+            return offer(id);
+        };
+        s.api.getPlaylist = async (id, start) => {
+            const item = track(0, id + '-' + current.get(id));
+            if (reset && start) current.set(id, 0);
+            return { tracks: [item] };
+        };
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        for (let i = 0; i < 3; i++) await s.skipTrack();
+        assert.deepEqual(s.started.map(([, token]) => token).sort(),
+            ['station-1-47', 'station-1-47', 'station-2-0', 'station-2-0']);
+        assert.equal(s.getCurrentState().shuffleMix.tuneMode, 'Discovery');
+        await s.playStation(ids[0]);
+        assert.equal(s.getCurrentState().trackToken, 'station-1-0');
+        await s.playStation(ids[1]);
+        assert.equal(s.getCurrentState().trackToken, 'station-2-3');
+    }
+});
+
+test('Artist Only falls back on an ineligible station or account, including a change during preflight', async () => {
+    for (const scenario of ['eligible', 'plus', 'missing', 'unavailable', 'lost', 'no modes']) {
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'], tuneMode: 'Artist Only' }) });
+        s.api.hasPremiumAccess = () => scenario !== 'plus';
+        let current = 0, lost = false;
+        const changes = [];
+        s.api.getStationModes = async () => {
+            if (scenario === 'no modes') return { success: true, available: false, modes: [], currentModeId: null };
+            const result = modes(current);
+            if (scenario === 'missing') result.modes = result.modes.filter(m => m.id !== 5);
+            else result.modes.find(m => m.id === 5).available = !lost && scenario !== 'unavailable';
+            return result;
+        };
+        s.api.setStationMode = async (_, mode) => {
+            changes.push(mode);
+            if (scenario === 'lost') {
+                lost = true;
+                return { ...await s.api.getStationModes(), success: false, modeRequestSent: false };
+            }
+            current = mode;
+            return s.api.getStationModes();
+        };
+        s.api.getPlaylist = async () => ({ tracks: [track(0, current ? 'artist' : 'normal')] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        assert.deepEqual(changes, ['eligible', 'lost'].includes(scenario) ? [5] : [], scenario);
+        assert.deepEqual(s.started, [['station-1', scenario === 'eligible' ? 'artist' : 'normal']], scenario);
+    }
+});
+
+test('a saved mode applies on recovery and the next station, without changing the playing mix on Save', async () => {
+    const presets = [{ name: 'Daily', ids: ['station-1'], tuneMode: 'Deep Cuts' }];
+    let saved;
+    const s = setup({ getLocalMix: () => saved, setLocalMix: value => { saved = value; return true; } });
+    const save = options => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, options);
+    const draft = { mode: 'custom', ids: ['station-1'], activePreset: 'Daily', presets };
+    assert.equal(save({ ...draft, tuneMode: 'Unknown' }), false);
+    assert.equal(save({ ...draft, presets: [{ ...presets[0], tuneMode: 5 }] }), false);
+    assert.equal(save(draft), true);
+    assert.equal(saved.tuneMode, 'Deep Cuts');
+    let current = 0;
+    const offer = () => ({ ...modes(current), modes: [
+        { id: 0, name: 'My Station', available: true }, { id: 3, name: 'Deep Cuts', available: true },
+        { id: 4, name: 'Newly Released', available: true }
+    ] });
+    s.api.getStationModes = async () => offer();
+    s.api.setStationMode = async (_, mode) => { current = mode; return offer(); };
+    s.api.getPlaylist = async () => ({ tracks: [track(0, 'mode-' + current)] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().trackToken, 'mode-3');
+    assert.equal(save({ mode: 'custom', ids: draft.ids, tuneMode: 'Newly Released', presets }), true);
+    assert.equal(saved.tuneMode, 'Newly Released');
+    assert.equal(saved.presets[0].tuneMode, 'Deep Cuts');
+    current = 0;
+    await recoverAudio(s);
+    assert.equal(s.getCurrentState().trackToken, 'mode-3');
+    current = 0;
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'mode-3');
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().trackToken, 'mode-4');
+    assert.equal(save({ mode: 'pandora', ids: [], presets }), true);
+    assert.equal(saved.tuneMode, undefined);
+    assert.equal(saved.presets[0].tuneMode, 'Deep Cuts');
+});
+
 test('local shuffle resets a tuned station and discards its old queue before playing', async () => {
     const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'] }) });
     const modeByStation = new Map([['station-1', 5], ['station-2', 0]]);

@@ -197,3 +197,23 @@ test('a tune retained for shuffle can be recovered after restart by the same acc
     assert.equal(restarted.setShuffleReturnMode('station-1', null), true);
     assert.equal(reopen().getShuffleReturnMode('station-1'), null);
 });
+
+test('a listening mode and a return to My Station survive restart without crossing accounts', t => {
+    const reopen = setup(t);
+    const config = reopen();
+    config.setCredentials('first@example.invalid', 'fixture');
+    const preset = { name: 'Fresh', ids: ['a'], tuneMode: 'Discovery' };
+    const mix = { mode: 'custom', ids: ['a'], presets: [preset], activePreset: 'Fresh', tuneMode: 'Discovery' };
+    assert.equal(config.setLocalMix(mix), true);
+    assert.equal(config.setShuffleReturnMode('a', 0), true);
+    const restarted = reopen();
+    assert.deepEqual(structuredClone(restarted.getLocalMix()), mix);
+    assert.equal(restarted.getShuffleReturnMode('a'), 0);
+    restarted.setCredentials('second@example.invalid', 'fixture');
+    assert.equal(restarted.getLocalMix().tuneMode, undefined);
+    assert.equal(restarted.getShuffleReturnMode('a'), null);
+    restarted.setCredentials('first@example.invalid', 'fixture');
+    assert.equal(restarted.getShuffleReturnMode('a'), 0);
+    assert.equal(restarted.setShuffleReturnMode('a', null), true);
+    assert.equal(reopen().getShuffleReturnMode('a'), null);
+});

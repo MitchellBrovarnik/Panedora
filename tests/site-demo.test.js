@@ -182,6 +182,8 @@ test('the sample editor separates Save from play and keeps draft changes local',
     const source = editor.querySelector('select');
     source.value = 'custom';
     source.dispatchEvent(new s.w.Event('change'));
+    assert.equal(d.getElementById('mix-tune-field').hidden, false);
+    d.getElementById('mix-tune').value = 'Discovery';
     d.getElementById('mix-import').click();
     await tick();
     assert.equal(editor.querySelectorAll('input:checked').length, 3);
@@ -190,7 +192,9 @@ test('the sample editor separates Save from play and keeps draft changes local',
     await tick();
     assert.equal(s.state.playbackGeneration, generation);
     assert.equal((await content.getMix()).activePreset, 'Study');
+    assert.equal((await content.getMix()).tuneMode, 'Discovery');
     await open();
+    assert.equal(d.getElementById('mix-tune').value, 'Discovery');
     d.getElementById('mix-delete').click();
     d.getElementById('mix-cancel').click();
     assert.equal((await content.getMix()).presets.length, 1);

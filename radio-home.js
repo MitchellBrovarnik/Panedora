@@ -298,13 +298,15 @@ window.RadioHome = (() => {
         const stack = source.querySelector('.radio-stack');
         for (const station of members.slice(0, 3)) stack.append(image(station.image));
         if (!stack.childElementCount) stack.innerHTML = icon('shuffle');
+        const tuneName = settings.tuneMode === 'Artist Only' && !premium ? 'My Station' : settings.tuneMode;
         source.querySelector('small').textContent = count
-            ? count + (count === 1 ? ' station' : ' stations') + (local ? ' · Local' : '')
+            ? count + (count === 1 ? ' station' : ' stations') + (local ? ' · ' + (tuneName || 'Local') : '')
             : local ? 'Local mix' : 'Pandora account mix';
 
         const play = source.querySelector('.radio-play-mix');
         const same = state.isShuffle && (local ? state.shuffleMix &&
             (state.shuffleMix.name === undefined || state.shuffleMix.name === settings.activePreset) &&
+            (state.shuffleMix.tuneMode ?? null) === (settings.tuneMode ?? null) &&
             state.shuffleMix.all === (settings.mode === 'all') &&
             JSON.stringify(state.shuffleMix.ids) === JSON.stringify(settings.ids) : !state.shuffleMix);
         play.title = same ? 'New local mix' : 'Play ' + mix.name;
@@ -337,7 +339,7 @@ window.RadioHome = (() => {
             const ids = (preset?.ids || settings.ids || []).filter(id => available.has(id));
             const saved = await window.api.content.saveMix({
                 mode: preset ? 'custom' : 'pandora', ids,
-                presets, activePreset: preset?.name || null
+                presets, activePreset: preset?.name || null, tuneMode: preset?.tuneMode
             }).catch(() => false);
             if (!home.isConnected) return;
             if (!saved) {

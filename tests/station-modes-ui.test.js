@@ -1275,6 +1275,88 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
     assert.deepEqual(s.calls, []);
 });
 
+test('Custom Local explains the mode fallback and restores tuning per preset on Home and Library', async t => {
+    const { window, events, node, ui } = setup(t);
+    const station = { id: 'station-1', stationId: 'station-1', name: 'First Radio' };
+    const ids = [station.id];
+    let saved = { mode: 'pandora', ids: [], presets: [
+        { name: 'Original', ids }, { name: 'Fresh', ids, tuneMode: 'Discovery' }
+    ] };
+    let starts = 0;
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = draft; return true; };
+    window.api.content.playShuffle = async () => { starts++; };
+    const choose = (select, value) => {
+        select.value = value;
+        select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    };
+    const open = async page => {
+        ui.render(page);
+        window.document.querySelector('.mix-edit').click();
+        await tick();
+        return node('mix-editor');
+    };
+    events.LoginStatus({ isLoggedIn: true, premium: true });
+    events.Collection([{ id: 'shuffle', isShuffle: true, name: 'Shuffle', lastPlayed: '2026-01-01T00:00:00Z' }, station]);
+    const editor = await open('library');
+    assert.equal(node('mix-tune-field').hidden, true);
+    choose(editor.querySelector('[aria-label="Shuffle source"]'), 'custom');
+    assert.equal(node('mix-tune-field').hidden, false);
+    assert.equal(node('mix-mode-help').hidden, false);
+    assert.match(node('mix-mode-help').textContent, /doesn’t offer.*My Station/);
+    const picker = editor.querySelector('[aria-label="Saved mixes"]');
+    const tune = node('mix-tune');
+    assert.deepEqual(Array.from(tune.options, o => o.textContent),
+        ['My Station', 'Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only']);
+    choose(picker, 'Fresh');
+    assert.equal(tune.value, 'Discovery');
+    choose(picker, 'Original');
+    assert.equal(tune.value, '');
+    choose(tune, 'Deep Cuts');
+    node('mix-save').click();
+    await tick();
+    assert.equal(starts, 0);
+    assert.equal(saved.tuneMode, 'Deep Cuts');
+    assert.equal(saved.presets.find(item => item.name === 'Fresh').tuneMode, 'Discovery');
+    editor.dispatchEvent(new window.Event('close'));
+    const reopened = await open('home');
+    assert.equal(node('mix-tune').value, 'Deep Cuts');
+    choose(reopened.querySelector('[aria-label="Saved mixes"]'), '');
+    assert.equal(node('mix-tune').value, '');
+    node('mix-all').click();
+    choose(node('mix-tune'), 'Newly Released');
+    node('mix-play').click();
+    await tick();
+    assert.equal(saved.activePreset, null);
+    assert.equal(saved.tuneMode, 'Newly Released');
+    assert.equal(starts, 1);
+    reopened.dispatchEvent(new window.Event('close'));
+    events.LoginStatus({ isLoggedIn: true, premium: false });
+    events.Collection([{ id: 'shuffle', isShuffle: true, name: 'Shuffle', lastPlayed: '2026-01-01T00:00:00Z' }, station]);
+    await open('library');
+    assert.equal(node('mix-tune').querySelector('[value="Artist Only"]'), null);
+});
+
+test('switching mixes on New Home carries the tune and distinguishes a saved change from current playback', async t => {
+    const { window, ui, choose, node } = radioHome(t);
+    await tick();
+    const ids = ['station-1'];
+    let saved = { mode: 'pandora', ids: [], presets: [{ name: 'Weekly', ids, tuneMode: 'Crowd Faves' }] };
+    window.api.content.getMix = async () => saved;
+    window.api.content.saveMix = async draft => { saved = draft; return true; };
+    await window.RadioHome.refreshMix();
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value="preset:Weekly"]').click();
+    await tick();
+    assert.equal(saved.tuneMode, 'Crowd Faves');
+    assert.match(choose('.radio-choose small').textContent, /Crowd Faves/);
+    const mix = { name: 'Weekly', ids, all: false };
+    ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Discovery' } });
+    assert.equal(choose('.radio-play-mix').title, 'Play Weekly');
+    ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Crowd Faves' } });
+    assert.equal(choose('.radio-play-mix').title, 'New local mix');
+});
+
 test('the last station in a large library is available in the filter and mix editor', async t => {
     const s = setup(t);
     const stations = Array.from({ length: 264 }, (_, i) => ({

@@ -265,6 +265,7 @@ const AppState = {
     catalogArtist: null,
     isLoading: true,
     isLoggedIn: false,
+    premium: false,
     effectSpeed: 1
 };
 
@@ -664,6 +665,8 @@ function selectedMixName(settings) {
         preset.ids.every(id => settings.ids.includes(id)))?.name;
 }
 
+const mixListeningModes = ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only'];
+
 let mixRequest = 0;
 async function editLocalMix(fresh = false) {
     if (document.getElementById('mix-editor') || document.body.classList.contains('mini-mode')) return;
@@ -673,16 +676,26 @@ async function editLocalMix(fresh = false) {
     const savedMix = await window.api.content.getMix().catch(() => null);
     if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
     if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
-    const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null } : savedMix;
+    const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined } : savedMix;
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
     dialog.innerHTML = `<h2>Shuffle Stations</h2>
-        <select aria-label="Shuffle source" aria-describedby="mix-source-description">
-          <option value="pandora">Pandora Shuffle</option>
-          <option value="custom">Custom · Local</option>
-        </select>
-        <p id="mix-source-description"></p>
+        <div class="mix-sources">
+          <label>Shuffle source
+            <select aria-label="Shuffle source" aria-describedby="mix-source-description">
+              <option value="pandora">Pandora Shuffle</option>
+              <option value="custom">Custom · Local</option>
+            </select>
+          </label>
+          <label id="mix-tune-field" hidden>Listening mode
+            <select id="mix-tune" aria-label="Listening mode" aria-describedby="mix-mode-help">
+              <option value="">My Station</option>
+            </select>
+          </label>
+        </div>
+        <p class="mix-explanation"><span id="mix-source-description"></span>
+          <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> instead.</span></p>
         <section><div class="mix-presets"><select aria-label="Saved mixes"><option value="">New mix</option></select>
           <input type="text" placeholder="Optional mix name" aria-label="Mix name" maxlength="40">
           <button type="button" id="mix-delete" disabled>Remove mix</button></div>
@@ -701,8 +714,17 @@ async function editLocalMix(fresh = false) {
     const description = find('#mix-source-description');
     const sourceDescriptions = {
         pandora: 'Plays your Pandora account’s Shuffle station. Edit that mix on Pandora.',
-        custom: 'Plays one song from each selected station per round, using My Station mode. Mixes are saved on this device.'
+        custom: 'One song per station each round. Saved on this device.'
     };
+    const tune = find('#mix-tune');
+    for (const label of mixListeningModes) {
+        if (label === 'Artist Only' && !AppState.premium) continue;
+        tune.add(new Option(label, label));
+    }
+    function selectTune(mode) {
+        tune.value = mode || '';
+        if (tune.selectedIndex < 0) tune.selectedIndex = 0;
+    }
     const boxes = [];
     const list = find('.mix-options');
     for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
@@ -746,9 +768,11 @@ async function editLocalMix(fresh = false) {
     const savedName = selectedMixName(settings);
     picker.value = presets.some(preset => preset.name === savedName) ? savedName : '';
     name.value = picker.value;
+    selectTune(presets.find(item => item.name === picker.value)?.tuneMode ?? settings.tuneMode);
     picker.onchange = () => {
         const preset = presets.find(item => item.name === picker.value);
         name.value = preset?.name || '';
+        selectTune(preset?.tuneMode);
         for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
         update();
     };
@@ -758,6 +782,7 @@ async function editLocalMix(fresh = false) {
         if (index < 0) return;
         presets.splice(index, 1);
         name.value = '';
+        selectTune();
         listPresets();
         update();
         status.textContent = 'Save to confirm removal.';
@@ -769,6 +794,8 @@ async function editLocalMix(fresh = false) {
         draftRevision++;
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[select.value];
+        find('#mix-tune-field').hidden = !custom;
+        find('#mix-mode-help').hidden = !custom;
         find('section').hidden = !custom;
         removeMix.disabled = !picker.value;
         const count = boxes.filter(box => box.checked).length;
@@ -801,8 +828,9 @@ async function editLocalMix(fresh = false) {
         const activePreset = select.value === 'custom' ? name.value.trim() || null : null;
         const saved = presets.filter(item => item.name !== activePreset);
         // A station can return to the collection while the editor is open.
-        if (activePreset) saved.push({ name: activePreset, ids, editableIds: boxes.map(box => box.value) });
-        const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved, activePreset }).catch(() => false);
+        const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
+        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, editableIds: boxes.map(box => box.value) });
+        const ok = await window.api.content.saveMix({ mode: select.value, ids, tuneMode, presets: saved, activePreset }).catch(() => false);
         if (!dialog.open || request !== mixRequest) return;
         if (!ok) {
             saving = false;
@@ -4409,6 +4437,7 @@ function initAPIListeners() {
         mixRequest++;
         document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
+        AppState.premium = !!(status.isLoggedIn && status.premium);
         AppState.appVersion = status.appVersion;
         document.querySelector('#settings-confirm[open]')?.close();
         window.RadioHome?.login(status);

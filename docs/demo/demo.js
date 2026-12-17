@@ -191,7 +191,9 @@
                 if (!ids.length) return { error: 'Choose another mix or reset the demo.' };
                 // Changes in the editor take effect the next time Shuffle starts.
                 playingMix = ids;
-                catalog = null; modeId = 0; playing = true;
+                catalog = null;
+                modeId = modes().modes.find(mode => mode.name === savedMix.tuneMode)?.id ?? 0;
+                playing = true;
                 return next();
             },
             removeStation: async id => {
@@ -310,9 +312,12 @@
         const source = editor.querySelector('select');
         source.options[0].textContent = 'Sample Shuffle';
         editor.querySelector('#mix-import').textContent = 'Copy sample mix';
+        for (const option of [...editor.querySelector('#mix-tune').options]) {
+            if (option.value && !modes().modes.some(mode => mode.name === option.value)) option.remove();
+        }
         // The desktop editor describes account storage. Replace its display
         // copy while keeping the same editor controls, validation and events.
-        const help = document.createElement('p');
+        const help = document.createElement('span');
         help.id = 'demo-mix-help';
         help.textContent = 'Reset or reload to clear your sample mixes. Nothing changes on Pandora.';
         editor.querySelector('#mix-source-description').replaceWith(help);

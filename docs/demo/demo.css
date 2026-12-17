@@ -119,3 +119,8 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .sidebar, .card { transition: none; }
     .fade-in { animation: none; }
 }
+
+@media (max-width: 440px) {
+    #mix-editor .mix-sources { flex-direction: column; gap: 6px; }
+    #mix-editor .mix-sources select { font-size: 16px; }
+}

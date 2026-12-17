@@ -1816,6 +1816,10 @@ app.whenReady().then(async () => {
         const source = editor.querySelector('select');
         source.value = 'custom';
         source.dispatchEvent(new Event('change', { bubbles: true }));
+        const tune = editor.querySelector('#mix-tune');
+        tune.value = 'Discovery';
+        if (tune.value !== 'Discovery' || !tune.getBoundingClientRect().width ||
+            !editor.querySelector('#mix-mode-help').innerText.includes('My Station')) return false;
         const list = editor.querySelector('.mix-options');
         const filter = document.getElementById('mix-filter');
         const top = filter.getBoundingClientRect().top;
