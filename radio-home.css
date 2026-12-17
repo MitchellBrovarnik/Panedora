@@ -407,6 +407,7 @@ body:not([data-stage]) .radio-player .station-tuning:not([hidden]) {
     align-items: center;
     grid-template-columns: 1fr minmax(132px, 40%);
     border-bottom: 1px solid var(--glass-border);
+    border-radius: 0;
     padding-bottom: 14px;
 }
 body:not([data-stage]) .radio-player .station-tuning .is-error { grid-column: 1 / -1; }
