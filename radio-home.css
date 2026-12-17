@@ -226,7 +226,29 @@
 }
 #mix-editor[open] { max-height: calc(100vh - 32px); }
 #mix-editor > :not(section), #mix-editor section > :not(.mix-options) { flex: none; }
-#mix-editor .mix-options { min-height: min(62px, 12vh); }
+#mix-editor .mix-options { min-height: min(58px, 12vh); }
+#mix-editor .mix-smart {
+    border-top: 1px solid var(--glass-border);
+    padding-top: 5px;
+    font-size: 13px;
+}
+#mix-editor .mix-smart summary {
+    cursor: pointer;
+    font-weight: 600;
+    padding: 5px 2px;
+}
+#mix-editor .mix-smart summary::marker { color: var(--text-2); }
+#mix-editor .mix-smart summary span { float: right; }
+#mix-editor .mix-smart :is(small, span) { color: var(--text-2); font-size: 12px; font-weight: 400; }
+#mix-editor .mix-smart small { margin-left: auto; }
+#mix-editor .mix-smart label { padding: 5px 2px; gap: 9px; }
+#mix-editor .mix-smart label:hover { color: var(--text-1); background: var(--glass); border-radius: 6px; }
+#mix-editor .mix-smart summary:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+@media (max-height: 700px) {
+    #mix-editor .mix-smart { margin-top: 6px; }
+    #mix-editor .mix-smart label { padding: 3px 2px; }
+    #mix-editor:has(.mix-smart[open]) .mix-options { margin-top: 6px; }
+}
 @media (max-height: 700px) {
     #mix-editor { padding: 16px 20px; }
     #mix-editor h2 { margin-bottom: 8px; }

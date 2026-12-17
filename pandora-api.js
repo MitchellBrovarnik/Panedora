@@ -87,11 +87,13 @@ class PandoraAPI {
         while (true) {
             try {
                 PandoraAPI.assertCurrent(isCurrent);
-                const response = await this._requestInternal(url, endpoint, data, beforeRequest);
+                const response = await this._requestInternal(url, endpoint, data, beforeRequest, options.signal);
                 PandoraAPI.assertCurrent(isCurrent);
                 return response;
             } catch (error) {
                 PandoraAPI.assertCurrent(isCurrent);
+                // A speculative read must never trigger sign-in or a verification window.
+                if (options.background) throw error;
                 if (PandoraAPI.needsVerification(error) && this.onVerificationRequired && !verificationUsed) {
                     verificationUsed = true;
                     let verified;
@@ -122,7 +124,7 @@ class PandoraAPI {
     /**
      * Internal request method to retry without infinite loops
      */
-    async _requestInternal(url, endpoint, data, beforeRequest) {
+    async _requestInternal(url, endpoint, data, beforeRequest, signal) {
         const { net, session } = require('electron');
         const cookies = await session.defaultSession.cookies.get({ url, name: 'csrftoken' });
         // Prefer the most specific cookie if Pandora supplied a scoped token.
@@ -154,7 +156,7 @@ class PandoraAPI {
                 method: 'POST',
                 headers: headers,
                 body: JSON.stringify(data),
-                signal: controller.signal,
+                signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
                 credentials: 'include'
             });
 
@@ -520,7 +522,7 @@ class PandoraAPI {
             /SimStreamViolation/.test(value?.message || '');
     }
 
-    async getPlaylist(stationId, isStationStart = false, startingAtTrackId = null) {
+    async getPlaylist(stationId, isStationStart = false, startingAtTrackId = null, options = {}) {
         try {
             const response = await this.request('/v1/playlist/getFragment', {
                 stationId,
@@ -530,7 +532,7 @@ class PandoraAPI {
                 startingAtTrackId: startingAtTrackId || null,
                 onDemandArtistMessageArtistUidHex: null,
                 onDemandArtistMessageIdHex: null
-            });
+            }, options);
             if (PandoraAPI.isStreamConflict(response)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
             }
@@ -539,7 +541,7 @@ class PandoraAPI {
             if (PandoraAPI.isStreamConflict(error)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
             }
-            console.error('[API] Failed to get playlist:', error.message || error.errorString || error.status);
+            if (!options.background) console.error('[API] Failed to get playlist:', error.message || error.errorString || error.status);
             return { tracks: [], error: 'Failed to load playlist. Please try again.' };
         }
     }

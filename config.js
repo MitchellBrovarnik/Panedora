@@ -342,14 +342,15 @@ module.exports = {
         const mix = key && stored.localMixes?.[key];
         if (!Array.isArray(mix?.ids)) return { mode:'pandora', ids:[] };
         return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [], activePreset:mix.activePreset,
-            ...(mix.tuneMode ? { tuneMode: mix.tuneMode } : {}) };
+            ...(mix.tuneMode ? { tuneMode: mix.tuneMode } : {}), ...(mix.smart ? { smart: mix.smart } : {}) };
     },
-    setLocalMix: ({ mode, ids, presets, activePreset, tuneMode }) => {
+    setLocalMix: ({ mode, ids, presets, activePreset, tuneMode, smart }) => {
         const stored = getConfig();
         const key = localMixKey(stored.credentials?.email);
         if (!key) return false;
         const mix = { mode, ids, presets, activePreset };
         if (mode === 'custom' && tuneMode) mix.tuneMode = tuneMode;
+        if (mode === 'custom' && smart) mix.smart = smart;
         const localMixes = { ...stored.localMixes, [key]: mix };
         const next = { ...stored, localMixes };
         if (!writeConfig(next)) return false;

@@ -63,6 +63,12 @@ Choose **Edit mix** on the Shuffle Stations card in Home or Library. Filter stat
 - **Pandora Shuffle** uses the station selection saved with Pandora. Edit that selection in Pandora to keep it consistent across devices.
 - **Custom · Local** lets you save named mixes on this computer. Start with an empty selection or use **Copy from Pandora** when available. Panedora plays one song from each selected station per round. Choose a **Listening mode** for each mix, including Discovery, Deep Cuts, Newly Released, Crowd Faves or Artist Only (Premium). My Station is the default. If a station doesn’t offer the selected mode, that station uses My Station instead. Opening a station directly restores its previous mode when available.
 
+Under **Smarter Shuffle**, each local mix has three optional settings. All start off.
+
+- **Avoid repeats for 8 hours** favors music you haven’t heard recently. The list stays in memory and clears at sign-out or restart.
+- **Prefer unthumbed songs** uses the ratings Pandora sends for each station. Both preferences work with the songs Pandora returns and let playback continue when there’s no better match.
+- **Preload next station (Experimental)** tries to prepare one song and its artwork in the last 20 seconds. If the next station needs a mode change or the audio isn’t ready, Panedora switches normally.
+
 On **New Home (Beta)**, Pandora Shuffle stays first, followed by your four most recently saved named mixes. If you have more, select **Choose mixes** to pick up to four or **Use latest four** to restore automatic ordering. **Edit mixes** always shows the full list under **Custom · Local**.
 
 Thumbs up and down tune the station. To remove a rating, click the highlighted thumb again. If a thumbs-down skipped a song, find it under **Now Playing → Recently played** and click its highlighted thumbs-down. The panel keeps up to 20 previous tracks from this session, even with long-term history disabled. On-demand songs have no station rating controls.

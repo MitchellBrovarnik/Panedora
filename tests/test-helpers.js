@@ -9,7 +9,7 @@ function loadModule(filename, mocks) {
         module, exports: module.exports,
         require: name => Object.hasOwn(mocks, name) ? mocks[name] : sourceRequire(name),
         __dirname: path.dirname(filename),
-        URL, AbortController, setTimeout, clearTimeout,
+        URL, AbortController, AbortSignal, setTimeout, clearTimeout,
         console: { log() {}, warn() {}, error() {} }
     }, { filename });
     return module.exports;

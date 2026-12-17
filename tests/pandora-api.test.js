@@ -801,3 +801,20 @@ test('a final skip reports actual elapsed time and accepts SOURCE_ENDED only at 
     assert.equal(JSON.parse(calls.at(-1).body).elapsedTime, 41);
     await assert.rejects(api.catalog.event(selection, song, 'next', 41, () => true, 1), { code: 'SOURCE_ENDED' });
 });
+
+test('silent mix lookahead never signs in, verifies or requests a station start', async () => {
+    for (const response of [blocked(), { status: 401, body: { errorCode: 1000 } }]) {
+        const { api, calls } = setup([response, response]);
+        let attempts = 0;
+        api.onSessionExpired = api.onVerificationRequired = () => { attempts++; return false; };
+        const abort = new AbortController();
+        const opts = { background: true, signal: abort.signal };
+        assert.equal((await api.getStationModes('next', opts)).success, false);
+        assert.ok((await api.getPlaylist('next', false, null, opts)).error);
+        assert.equal(calls.length, 2);
+        assert.equal(JSON.parse(calls[1].body).isStationStart, false);
+        assert.equal(attempts, 0);
+        abort.abort();
+        assert.equal(calls[1].signal.aborted, true);
+    }
+});

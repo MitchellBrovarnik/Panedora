@@ -217,3 +217,21 @@ test('a listening mode and a return to My Station survive restart without crossi
     assert.equal(restarted.setShuffleReturnMode('a', null), true);
     assert.equal(reopen().getShuffleReturnMode('a'), null);
 });
+
+test('smart choices follow each login and mix across restarts without song data', t => {
+    const reopen = setup(t);
+    const cfg = reopen();
+    cfg.setCredentials('local@example.invalid', 'fixture');
+    const smart = { preload: true, preferUnrated: true };
+    const mix = { mode: 'custom', ids: ['a'], activePreset: 'New', smart, presets: [
+        { name: 'New', ids: ['a'], smart }, { name: 'Other', ids: ['a'], smart: { avoidRecent: true } }
+    ] };
+    assert.equal(cfg.setLocalMix(mix), true);
+    assert.deepEqual(structuredClone(reopen().getLocalMix()), mix);
+    cfg.setCredentials('second@example.invalid', 'fixture');
+    assert.equal(reopen().getLocalMix().smart, undefined);
+    cfg.setCredentials('local@example.invalid', 'fixture');
+    cfg.setLocalMix({ ...mix, mode: 'pandora' });
+    assert.equal(reopen().getLocalMix().smart, undefined);
+    assert.deepEqual(structuredClone(reopen().getLocalMix().presets), mix.presets);
+});

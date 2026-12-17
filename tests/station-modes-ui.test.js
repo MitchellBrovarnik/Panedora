@@ -1313,22 +1313,32 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
     choose(picker, 'Original');
     assert.equal(tune.value, '');
     choose(tune, 'Deep Cuts');
+    assert.equal(editor.querySelector('.mix-smart summary span').textContent, 'Off');
+    node('mix-recent').click();
+    node('mix-preload').click();
+    assert.equal(editor.querySelector('.mix-smart summary span').textContent, '2 on');
     node('mix-save').click();
     await tick();
     assert.equal(starts, 0);
     assert.equal(saved.tuneMode, 'Deep Cuts');
+    assert.deepEqual(structuredClone(saved.smart), { avoidRecent: true, preload: true });
+    assert.equal(saved.presets.find(item => item.name === 'Fresh').smart, undefined);
     assert.equal(saved.presets.find(item => item.name === 'Fresh').tuneMode, 'Discovery');
     editor.dispatchEvent(new window.Event('close'));
     const reopened = await open('home');
     assert.equal(node('mix-tune').value, 'Deep Cuts');
+    assert.equal(node('mix-preload').checked, true);
     choose(reopened.querySelector('[aria-label="Saved mixes"]'), '');
     assert.equal(node('mix-tune').value, '');
+    assert.equal(node('mix-preload').checked, false);
+    node('mix-unrated').click();
     node('mix-all').click();
     choose(node('mix-tune'), 'Newly Released');
     node('mix-play').click();
     await tick();
     assert.equal(saved.activePreset, null);
     assert.equal(saved.tuneMode, 'Newly Released');
+    assert.deepEqual(structuredClone(saved.smart), { preferUnrated: true });
     assert.equal(starts, 1);
     reopened.dispatchEvent(new window.Event('close'));
     events.LoginStatus({ isLoggedIn: true, premium: false });
@@ -1341,7 +1351,7 @@ test('switching mixes on New Home carries the tune and distinguishes a saved cha
     const { window, ui, choose, node } = radioHome(t);
     await tick();
     const ids = ['station-1'];
-    let saved = { mode: 'pandora', ids: [], presets: [{ name: 'Weekly', ids, tuneMode: 'Crowd Faves' }] };
+    let saved = { mode: 'pandora', ids: [], presets: [{ name: 'Weekly', ids, tuneMode: 'Crowd Faves', smart: { preferUnrated: true } }] };
     window.api.content.getMix = async () => saved;
     window.api.content.saveMix = async draft => { saved = draft; return true; };
     await window.RadioHome.refreshMix();
@@ -1349,11 +1359,14 @@ test('switching mixes on New Home carries the tune and distinguishes a saved cha
     choose('#radio-mix-menu [value="preset:Weekly"]').click();
     await tick();
     assert.equal(saved.tuneMode, 'Crowd Faves');
+    assert.equal(saved.smart.preferUnrated, true);
     assert.match(choose('.radio-choose small').textContent, /Crowd Faves/);
     const mix = { name: 'Weekly', ids, all: false };
     ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Discovery' } });
     assert.equal(choose('.radio-play-mix').title, 'Play Weekly');
     ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Crowd Faves' } });
+    assert.equal(choose('.radio-play-mix').title, 'Play Weekly');
+    ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Crowd Faves', smart: saved.smart } });
     assert.equal(choose('.radio-play-mix').title, 'New local mix');
 });
 
@@ -1374,7 +1387,7 @@ test('the last station in a large library is available in the filter and mix edi
     s.window.document.querySelector('.mix-edit').click();
     await tick();
     const dialog = s.node('mix-editor');
-    assert.equal(dialog.querySelectorAll('input[type="checkbox"]').length, 264);
+    assert.equal(dialog.querySelectorAll('.mix-options input[type="checkbox"]').length, 264);
     assert.equal(dialog.querySelector('input:checked').value, '264');
 });
 

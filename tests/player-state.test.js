@@ -78,6 +78,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
                 getHighResArt: art => art?.[0]?.url || null,
                 getArtUrls: art => (art || []).map(image => image.url).filter(Boolean)
             };
+            if (name === './smart-shuffle') return require('../smart-shuffle');
             if (name === './lyrics') return require('../lyrics');
             if (name === './update-checker') return require('../update-checker');
             if (name === './keyboard-shortcuts') return require('../keyboard-shortcuts');
@@ -89,7 +90,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             if (name === './pandora-verification') return { PandoraVerification: class { cancel() {} } };
             return require(name);
         },
-        __dirname: path.join(__dirname, '..'), process,
+        __dirname: path.join(__dirname, '..'), process, AbortController,
         setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
         console: { log() {}, error() {} }
     });
@@ -2569,4 +2570,206 @@ test('the final song requires both an available destination and permission to sk
     assert.equal(blocked.getCurrentState().catalogCanSkip, false);
     assert.equal((await blocked.command('next', blocked.position(4))).success, false);
     assert.deepEqual(blocked.calls, []);
+});
+
+async function smartMix(smart = { avoidRecent: true, preferUnrated: true, preload: true }, extra = {}, timers) {
+    const saved = { mode: 'custom', ids: ['station-1', 'station-2'], smart, ...extra };
+    const s = setup({ getLocalMix: () => saved }, timers);
+    const reads = [];
+    const event = { sender: s.window.webContents };
+    const invoke = (name, ...args) => s.handlers.get(name)(event, ...args);
+    const identity = () => {
+        const { trackToken, playbackGeneration } = s.getCurrentState();
+        return { trackToken, playbackGeneration };
+    };
+    const read = async (id, start, _, options) => {
+        reads.push({ id, start, options });
+        return { tracks: [{ ...track(0, 'live-' + reads.length), pandoraId: 'TR:42' }] };
+    };
+    s.api.getPlaylist = read;
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    return { ...s, reads, invoke, event, identity, saved,
+        prepare: overrides => invoke('PLAYER:PREPARE_MIX', { ...identity(), remaining: 17, ...overrides }) };
+}
+
+test('smart shuffle peeks once without advancing the bag, changing playback or sending thumbs', async () => {
+    const s = await smartMix();
+    const first = s.getCurrentState();
+    const requests = [];
+    s.invoke('PLAYER:HEARD', s.identity());
+    s.api.getPlaylist = async (station, start, _, options) => {
+        requests.push({ station, start, options });
+        return { tracks: [
+            { ...track(0, 'new-token'), musicId: 'S42' }, track(1, 'rated'), track(-1, 'down'),
+            { ...track(0, 'unrated'), albumArt: [{ url: 'https://fixture.invalid/new.png' }] }
+        ] };
+    };
+    assert.equal(await s.prepare({ remaining: 21 }), null);
+    assert.equal(await s.prepare({ trackToken: 'old' }), null);
+    assert.equal(await s.prepare({ playbackGeneration: -1 }), null);
+    assert.equal(await s.handlers.get('PLAYER:PREPARE_MIX')({ sender: {} }, { ...s.identity(), remaining: 15 }), null);
+    assert.equal(requests.length, 0);
+    const [ready, again] = await Promise.all([s.prepare(), s.prepare()]);
+    assert.equal(again, null);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].start, false);
+    assert.equal(requests[0].options.background, true);
+    assert.notEqual(ready.stationId, first.stationId);
+    assert.equal(ready.trackToken, 'unrated');
+    assert.deepEqual(Array.from(ready.artwork), ['https://fixture.invalid/new.png']);
+    assert.equal(s.getCurrentState().trackToken, first.trackToken);
+    assert.equal(s.getCurrentState().history.length, first.history.length);
+    assert.equal(s.started.length, 1);
+    assert.equal(s.calls.some(([op]) => op !== 'getModes'), false);
+    s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+    await s.skipTrack();
+    assert.equal(requests.length, 1);
+    assert.equal(s.getCurrentState().stationId, ready.stationId);
+    assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+    assert.deepEqual(Array.from(s.getCurrentState().history, song => song.trackToken), [first.trackToken, ready.trackToken]);
+    assert.equal(s.started.length, 2);
+    assert.equal(s.messages.at(-1).data.preparedId, ready.id);
+});
+
+test('preloading is opt-in, ignores a single station and never outranks a manual queue', async () => {
+    for (const s of [await smartMix({}), await smartMix({ preload: true }, { ids: ['station-1'] })]) {
+        assert.equal(await s.prepare(), null);
+        assert.equal(s.reads.length, 1);
+    }
+    const s = await smartMix();
+    s.api.hasPremiumAccess = () => true;
+    const prepared = await s.prepare();
+    assert.ok(prepared);
+    assert.equal(s.invoke('CONTENT:QUEUE', 'add', { id: 'TR:900', title: 'Manual selection' }), true);
+    assert.equal(s.reads[1].options.signal.aborted, true);
+    assert.equal(await s.prepare(), null);
+    assert.equal(s.getCurrentState().queue[0].title, 'Manual selection');
+    assert.equal(s.started.length, 1);
+});
+
+test('a failed background read is quiet and falls back once, including stream conflicts', async () => {
+    for (const response of [{ tracks: [] }, { error: 'offline' }, { streamConflict: true }, new Error('timeout')]) {
+        const s = await smartMix();
+        const read = s.api.getPlaylist;
+        s.api.getPlaylist = async (id, start, ...rest) => {
+            if (start) return read(id, start, ...rest);
+            if (response instanceof Error) throw response;
+            return response;
+        };
+        s.messages.length = 0;
+        assert.equal(await s.prepare(), null);
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.messages.length, 0);
+        assert.equal(s.prompts.length, 0);
+        await s.skipTrack();
+        assert.equal(s.started.length, 2);
+        assert.equal(s.started[1][1], 'live-2');
+        assert.equal(s.prompts.length, 0);
+    }
+});
+
+test('late mix responses cannot play after a skip, pause, new mix, station change or logout', async () => {
+    for (const action of ['next', 'pause', 'mix', 'station', 'logout']) {
+        const s = await smartMix();
+        let finish, signal;
+        const read = s.api.getPlaylist;
+        s.api.getPlaylist = (id, start, at, options) => {
+            if (start) return read(id, start, at, options);
+            signal = options.signal;
+            return new Promise(resolve => { finish = resolve; });
+        };
+        const pending = s.prepare();
+        await tick();
+        if (action === 'next') await s.skipTrack();
+        if (action === 'pause') await s.pausePlayer();
+        if (action === 'mix') await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        if (action === 'station') await s.playStation('station-1');
+        if (action === 'logout') await s.invoke('AUTH:LOGOUT');
+        assert.equal(signal.aborted, true, action);
+        finish({ tracks: [track(0, 'late')] });
+        assert.equal(await pending, null);
+        assert.equal(s.started.some(([, id]) => id === 'late'), false);
+        assert.equal(s.prompts.length, 0);
+    }
+});
+
+test('stale preloads expire and a new login or a mode change forces a fresh playlist', async () => {
+    for (const reason of ['time', 'mode', 'login']) {
+        const timers = new Set();
+        const s = await smartMix({ preload: true }, {}, {
+            setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); }
+        });
+        const ready = await s.prepare();
+        assert.ok(ready);
+        s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+        if (reason === 'time') for (const fn of timers) fn();
+        if (reason === 'login') s.api.loginGeneration = 12;
+        if (reason === 'mode') await s.api.setStationMode(ready.stationId, 1091989);
+        await s.skipTrack();
+        assert.ok(s.reads[2].start);
+        assert.notEqual(s.getCurrentState().trackToken, ready.trackToken);
+        assert.equal(s.messages.at(-1).data.preparedId, undefined);
+    }
+});
+
+test('a different desired mode waits until the station switch before changing anything', async () => {
+    const s = await smartMix();
+    const next = s.getCurrentState().stationId === 'station-1' ? 'station-2' : 'station-1';
+    await s.api.setStationMode(next, 1091989);
+    s.calls.length = 0;
+    assert.equal(await s.prepare(), null);
+    assert.deepEqual(s.calls, [['getModes', next]]);
+    assert.equal(s.reads.length, 1);
+    await s.skipTrack();
+    assert.ok(s.calls.some(([op, id, mode]) => op === 'setMode' && id === next && mode === 0));
+    assert.equal(s.getCurrentState().stationId, next);
+});
+
+test('smart preferences still select songs with preloading off and no repeat history crosses logout', async () => {
+    const s = await smartMix({ avoidRecent: true, preferUnrated: true });
+    const same = () => ({ ...track(0, 'same'), musicId: 'S42' });
+    s.invoke('PLAYER:HEARD', s.identity());
+    s.api.getPlaylist = async () => ({ tracks: [same(), track(1, 'rated'), track(0, 'new')] });
+    assert.equal(await s.prepare(), null);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'new');
+    await s.invoke('AUTH:LOGOUT');
+    s.seed([track(0, 'temporary')], { stationId: 'station-1' });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().trackToken, 'same');
+});
+
+test('mix input rejects unrecognized smart options and preserves preferences per saved preset', async () => {
+    let saved;
+    const s = setup({ setLocalMix(value) { saved = value; return true; } });
+    const ids = ['station-1'];
+    const smart = { preferUnrated: true, preload: true };
+    const presets = [{ name: 'First', ids, smart }, { name: 'Second', ids, smart: { avoidRecent: true } }];
+    const save = overrides => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'custom', ids, activePreset: 'First', presets, ...overrides });
+    assert.equal(save({ smart: { arbitrary: true } }), false);
+    assert.equal(save({ presets: [{ ...presets[0], smart: { preload: 1 } }] }), false);
+    assert.equal(save({}), true);
+    assert.deepEqual(structuredClone(saved.smart), smart);
+    assert.deepEqual(structuredClone(saved.presets), presets);
+    assert.equal(save({ mode: 'pandora', ids: [], smart }), true);
+    assert.equal(saved.smart, undefined);
+    assert.deepEqual(structuredClone(saved.presets), presets);
+});
+
+test('stalled or failed audio preloads and stale ready signals use normal station startup', async () => {
+    for (const reason of ['stalled', 'bad-url', 'stale', 'untrusted']) {
+        const s = await smartMix();
+        const ready = await s.prepare();
+        if (reason === 'bad-url') {
+            s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+            s.invoke('PLAYER:MIX_BUFFER', ready.id, false);
+        }
+        if (reason === 'stale') s.invoke('PLAYER:MIX_BUFFER', ready.id - 1, true);
+        if (reason === 'untrusted') s.handlers.get('PLAYER:MIX_BUFFER')({ sender: {} }, ready.id, true);
+        await s.skipTrack();
+        assert.equal(s.reads.length, 3, reason);
+        assert.equal(s.reads[2].start, true);
+        assert.equal(s.getCurrentState().trackToken, 'live-3');
+    }
 });

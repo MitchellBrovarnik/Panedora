@@ -307,6 +307,8 @@ window.RadioHome = (() => {
         const same = state.isShuffle && (local ? state.shuffleMix &&
             (state.shuffleMix.name === undefined || state.shuffleMix.name === settings.activePreset) &&
             (state.shuffleMix.tuneMode ?? null) === (settings.tuneMode ?? null) &&
+            ['avoidRecent', 'preferUnrated', 'preload'].every(key =>
+                !!state.shuffleMix.smart?.[key] === !!settings.smart?.[key]) &&
             state.shuffleMix.all === (settings.mode === 'all') &&
             JSON.stringify(state.shuffleMix.ids) === JSON.stringify(settings.ids) : !state.shuffleMix);
         play.title = same ? 'New local mix' : 'Play ' + mix.name;
@@ -339,7 +341,8 @@ window.RadioHome = (() => {
             const ids = (preset?.ids || settings.ids || []).filter(id => available.has(id));
             const saved = await window.api.content.saveMix({
                 mode: preset ? 'custom' : 'pandora', ids,
-                presets, activePreset: preset?.name || null, tuneMode: preset?.tuneMode
+                presets, activePreset: preset?.name || null, tuneMode: preset?.tuneMode,
+                ...(preset?.smart ? { smart: preset.smart } : {})
             }).catch(() => false);
             if (!home.isConnected) return;
             if (!saved) {

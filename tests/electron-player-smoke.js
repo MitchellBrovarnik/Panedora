@@ -1659,6 +1659,55 @@ app.whenReady().then(async () => {
     await waitFor(() => run("!document.querySelector('audio').paused"), 'Shuffle audio');
     await capture('shuffle-without-tuning');
 
+    // A real audio handoff, with a repeat under a new token and two rated alternatives.
+    {
+        const sample = (id, rating, token) => ({ ...tracks[0], pandoraId: 'TR:' + id, rating,
+            songTitle: 'Smart ' + id, trackToken: token,
+            albumArt: [{ size: 500, url: 'https://fixture.invalid/' + token + '.svg' }],
+            audioURL: 'https://fixture.invalid/' + token + '.wav' });
+        activeMode = 0;
+        stressTracks = [sample(700, 1, 'rated-first'), sample(701, 0, 'smart-first')];
+        freshTracks = [sample(701, 0, 'repeat'), sample(702, 1, 'rated-up'),
+            sample(703, -1, 'rated-down'), sample(704, 0, 'smart-second')];
+        const fragments = () => calls.filter(c => c.path.endsWith('/getFragment'));
+        const starts = () => calls.filter(c => c.path.endsWith('/trackStarted'));
+        const config = require('../config');
+        const saved = config.getLocalMix();
+        await run('editLocalMix(true)');
+        await run(`document.querySelector('.mix-smart').open = true;
+            for (const key of ['recent', 'unrated', 'preload']) document.getElementById('mix-' + key).click();
+            document.querySelector('.mix-options input[value="fixture-station"]').click();
+            document.querySelector('.mix-options input[value="removable-station"]').click();
+            document.getElementById('mix-play').click()`);
+        await waitFor(() => run("AppState.playerState.trackToken === 'smart-first' && document.querySelector('audio').currentTime > 0"), 'first unthumbed track');
+        const original = await run('AppState.playerState.stationId');
+        const before = fragments().length;
+        const started = starts().length;
+        await run("document.querySelector('audio').currentTime = 43");
+        await waitFor(() => run('preparedMixAudio?.audio.readyState >= 2'), 'real paused audio preloaded');
+        await waitFor(() => artworkRequests.includes('/smart-second.svg'), 'upcoming station artwork');
+        assert.equal(fragments().length, before + 1);
+        assert.equal(fragments().at(-1).body.isStationStart, false);
+        assert.notEqual(fragments().at(-1).body.stationId, original);
+        assert.equal(starts().length, started);
+        assert.equal(await run("AppState.playerState.trackToken === 'smart-first' && !document.querySelector('audio').paused && preparedMixAudio.audio.paused"), true);
+        await run("window.warmedAudio = preparedMixAudio.audio; document.querySelector('audio').currentTime = 59.8");
+        await waitFor(() => run("AppState.playerState.trackToken === 'smart-second' && document.querySelector('audio').currentTime > 0"), 'natural smart handoff');
+        assert.equal(await run("document.querySelectorAll('audio').length === 1 && document.querySelector('audio') === window.warmedAudio"), true);
+        assert.equal(await run("window.visualizer.source.mediaElement === window.warmedAudio"), true);
+        assert.notEqual(await run('AppState.playerState.stationId'), original);
+        assert.equal(fragments().length, before + 1, 'handoff reuses the fragment');
+        assert.equal(starts().length, started + 1);
+        assert.equal(starts().at(-1).body.trackToken, 'smart-second');
+        assert.equal(audioRequests.includes('/repeat.wav'), false);
+        assert.equal(audioRequests.includes('/rated-up.wav'), false);
+        assert.equal(audioRequests.includes('/rated-down.wav'), false);
+        await run('delete window.warmedAudio');
+        config.setLocalMix(saved);
+        stressTracks = freshTracks = null;
+        console.log('Smarter Shuffle passed: skipped repeat and rated candidates, reused the preloaded audio and retained the audio graph.');
+    }
+
     await run("window.api.content.playItem({type:'station', id:'fixture-station'})");
     assert.equal(await run("document.querySelector('#stations-list .active')?.dataset.id"), 'fixture-station');
     assert.equal(await run("document.getElementById('shuffle-stations-btn').classList.contains('active')"), false);
@@ -1820,6 +1869,7 @@ app.whenReady().then(async () => {
         tune.value = 'Discovery';
         if (tune.value !== 'Discovery' || !tune.getBoundingClientRect().width ||
             !editor.querySelector('#mix-mode-help').innerText.includes('My Station')) return false;
+        editor.querySelector('.mix-smart').open = true;
         const list = editor.querySelector('.mix-options');
         const filter = document.getElementById('mix-filter');
         const top = filter.getBoundingClientRect().top;

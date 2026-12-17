@@ -317,6 +317,24 @@ class AudioVisualizer {
     }
   }
 
+  // Switch the source only. The analyser, EQ, normalization and volume graph
+  // stay connected, and a prefetched element is never routed before handoff.
+  adoptAudio(element) {
+    if (!this.audioContext || !this.source || !this.analyser) return false;
+    let next;
+    try {
+      next = this.audioContext.createMediaElementSource(element);
+      next.connect(this.analyser);
+      if (this.normalizationMeter) next.connect(this.normalizationMeter);
+      this.source.disconnect();
+      this.source = next;
+      return true;
+    } catch {
+      next?.disconnect();
+      return false;
+    }
+  }
+
   // Match average power for an equal-energy-per-octave (pink noise) reference.
   // Estimate the complete curve, including overlap, once per edit. Using the
   // loudest frequency for every sample made Bass Boost drop the mix by 7 dB.
@@ -895,7 +913,10 @@ function cancelPlayerArtwork(image) {
     playerArtworkLoads.delete(image);
 }
 
+let preparedMixAudio = null;
+
 function preloadUpcomingArtwork(artworks) {
+    if (preparedMixAudio) artworks = [preparedMixAudio.artwork];
     const upcoming = new Map();
     for (const artwork of Array.isArray(artworks) ? artworks : []) {
         const sources = [...new Set((Array.isArray(artwork) ? artwork : [artwork])
@@ -1543,7 +1564,7 @@ async function editLocalMix(fresh = false) {
     const savedMix = await window.api.content.getMix().catch(() => null);
     if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
     if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
-    const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined } : savedMix;
+    const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined, smart: undefined } : savedMix;
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
@@ -1570,7 +1591,13 @@ async function editLocalMix(fresh = false) {
           <button type="button" id="mix-none">Clear selection</button>
           <button type="button" id="mix-import">Copy from Pandora</button></div>
           <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
-          <div class="mix-options"></div></section>
+          <div class="mix-options"></div>
+          <details class="mix-smart">
+            <summary>Smarter Shuffle <span></span></summary>
+            <label><input type="checkbox" id="mix-recent">Avoid repeats for 8 hours <small>This session</small></label>
+            <label><input type="checkbox" id="mix-unrated">Prefer unthumbed songs <small>Per station</small></label>
+            <label><input type="checkbox" id="mix-preload">Preload next station <small>Experimental</small></label>
+          </details></section>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
           <button type="button" id="mix-save">Save</button>
@@ -1592,6 +1619,23 @@ async function editLocalMix(fresh = false) {
         tune.value = mode || '';
         if (tune.selectedIndex < 0) tune.selectedIndex = 0;
     }
+    const smart = find('.mix-smart');
+    // The static site plays samples and has no station fragments.
+    smart.hidden = window.api.platform === 'demo';
+    const choices = { avoidRecent: find('#mix-recent'), preferUnrated: find('#mix-unrated'), preload: find('#mix-preload') };
+    const smartOptions = () => {
+        const enabled = Object.entries(choices).filter(([, box]) => box.checked);
+        return enabled.length ? { smart: Object.fromEntries(enabled.map(([key]) => [key, true])) } : {};
+    };
+    function describeSmart() {
+        const count = Object.values(choices).filter(box => box.checked).length;
+        smart.querySelector('summary span').textContent = count ? count + ' on' : 'Off';
+    }
+    function selectSmart(options) {
+        for (const [key, box] of Object.entries(choices)) box.checked = options?.[key] === true;
+        describeSmart();
+    }
+    smart.onchange = describeSmart;
     const boxes = [];
     const list = find('.mix-options');
     for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
@@ -1635,11 +1679,14 @@ async function editLocalMix(fresh = false) {
     const savedName = selectedMixName(settings);
     picker.value = presets.some(preset => preset.name === savedName) ? savedName : '';
     name.value = picker.value;
-    selectTune(presets.find(item => item.name === picker.value)?.tuneMode ?? settings.tuneMode);
+    const initial = presets.find(item => item.name === picker.value) || settings;
+    selectTune(initial.tuneMode);
+    selectSmart(initial.smart);
     picker.onchange = () => {
         const preset = presets.find(item => item.name === picker.value);
         name.value = preset?.name || '';
         selectTune(preset?.tuneMode);
+        selectSmart(preset?.smart);
         for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
         update();
     };
@@ -1650,6 +1697,7 @@ async function editLocalMix(fresh = false) {
         presets.splice(index, 1);
         name.value = '';
         selectTune();
+        selectSmart();
         listPresets();
         update();
         status.textContent = 'Save to confirm removal.';
@@ -1696,8 +1744,9 @@ async function editLocalMix(fresh = false) {
         const saved = presets.filter(item => item.name !== activePreset);
         // A station can return to the collection while the editor is open.
         const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
-        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, editableIds: boxes.map(box => box.value) });
-        const ok = await window.api.content.saveMix({ mode: select.value, ids, tuneMode, presets: saved, activePreset }).catch(() => false);
+        const options = select.value === 'custom' ? smartOptions() : {};
+        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds: boxes.map(box => box.value) });
+        const ok = await window.api.content.saveMix({ mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset }).catch(() => false);
         if (!dialog.open || request !== mixRequest) return;
         if (!ok) {
             saving = false;
@@ -4901,10 +4950,74 @@ function initAPIListeners() {
         updateNoticeEventRevision++;
         receiveUpdateNotice(notice);
     });
-    // Manage a single Audio instance to prevent overlapping event listeners and track skipping
+    // Only the attached element can play or send events. A speculative element stays paused.
     let currentAudio = null;
     let currentAudioToken = null;
     let currentAudioGeneration = null;
+    let lastHeard = null;
+    let preparationKey = null;
+    const discardPreparedAudio = () => {
+        const slot = preparedMixAudio;
+        if (!slot) return;
+        preparedMixAudio = null;
+        clearTimeout(slot.timer);
+        slot.audio.removeAttribute('src');
+        slot.audio.load();
+    };
+    const warmNextStation = async remaining => {
+        const state = AppState.playerState;
+        if (!state.shuffleMix?.smart?.preload || !window.api.player.prepareMix || state.queue?.length ||
+            state.stationLoading || !state.isPlaying || state.streamBlocked || state.onDemand ||
+            !(remaining > 0 && remaining <= 20) || currentAudio.paused || currentAudio.ended ||
+            currentAudio.error || currentAudio.seeking || currentAudio.readyState < 2 ||
+            currentAudioToken !== state.trackToken || currentAudioGeneration !== state.playbackGeneration) return;
+        const key = JSON.stringify([currentAudioGeneration, currentAudioToken]);
+        if (preparationKey === key) return;
+        preparationKey = key;
+        const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
+        const candidate = await window.api.player.prepareMix(expected).catch(() => null);
+        const latest = AppState.playerState;
+        if (!candidate || candidate.expires <= Date.now() || preparationKey !== key ||
+            expected.trackToken !== latest.trackToken || expected.playbackGeneration !== latest.playbackGeneration ||
+            !latest.isPlaying || latest.stationLoading || latest.streamBlocked || latest.queue?.length ||
+            currentAudio.paused || currentAudio.ended || currentAudio.error || !AppState.isLoggedIn) return;
+        discardPreparedAudio();
+        const audio = document.createElement('audio');
+        audio.crossOrigin = 'anonymous';
+        audio.preload = 'auto';
+        // Keep the element detached and never call play() while warming it.
+        const slot = preparedMixAudio = { ...candidate, audio };
+        slot.timer = setTimeout(() => {
+            if (preparedMixAudio === slot) discardPreparedAudio();
+        }, slot.expires - Date.now());
+        audio.addEventListener('loadeddata', () => {
+            if (preparedMixAudio === slot && !audio.error) window.api.player.mixBuffer(slot.id, true);
+        }, { once: true });
+        audio.addEventListener('error', () => {
+            if (preparedMixAudio !== slot) return;
+            window.api.player.mixBuffer(slot.id, false);
+            discardPreparedAudio();
+        }, { once: true });
+        audio.src = candidate.audioURL;
+        preloadUpcomingArtwork([]);
+    };
+    function takePreparedAudio(state) {
+        const slot = preparedMixAudio;
+        if (!slot || state.preparingId === slot.id) return null;
+        if (state.preparedId === slot.id && slot.stationId === state.stationId &&
+            state.trackToken === slot.trackToken && state.audioURL === slot.audioURL &&
+            state.isPlaying && !state.streamBlocked && slot.expires > Date.now() &&
+            !slot.audio.error && slot.audio.readyState >= 2 && slot.audio.paused &&
+            (!window.visualizer?.audioContext || window.visualizer.adoptAudio?.(slot.audio))) {
+            clearTimeout(slot.timer);
+            preparedMixAudio = null;
+            return slot.audio;
+        }
+        if (state.queue?.length || state.streamBlocked || state.isPlaying === false ||
+            (state.playbackGeneration !== undefined && state.playbackGeneration !== currentAudioGeneration) ||
+            (state.trackToken !== undefined && state.trackToken !== currentAudioToken)) discardPreparedAudio();
+        return null;
+    }
     let discordAudioPlaying = false;
     let discordHasPlayed = false;
     let lastDiscordPosition = 0;
@@ -4934,6 +5047,11 @@ function initAPIListeners() {
             position: Number.isFinite(currentAudio.currentTime) ? currentAudio.currentTime : 0,
             duration: Number.isFinite(currentAudio.duration) ? currentAudio.duration : 0
         };
+        if (report.playing && report.trackToken && (lastHeard?.trackToken !== report.trackToken ||
+            lastHeard.playbackGeneration !== report.playbackGeneration)) {
+            lastHeard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration };
+            window.api.player.heard?.(lastHeard);
+        }
         window.api.discord?.reportPlayback(report);
         window.api.notifications?.reportPlayback({ trackToken: report.trackToken,
             playbackGeneration: report.playbackGeneration, playing: report.playing,
@@ -5008,6 +5126,15 @@ function initAPIListeners() {
             failedAudioRevision = null;
         }
         const previous = AppState.playerState;
+        const warmed = takePreparedAudio(state);
+        if (warmed) {
+            const old = currentAudio;
+            currentAudio = null;
+            old.pause();
+            old.removeAttribute('src');
+            old.load();
+            old.remove();
+        }
         updatePlayerUI(state);
         if (state.isPlaying === false || state.streamBlocked || state.pausePlayback) cancelRecovery();
         if ((state.streamBlocked || state.pausePlayback) && currentAudio) currentAudio.pause();
@@ -5016,23 +5143,27 @@ function initAPIListeners() {
         if (state.audioURL) {
             if (!currentAudio) {
 
-                currentAudio = document.createElement('audio');
+                const element = currentAudio = warmed || document.createElement('audio');
+                // Old events may already be queued when the detached player takes over.
+                const listen = (event, listener) => element.addEventListener(event, () => {
+                    if (element === currentAudio) listener();
+                });
                 document.body.appendChild(currentAudio);
                 applyVolume(currentVolume, currentAudio);
 
-                currentAudio.addEventListener('seeking', () => {
+                listen('seeking', () => {
                     if (currentAudio.seeking) window.visualizer?.beginNormalizationSeek?.();
                 });
                 const finishNormalizationSeek = () => {
                     if (!currentAudio.seeking) window.visualizer?.finishNormalizationSeek?.();
                 };
-                currentAudio.addEventListener('seeked', finishNormalizationSeek);
+                listen('seeked', finishNormalizationSeek);
                 // A source refresh can cancel a seek and resume without a seeked event.
-                currentAudio.addEventListener('playing', finishNormalizationSeek);
+                listen('playing', finishNormalizationSeek);
 
                 // Presence observes audio events; it never controls playback or waits on Discord.
                 for (const event of ['pause', 'ended', 'error', 'emptied', 'waiting', 'seeking']) {
-                    currentAudio.addEventListener(event, () => {
+                    listen(event, () => {
                         if (event === 'pause' && !currentAudio.paused || event === 'ended' && !currentAudio.ended ||
                             event === 'error' && !currentAudio.error || event === 'seeking' && !currentAudio.seeking) return;
                         if (event === 'waiting' && currentAudio.readyState >= 3) return;
@@ -5042,7 +5173,7 @@ function initAPIListeners() {
                     });
                 }
                 for (const event of ['playing', 'seeked']) {
-                    currentAudio.addEventListener(event, () => {
+                    listen(event, () => {
                         if (event === 'seeked' && currentAudio.paused) { reportDiscordPlayback(); return; }
                         if (currentAudio.paused || currentAudio.ended || currentAudio.error || currentAudio.readyState < 3) return;
                         if (archive && currentAudioToken === AppState.playerState.trackToken && AppState.playerState.isPlaying) {
@@ -5054,11 +5185,11 @@ function initAPIListeners() {
                 }
 
                 for (const event of ['pause', 'ended', 'waiting', 'seeking']) {
-                    currentAudio.addEventListener(event, () => archive?.interrupt());
+                    listen(event, () => archive?.interrupt());
                 }
                 // Sync time with UI
-                currentAudio.addEventListener('playing', reportCatalogPlayback);
-                currentAudio.addEventListener('timeupdate', () => {
+                listen('playing', reportCatalogPlayback);
+                listen('timeupdate', () => {
                     reportCatalogPlayback();
                     // A queued media event can be handled after the source/readiness
                     // changed. Actual progress also proves playback, so one missed
@@ -5078,6 +5209,10 @@ function initAPIListeners() {
                     if (!AppState.playerState.isPlaying) return;
                     const duration = Number.isFinite(currentAudio.duration) && currentAudio.duration > 0
                         ? currentAudio.duration : AppState.playerState.duration || 0;
+                    if (duration > 0 && duration - currentAudio.currentTime <= 20 &&
+                        AppState.playerState.shuffleMix?.smart?.preload) {
+                        void warmNextStation(duration - currentAudio.currentTime);
+                    }
                     if (!progressScrubbing) {
                         const progress = duration > 0 ? Math.min(100, currentAudio.currentTime / duration * 100) : 0;
                         DOM.progressFill.style.width = `${progress}%`;
@@ -5088,14 +5223,14 @@ function initAPIListeners() {
                 });
 
                 // Prevent rapid skipping by notifying main process only once per natural end
-                currentAudio.addEventListener('ended', () => {
+                listen('ended', () => {
                     if (!currentAudio.ended || endedRevision === audioRevision || !currentAudio.getAttribute('src')) return;
                     endedRevision = audioRevision;
                     console.log('[UI] Track ended naturally, requesting next');
                     nextPlayerTrack(true);
                 });
 
-                currentAudio.addEventListener('error', (e) => {
+                listen('error', () => {
                     console.error('[UI] Audio element error:', currentAudio.error);
 
                     // Don't auto-skip if the source was intentionally cleared
@@ -5137,23 +5272,25 @@ function initAPIListeners() {
                 });
                 // Sync the play/pause icon whenever the audio element's state changes
                 // (covers OS media keys, headphone buttons, etc.)
-                currentAudio.addEventListener('play', () => {
+                listen('play', () => {
                     if (currentAudio.paused || !currentAudio.getAttribute('src') || AppState.playerState.streamBlocked) return;
                     AppState.playerState.isPlaying = true;
                     updatePlayerUI({ isPlaying: true });
                     window.api.player.play();
                 });
-                currentAudio.addEventListener('pause', () => {
+                listen('pause', () => {
                     // Ignore pause events if the track just ended (the 'ended' handler takes over)
                     if (currentAudio.ended || !currentAudio.paused || currentAudio.error || !currentAudio.getAttribute('src')) return;
                     if (!AppState.playerState.isPlaying && AppState.playerState.stationLoading) return;
+                    discardPreparedAudio();
+                    preparationKey = null;
                     catalogStarted = false;
                     cancelRecovery();
                     AppState.playerState.isPlaying = false;
                     updatePlayerUI({ isPlaying: false });
                     window.api.player.pause(catalogPosition());
                 });
-                currentAudio.addEventListener('playing', playbackSucceeded);
+                listen('playing', playbackSucceeded);
 
                 // Register OS media key handlers (skip, replay, play, pause)
                 if ('mediaSession' in navigator) {
@@ -5186,7 +5323,7 @@ function initAPIListeners() {
 
             // A new playlist entry may reuse the same audio URL. Start that entry
             // at the beginning, while ordinary state updates preserve position.
-            if (currentAudio.src !== state.audioURL || currentAudioToken !== state.trackToken || state.reloadAudio) {
+            if (warmed || currentAudio.src !== state.audioURL || currentAudioToken !== state.trackToken || state.reloadAudio) {
                 console.log('[UI] Loading new audio source');
                 audioRevision++;
                 cancelRecovery();
@@ -5199,7 +5336,7 @@ function initAPIListeners() {
                 DOM.totalTime.textContent = formatTime(state.duration || 0);
                 syncClassicProgress();
                 catalogStarted = false;
-                currentAudio.src = state.audioURL;
+                if (!warmed) currentAudio.src = state.audioURL;
                 window.visualizer?.setNormalizationTrack?.(state.trackToken);
                 if (state.resumeAt > 0 && state.catalogCanSeek) currentAudio.currentTime = state.resumeAt;
                 if (state.isPlaying !== false) void playAudio();
@@ -5235,7 +5372,10 @@ function initAPIListeners() {
             lastDiscordPosition = 0;
             cancelRecovery();
             currentAudio.pause();
-            currentAudio.src = '';
+            if (state.preparingId) {
+                currentAudio.removeAttribute('src');
+                currentAudio.load();
+            } else currentAudio.src = '';
             window.visualizer?.setNormalizationTrack?.(null);
         }
 
@@ -5333,6 +5473,8 @@ function initAPIListeners() {
             closeStationRemoval(true);
             AppState.isLoading = false;
             AppState.stations = [];
+            discardPreparedAudio();
+            lastHeard = preparationKey = null;
             AppState.playerState = { volume: 50 };
             successfulArtworkSources.clear();
             audioRevision++;
