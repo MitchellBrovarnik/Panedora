@@ -21,6 +21,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
     const shuffleReturnModes = new Map();
     config = { getStationRecency: () => ({}), rememberStationPlayed() {}, forgetStationRecency() {},
         getClassicMiniBounds: () => null, setClassicMiniBounds() {},
+        getWideMiniBounds: () => null, setWideMiniBounds() {},
         getShuffleReturnMode: id => shuffleReturnModes.get(id) ?? null,
         setShuffleReturnMode: (id, mode) => { shuffleReturnModes.set(id, mode); return true; },
         ...config };
@@ -1495,6 +1496,62 @@ test('toggling the mini player sizes the window for the classic or wide layout a
     assert.equal(saved.length, 1, 'The wide mini player never overwrites the classic player\u2019s remembered spot');
     assert.deepEqual(miniMessages(), [{ isMini: true, legacy: true }, { isMini: false, legacy: false },
         { isMini: true, legacy: false }, { isMini: false, legacy: false }]);
+});
+
+test('wide mini returns to its own monitor and width after expanding, switching layouts or restarting', async () => {
+    let legacy = false, wide = null, classic = null;
+    const config = {
+        getLegacyMiniplayer: () => legacy,
+        getWideMiniBounds: () => wide, setWideMiniBounds: value => { wide = { ...value }; },
+        getClassicMiniBounds: () => classic, setClassicMiniBounds: value => { classic = { ...value }; }
+    };
+    const primary = { x: 0, y: 0, width: 1920, height: 1040 };
+    const left = { x: -1600, y: -200, width: 1600, height: 900 };
+    const start = () => {
+        const s = setup(config);
+        s.electron.screen.getDisplayMatching = rect => ({ workArea: rect.x < 0 ? left : primary });
+        return { ...miniWindow(s), s };
+    };
+    const { state, toggle } = start();
+    const full = { ...state.bounds };
+    await toggle();
+    const moved = { x: -1580, y: -180, width: 750, height: 72 };
+    state.bounds = { ...moved };
+    // Expand immediately, before the delayed move/resize save runs.
+    await toggle();
+    assert.deepEqual(state.bounds, full);
+    assert.deepEqual(wide, moved);
+    await toggle();
+    assert.deepEqual(state.bounds, moved);
+    await toggle();
+    legacy = true;
+    await toggle();
+    state.bounds = { x: 150, y: 80, width: 280, height: 500 };
+    await toggle();
+    legacy = false;
+    const reopened = start();
+    await reopened.toggle();
+    assert.deepEqual(reopened.state.bounds, moved);
+    assert.deepEqual(classic, { x: 150, y: 80, width: 280, height: 500 });
+    reopened.s.electron.screen.getDisplayMatching = () => ({ workArea: primary });
+    reopened.s.saveMiniBoundsNow();
+    assert.deepEqual(reopened.state.bounds, { x: 0, y: 0, width: 750, height: 72 });
+    reopened.s.electron.screen.getDisplayMatching = () => ({ workArea: { ...primary, width: 700 } });
+    reopened.s.saveMiniBoundsNow();
+    assert.equal(reopened.state.bounds.width, 700, 'Fits a narrower work area after a scale change');
+    await reopened.toggle();
+    assert.deepEqual(reopened.state.bounds, full);
+});
+
+test('wide mini clamps old dimensions and positions to the available work area', async () => {
+    for (const [width, expected] of [[200, 540], [4000, 900]]) {
+        const s = setup({ getLegacyMiniplayer: () => false,
+            getWideMiniBounds: () => ({ x: 3900, y: 3000, width, height: 600 }) });
+        const { state, toggle } = miniWindow(s);
+        await toggle();
+        assert.deepEqual(state.bounds, { x: 1920 - expected, y: 1008, width: expected, height: 72 });
+        await toggle();
+    }
 });
 
 test('the classic mini player reopens where it was left, kept fully on screen', async () => {

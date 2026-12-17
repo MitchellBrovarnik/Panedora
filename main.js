@@ -12,6 +12,8 @@ const MAX_WINDOW_DIMENSION = Math.floor(0x7fffffff / 10);
 const CLASSIC_MINI_WIDTH = 280;
 // Cover, song details, progress, controls and button row with 12px margins need exactly 500px.
 const CLASSIC_MINI_HEIGHT = 500;
+const WIDE_MINI_MIN_WIDTH = 540;
+const WIDE_MINI_MAX_WIDTH = 900;
 const COMPACT_MINI_HEIGHT = 72;
 
 // Disable GPU caching to prevent 'Access is denied' cache_util_win errors on Windows startup
@@ -195,14 +197,15 @@ function createUIWindow() {
 // ============================================================================
 
 // ----------------------------------------------------------------------------
-// Mini players: stay on screen and remember the classic player's position
+// Mini players: stay on screen and remember each layout independently
 // ----------------------------------------------------------------------------
 
-// Keep the current size and bring the whole window inside the matching display's
-// usable area. Negative coordinates are valid on monitors left of/above primary.
+// Negative coordinates are valid on monitors left of or above the primary.
+// A narrower work area after a scale change can also require a smaller width.
 function fitBoundsToScreen(bounds) {
-    const { width, height } = bounds;
+    const { height } = bounds;
     const area = screen.getDisplayMatching(bounds).workArea;
+    const width = Math.min(bounds.width, Math.max(WIDE_MINI_MIN_WIDTH, area.width));
     return {
         x: Math.min(Math.max(bounds.x, area.x), Math.max(area.x, area.x + area.width - width)),
         y: Math.min(Math.max(bounds.y, area.y), Math.max(area.y, area.y + area.height - height)),
@@ -214,7 +217,7 @@ function keepMiniPlayerOnScreen() {
     if (!isMiniPlayer || !uiWindow || uiWindow.isDestroyed()) return null;
     const bounds = uiWindow.getBounds();
     const fitted = fitBoundsToScreen(bounds);
-    if (fitted.x !== bounds.x || fitted.y !== bounds.y) uiWindow.setBounds(fitted);
+    if (fitted.x !== bounds.x || fitted.y !== bounds.y || fitted.width !== bounds.width) uiWindow.setBounds(fitted);
     return fitted;
 }
 
@@ -226,7 +229,9 @@ function saveMiniBoundsNow() {
     // schedule after this one; the next user move will start its own timer.
     clearTimeout(miniBoundsTimer);
     miniBoundsTimer = null;
-    if (classicMiniActive && bounds) config.setClassicMiniBounds(bounds);
+    if (!bounds) return;
+    if (classicMiniActive) config.setClassicMiniBounds(bounds);
+    else config.setWideMiniBounds(bounds);
 }
 
 // Moving or resizing fires a stream of events; save once things settle.
@@ -282,9 +287,15 @@ function toggleMiniPlayer() {
             }));
             classicMiniActive = true;
         } else {
-            uiWindow.setMinimumSize(540, COMPACT_MINI_HEIGHT);
-            uiWindow.setMaximumSize(900, COMPACT_MINI_HEIGHT);
-            uiWindow.setSize(540, COMPACT_MINI_HEIGHT);
+            uiWindow.setMinimumSize(WIDE_MINI_MIN_WIDTH, COMPACT_MINI_HEIGHT);
+            uiWindow.setMaximumSize(WIDE_MINI_MAX_WIDTH, COMPACT_MINI_HEIGHT);
+            const remembered = config.getWideMiniBounds();
+            if (remembered) {
+                const width = Math.max(WIDE_MINI_MIN_WIDTH, Math.min(WIDE_MINI_MAX_WIDTH, remembered.width));
+                uiWindow.setBounds(fitBoundsToScreen({ ...remembered, width, height: COMPACT_MINI_HEIGHT }));
+            } else {
+                uiWindow.setSize(WIDE_MINI_MIN_WIDTH, COMPACT_MINI_HEIGHT);
+            }
         }
         // Use 'screen-saver' level to stay on top of fullscreen borderless games
         uiWindow.setAlwaysOnTop(true, 'screen-saver');
@@ -1991,6 +2002,9 @@ app.on('second-instance', () => desktopTray?.show());
 
 app.whenReady().then(() => {
     if (!primaryInstance) return;
+    // A display can disappear or change scale while the mini player is open.
+    screen.on('display-removed', scheduleMiniBoundsSave);
+    screen.on('display-metrics-changed', scheduleMiniBoundsSave);
     whatsNew = prepareWhatsNew();
     diagnostics = new Diagnostics(path.join(app.getPath('userData'), 'diagnostics'), {
         version: app.getVersion(), electron: process.versions.electron,

@@ -516,6 +516,9 @@ app.whenReady().then(async () => {
             }
         }
         console.log(`Mini-player resize continuity passed in both directions with volume collapsed/expanded; largest playback movement per 1px resize: ${largestPlaybackStep.toFixed(2)}px.`);
+        // Toggle before the move timer fires to exercise the synchronous save.
+        win.setBounds({ x: 90, y: 55, width: 750, height: 72 });
+        await waitFor(() => win.getBounds().width === 750 && win.getBounds().x === 90, 'wide mini moved and resized');
         await run(`for (const id of ['now-playing-title', 'now-playing-artist']) document.getElementById(id).style.removeProperty('visibility');
             updatePlayerUI(${JSON.stringify(saved)}); window.api.window.toggleMini()`);
         await waitFor(() => !win.webContents.isLoading() && win.getSize()[1] === fullSize[1], 'full-player size restored');
@@ -794,7 +797,8 @@ app.whenReady().then(async () => {
         await run('window.api.window.toggleMini()');
         await waitFor(() => run("document.body.classList.contains('mini-mode')"), 'wide mini player');
         assert.equal(await run("document.body.classList.contains('classic-mini')"), false);
-        assert.deepEqual(win.getSize(), [540, 72]);
+        assert.deepEqual(win.getBounds(), { x: 90, y: 55, width: 750, height: 72 },
+            'The wide player retains its own position and width across classic mini sessions');
         await run(`window.api.window.toggleMini(); applyBgEffect(${JSON.stringify(savedEffect)}); updatePlayerUI(${JSON.stringify(saved)})`);
         await waitFor(() => !win.webContents.isLoading() && win.getSize()[1] === fullSize[1], 'full-player size restored again');
         console.log('Classic mini player passed: opt-in setting, fixed 280x' + minHeight + ' compact size, 256px cover with 12px margins, frosted centered 12pt artist/track/album box, full-player progress bar, centered controls, enlarged thumbs/history/volume row, history view, background visualizer canvas, and return to the resizable full and wide mini players.');
@@ -984,12 +988,11 @@ app.whenReady().then(async () => {
                     return bounds.x === expectedX && bounds.y === expectedY;
                 }, `${legacy ? 'classic' : 'wide'} mini player returns fully on screen`);
                 assert.deepEqual(win.getSize(), size, 'Position correction never changes player size');
-                if (legacy) {
-                    await waitFor(() => {
-                        const saved = require('../config').getClassicMiniBounds();
-                        return saved?.x === expectedX && saved?.y === expectedY;
-                    }, 'corrected classic position saved');
-                }
+                await waitFor(() => {
+                    const settings = require('../config');
+                    const saved = legacy ? settings.getClassicMiniBounds() : settings.getWideMiniBounds();
+                    return saved?.x === expectedX && saved?.y === expectedY && saved?.width === size[0];
+                }, 'corrected mini position and width saved');
             }
             await capture(legacy ? 'classic-mini-on-screen' : 'wide-mini-on-screen');
             await run('window.api.window.toggleMini()');
@@ -997,7 +1000,7 @@ app.whenReady().then(async () => {
             assert.deepEqual(win.getBounds(), fullBounds, 'The full player restores its original position and size');
         }
         await run('window.api.settings.setLegacyMiniplayer(false)');
-        console.log('Mini-player screen edges passed: both layouts return inside all four work-area edges without resizing; classic positions saved after correction, full bounds restored.');
+        console.log('Mini-player screen edges passed: both layouts return inside all four work-area edges without resizing; both positions saved after correction, full bounds restored.');
     }
 
     async function exerciseQueuedPlayback() {

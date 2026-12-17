@@ -83,7 +83,7 @@ Pandora determines [subscription and playback availability](https://developer.pa
 
 ![Wide mini player with artwork, ratings, transport and volume controls](docs/assets/mini-wide.png)
 
-Click **Mini Player** to keep a floating controller above your work. For a taller, artwork-first window, enable **Use legacy miniplayer** in **Settings → General** before opening it again.
+Click **Mini Player** to keep a floating controller above your work. For a taller, artwork-first window, enable **Use legacy miniplayer** in **Settings → General** before opening it again. Each mini player remembers where you left it, including on a second monitor. The wide player also remembers its width.
 
 Press **F11** for fullscreen. Choose **Cinematic** for a clock and large artwork or **Cinematic with Lyrics** for a side-by-side view. Search and switch stations without leaving fullscreen. **Esc** closes the current panel, then exits fullscreen.
 
