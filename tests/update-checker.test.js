@@ -1,6 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { UpdateChecker, RELEASE_API, parseVersion, isNewerRelease } = require('../update-checker');
+const { UpdateChecker, RELEASE_API, DOWNLOAD_URL, parseVersion, isNewerRelease } = require('../update-checker');
+
+test('electron-builder and the in-app update checker use the same GitHub repository', () => {
+    const repo = require('../package.json').repository.replace(/^github:/, '');
+    assert.equal(RELEASE_API, `https://api.github.com/repos/${repo}/releases/latest`);
+    assert.equal(DOWNLOAD_URL, `https://github.com/${repo}/releases/latest`);
+});
 
 const release = (extra = {}) => ({
     tag_name: 'v1.2.0', draft: false, prerelease: false,
