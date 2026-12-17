@@ -2204,6 +2204,27 @@ test('mix editing rejects invalid station selections and imports only known ids'
     assert.deepEqual(Array.from(await s.handlers.get('MIX:IMPORT')(event)),['station-1']);
 });
 
+test('the playback source follows the selected recording even after the queue empties', async () => {
+    const s = catalogPlayer();
+    const source = () => s.getCurrentState().onDemandSource;
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    assert.equal(source(), 'song');
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().queue.length, 0);
+    assert.equal(source(), 'queue');
+    await s.command('pause', s.position(10));
+    await s.command('play');
+    assert.equal(source(), 'queue');
+    await s.select('album:AL:1');
+    await s.command('next', s.position(10));
+    assert.equal(source(), 'album');
+    await s.select('catalog-track:TR:22');
+    assert.equal(source(), 'song');
+    await s.playStation('station-1');
+    assert.equal(source(), null);
+});
+
 test('Premium queue edits keep playback intact and advance once per natural end before after-playback', async () => {
     const s = catalogPlayer();
     const queue = (action, id) => s.handlers.get('CONTENT:QUEUE')({ sender: s.window.webContents }, action, { id, title: id });

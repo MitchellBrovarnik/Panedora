@@ -408,6 +408,7 @@ function getCurrentState() {
         stationId: currentStation?.stationId || null,
         playbackGeneration,
         onDemand: !!catalogSession,
+        onDemandSource: catalogSession?.source ?? null,
         catalogCanSeek: !!track?.interactions?.includes('SEEK'),
         ...queueState(),
         isShuffle: !!activeMix || isShuffleStation(currentStation),
@@ -885,7 +886,11 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
             id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation)
         });
         if (queued && songQueue.includes(queued)) songQueue.splice(songQueue.indexOf(queued), 1);
-        catalogSession = { selection, position, elapsed: resumeAt, finished: false, returnStation };
+        // The playing item has already left the queue. Keep its origin across
+        // pause, resume and stream refresh until a new selection succeeds.
+        const source = action !== 'select' ? previous.source
+            : queued ? 'queue' : id.startsWith('AL:') ? 'album' : 'song';
+        catalogSession = { selection, source, position, elapsed: resumeAt, finished: false, returnStation };
         activeMix = null;
         currentStation = null;
         currentPlaylist = [track];

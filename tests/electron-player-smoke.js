@@ -1777,6 +1777,20 @@ app.whenReady().then(async () => {
     await waitFor(() => run("!!document.getElementById('radio-mix')"), 'New Home (Beta) mix picker');
     assert.equal(await run("document.querySelector('.radio-feature h1').textContent"), 'Shuffle Stations');
     assert.equal(await run(`(() => {
+        const original = AppState.currentTheme || 'midnight';
+        const card = document.querySelector('.radio-feature');
+        const sleeve = card.querySelector('.radio-sleeve');
+        try {
+            applyTheme('midnight');
+            const background = getComputedStyle(card).backgroundImage;
+            applyTheme('ocean');
+            return background !== getComputedStyle(card).backgroundImage &&
+                card.querySelector('.radio-sleeve') === sleeve && !card.querySelector('.radio-wash');
+        } finally {
+            applyTheme(original);
+        }
+    })()`), true, 'The New Home card follows the theme while keeping the same sleeve');
+    assert.equal(await run(`(() => {
         const sleeve = document.querySelector('.radio-sleeve');
         const playing = AppState.playerState.isPlaying;
         updatePlayerUI({ isPlaying: !playing });
