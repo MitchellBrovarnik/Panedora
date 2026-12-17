@@ -14,7 +14,7 @@ test('record only opt-in metadata, isolate plays and exclude pauses and jumps', 
     const h = Object.assign(Object.create(ListeningHistory.prototype), {
         days:'off', write:async run => run({put:row => saved.push(row)}), changed() {}
     });
-    const s = { track:'Alice', artist:'PEGGY', trackToken:'private', audioURL:'private', stationName:'My Radio' };
+    const s = { track:'Alice', artist:'PEGGY', catalogId:'TR:12', trackToken:'private', audioURL:'private', stationName:'My Radio' };
     h.sample(s, 0, 0);
     assert.equal(saved.length,0);
     h.days = 'forever';
@@ -23,12 +23,64 @@ test('record only opt-in metadata, isolate plays and exclude pauses and jumps', 
     h.interrupt();
     h.sample(s, 230, 8000);
     h.sample(s, 232, 10000);
-    h.sample({...s, trackToken:'another'}, 0, 11000);
+    h.sample({...s, trackToken:'another', catalogId:'private'}, 0, 11000);
+    assert.equal(saved[0].catalogId, 'TR:12');
+    assert.equal(saved.at(-1).catalogId, undefined);
     assert.equal(saved.at(-2).seconds,5);
     assert.notEqual(saved.at(-2).id, saved.at(-1).id);
     assert.ok(historyMatches(saved[0], 'peggy', 'radio'));
     assert.ok(!historyMatches(saved[0], 'peggy', 'shuffle'));
     assert.ok(!JSON.stringify(saved).includes('private'));
+});
+
+test('Smarter Shuffle reads only enabled, recent History and sends minimal recording metadata', async () => {
+    const now = Date.now();
+    const rows = [
+        { started: now - 1, title: 'Song', artist: 'Band', album: 'Private', catalogId: 'TR:72' },
+        { started: now - 2, title: 'Older entry', artist: 'Band', station: 'Private', feedback: 'thumbUp' },
+        { started: now - 8 * 3600000, title: 'Expired', artist: 'Band' }
+    ];
+    let reads = 0;
+    const snapshots = [];
+    const h = Object.assign(Object.create(ListeningHistory.prototype), {
+        days: 'off', recentRevision: 0,
+        onRecent: data => snapshots.push(structuredClone(data)),
+        scan: async visit => {
+            reads++;
+            for (const row of rows) if (visit(row) === false) return;
+            assert.fail('stop scanning at the first expired play');
+        }
+    });
+    await h.refreshRecent();
+    assert.equal(reads, 0);
+    assert.deepEqual(snapshots.pop(), []);
+    h.days = 'forever';
+    await h.refreshRecent();
+    assert.deepEqual(snapshots.pop(), [
+        { catalogId: 'TR:72', started: now - 1 },
+        { artist: 'Band', title: 'Older entry', started: now - 2 }
+    ]);
+});
+
+test('a delayed History scan cannot undo Clear history, turning History off or signing out', async () => {
+    for (const action of ['clear', 'off', 'close']) {
+        const snapshots = [];
+        let finish;
+        const h = Object.assign(Object.create(ListeningHistory.prototype), {
+            days: 'forever', recentRevision: 0, write: async () => {}, db: { close() {} },
+            onRecent: rows => snapshots.push(structuredClone(rows)),
+            scan: visit => new Promise(resolve => {
+                visit({ started: Date.now() - 1000, catalogId: 'TR:42' });
+                finish = resolve;
+            })
+        });
+        const pending = h.refreshRecent();
+        if (action === 'off') { h.days = 'off'; await h.refreshRecent(); }
+        else await h[action]();
+        finish();
+        await pending;
+        assert.deepEqual(snapshots, action === 'close' ? [] : [[]]);
+    }
 });
 
 test('Wrapped separates years, ignores short skips in charts, and finds new artists', () => {

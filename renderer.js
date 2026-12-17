@@ -709,7 +709,7 @@ async function editLocalMix(fresh = false) {
           <div class="mix-options"></div>
           <details class="mix-smart">
             <summary>Smarter Shuffle <span></span></summary>
-            <label><input type="checkbox" id="mix-recent">Avoid repeats for 8 hours <small>This session</small></label>
+            <label><input type="checkbox" id="mix-recent">Avoid repeats for 8 hours <small>${archive && archive.days !== 'off' ? 'Uses saved History' : 'This session'}</small></label>
             <label><input type="checkbox" id="mix-unrated">Prefer unthumbed songs <small>Per station</small></label>
             <label><input type="checkbox" id="mix-preload">Preload next station <small>Experimental</small></label>
           </details></section>
@@ -4570,7 +4570,10 @@ function initAPIListeners() {
         if (archive) void archive.close().catch(archiveError);
         archive = null;
         if (status.isLoggedIn && status.historyKey && window.indexedDB) {
-            try { archive = new ListeningHistory(status.historyKey, () => {}, archiveError); }
+            try {
+                archive = new ListeningHistory(status.historyKey, () => {}, archiveError,
+                    rows => window.api.player.shuffleHistory(status.historySession, rows));
+            }
             catch { archiveError(); }
         }
         document.querySelector('[data-page="history"]').hidden = !archive;

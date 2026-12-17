@@ -1,5 +1,6 @@
-// Only song identifiers and timestamps live here. No URLs, account data or disk cache.
+// Session plays and the current login's History snapshot stay in memory.
 const WINDOW_MS = 8 * 60 * 60 * 1000;
+const MAX_RECENT = 2000;
 const OPTION_KEYS = ['avoidRecent', 'preferUnrated', 'preload'];
 
 function validOptions(value) {
@@ -12,14 +13,24 @@ function options(value) {
     return enabled.length ? { smart: Object.fromEntries(enabled.map(key => [key, true])) } : {};
 }
 
+// A trackToken identifies a particular play and must never enter saved History.
+function recordingId(track) {
+    if (!track) return null;
+    const id = [track.catalogId, track.pandoraId, track.musicId]
+        .find(value => typeof value === 'string' && /^(TR:|S)\d{1,20}$/.test(value));
+    return id ? id.replace(/^S/, 'TR:') : null;
+}
+
+function titleKey(artist, title) {
+    if (typeof artist !== 'string' || !artist.trim() || typeof title !== 'string' || !title.trim()) return null;
+    return JSON.stringify([artist.trim().toLowerCase(), title.trim().toLowerCase()]);
+}
+
 function songKey(track) {
-    // A trackToken identifies a particular play and can change between stations.
-    const id = [track.catalogId, track.pandoraId, track.musicId].find(value => /^(TR:|S)\d+$/.test(value));
-    if (id) return String(id).replace(/^S/, 'TR:');
+    const id = recordingId(track);
+    if (id) return id;
     if (track.musicId) return 'music:' + track.musicId;
-    if (typeof track.artistName !== 'string' || !track.artistName.trim() ||
-        typeof track.songTitle !== 'string' || !track.songTitle.trim()) return null;
-    return JSON.stringify([track.artistName, track.songTitle].map(s => s.trim().toLowerCase()));
+    return titleKey(track.artistName, track.songTitle);
 }
 
 function isSong(track) {
@@ -37,10 +48,33 @@ function thumbPenalty(track) {
 class RecentSongs {
     constructor() {
         this.played = new Map();
+        this.saved = new Map();
     }
 
     clear() {
         this.played.clear();
+        this.saved.clear();
+    }
+
+    // Replace only the archive. Turning History off must preserve this session's plays.
+    restoreHistory(rows, now = Date.now()) {
+        if (!Array.isArray(rows) || rows.length > MAX_RECENT) return false;
+        this.saved.clear();
+        for (const row of rows) {
+            if (!Number.isSafeInteger(row?.started) || row.started <= now - WINDOW_MS || row.started > now) continue;
+            const key = recordingId(row) || (row.artist?.length <= 512 && row.title?.length <= 512
+                ? titleKey(row.artist, row.title) : null);
+            if (key) this.saved.set(key, Math.max(row.started, this.saved.get(key) ?? -Infinity));
+        }
+        return true;
+    }
+
+    isRecent(track, now) {
+        const key = songKey(track);
+        const cutoff = now - WINDOW_MS;
+        // Older archive rows only have artist and title, even for tracks with a catalog ID.
+        return this.played.get(key) > cutoff || this.saved.get(key) > cutoff ||
+            (this.saved.size > 0 && this.saved.get(titleKey(track.artistName, track.songTitle)) > cutoff);
     }
 
     remember(track, now = Date.now()) {
@@ -49,7 +83,7 @@ class RecentSongs {
         this.played.delete(key);
         this.played.set(key, now);
         for (const [id, time] of this.played) {
-            if (time > now - WINDOW_MS && this.played.size <= 2000) break;
+            if (time > now - WINDOW_MS && this.played.size <= MAX_RECENT) break;
             this.played.delete(id);
         }
     }
@@ -61,7 +95,7 @@ class RecentSongs {
         let best = start, lowest = Infinity;
         for (let i = start; i < tracks.length && isSong(tracks[i]); i++) {
             const song = tracks[i];
-            const recentlyPlayed = smart.avoidRecent && this.played.get(songKey(song)) > now - WINDOW_MS;
+            const recentlyPlayed = smart.avoidRecent && this.isRecent(song, now);
             const penalty = (recentlyPlayed ? 3 : 0) + (smart.preferUnrated ? thumbPenalty(song) : 0);
             if (penalty < lowest) {
                 best = i;
@@ -78,4 +112,4 @@ class RecentSongs {
     }
 }
 
-module.exports = { validOptions, options, isSong, RecentSongs };
+module.exports = { validOptions, options, isSong, recordingId, RecentSongs };

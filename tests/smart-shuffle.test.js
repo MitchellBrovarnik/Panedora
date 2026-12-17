@@ -30,6 +30,37 @@ test('the same recording on another station stays recent for exactly eight hours
     assert.equal(recent.pick(tracks, 0, both), 0);
 });
 
+test('restoring History preserves the original eight-hour boundary, including across stations', () => {
+    const recent = new RecentSongs();
+    const now = 100000000, cutoff = now - 8 * 3600000;
+    const tracks = [{ ...song(42, 0, 'other-station'), pandoraId: undefined, musicId: 'S42' }, song(43, 0)];
+    assert.equal(recent.restoreHistory([
+        { catalogId: 'TR:42', started: cutoff + 1000 }, { catalogId: 'TR:42', started: cutoff + 500 },
+        { catalogId: 'TR:43', started: cutoff }, { catalogId: 'TR:43', started: now + 1 }, null
+    ], now), true);
+    assert.equal(recent.pick(tracks, 0, avoid, now + 999), 1);
+    assert.equal(recent.pick(tracks, 0, avoid, now + 1000), 0);
+    assert.equal(recent.pick(tracks, 0, prefer, now), 0, 'mixes can still opt out of repeat avoidance');
+    assert.equal(recent.restoreHistory(Array(2001), now), false);
+    assert.equal(recent.restoreHistory({}, now), false);
+    assert.equal(recent.pick(tracks, 0, avoid, now), 1);
+});
+
+test('older History rows use artist and title while distinct catalog recordings stay separate', () => {
+    const recent = new RecentSongs();
+    const tracks = [song(1, 0), song(2, 0)];
+    const legacy = { artist: ' ARTIST ', title: 'song 1 ', started: Date.now() };
+    recent.restoreHistory([legacy]);
+    assert.equal(recent.pick(tracks, 0, avoid), 1);
+    recent.restoreHistory([{ ...legacy, catalogId: 'TR:3' }]);
+    assert.equal(recent.pick(tracks, 0, avoid), 0);
+    recent.remember(tracks[0]);
+    recent.restoreHistory([]);
+    assert.equal(recent.pick(tracks, 0, avoid), 1, 'switching off saved History keeps session plays');
+    recent.clear();
+    assert.equal(recent.pick(tracks, 0, avoid), 0);
+});
+
 test('songs without stable IDs use artist and title, never a shared track token by itself', () => {
     const recent = new RecentSongs();
     recent.remember({ artistName: ' Artist ', songTitle: 'Song 1' });

@@ -1673,7 +1673,9 @@ app.whenReady().then(async () => {
         const starts = () => calls.filter(c => c.path.endsWith('/trackStarted'));
         const config = require('../config');
         const saved = config.getLocalMix();
+        await run("archive.configure('30')");
         await run('editLocalMix(true)');
+        assert.equal(await run("document.querySelector('#mix-recent').closest('label').querySelector('small').textContent"), 'Uses saved History');
         await run(`document.querySelector('.mix-smart').open = true;
             for (const key of ['recent', 'unrated', 'preload']) document.getElementById('mix-' + key).click();
             document.querySelector('.mix-options input[value="fixture-station"]').click();
@@ -1703,9 +1705,26 @@ app.whenReady().then(async () => {
         assert.equal(audioRequests.includes('/rated-up.wav'), false);
         assert.equal(audioRequests.includes('/rated-down.wav'), false);
         await run('delete window.warmedAudio');
+
+        // End the session and discard the in-memory list. A new token and title
+        // for the same recording should still match the local IndexedDB entry.
+        await run('window.api.auth.logout()');
+        await waitFor(() => run('!AppState.isLoggedIn && !archive'), 'History closed on sign-out');
+        assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
+        stressTracks = [{ ...sample(701, 0, 'returning'), songTitle: 'Renamed song' }, sample(705, 0, 'fresh')];
+        await run('window.api.content.playShuffle()');
+        await waitFor(() => run("AppState.playerState.trackToken === 'fresh'"), 'saved play avoided after signing back in');
+        await run("archive.configure('off')");
+        await run('window.api.content.playShuffle()');
+        await waitFor(() => run("AppState.playerState.trackToken === 'returning'"), 'turning off History drops the saved play');
+        await run('archive.clear()');
         config.setLocalMix(saved);
         stressTracks = freshTracks = null;
-        console.log('Smarter Shuffle passed: skipped repeat and rated candidates, reused the preloaded audio and retained the audio graph.');
+        // Sign-out also clears Pandora's remembered Shuffle station. Play it again
+        // so the following collection refresh checks start in the same state.
+        await run('window.api.content.playShuffle()');
+        assert.equal(await run('AppState.playerState.stationId'), 'fixture-shuffle');
+        console.log('Smarter Shuffle passed: saved History across sign-in, session-only fallback, rating preferences and preloaded audio handoff.');
     }
 
     await run("window.api.content.playItem({type:'station', id:'fixture-station'})");

@@ -57,6 +57,7 @@ let accountRevision = 0;
 let currentStation = null;
 let activeMix = null;
 const recentSongs = new SmartShuffle.RecentSongs();
+let historySession = null;
 let mixPreparation = null;
 let preparationId = 0;
 const MIX_PRELOAD_TTL = 35000;
@@ -355,9 +356,15 @@ function sendToUI(channel, data) {
     }
 }
 
+function resetShuffleHistory() {
+    historySession?.finish();
+    historySession = null;
+    recentSongs.clear();
+}
+
 function sendLoginStatus(isLoggedIn, account) {
     cancelMixPreparation();
-    recentSongs.clear();
+    resetShuffleHistory();
     accountRevision++;
     currentStations = [];
     if (!isLoggedIn) {
@@ -373,8 +380,17 @@ function sendLoginStatus(isLoggedIn, account) {
     if (isLoggedIn) status.appVersion = app.getVersion();
     if (isLoggedIn && api?.hasPremiumAccess?.()) status.premium = true;
     if (isLoggedIn && whatsNew) status.whatsNew = { ...whatsNew };
-    if (isLoggedIn && account) status.historyKey = require('node:crypto').createHash('sha256')
-        .update(String(account).trim().toLowerCase()).digest('hex');
+    if (isLoggedIn && account) {
+        status.historyKey = require('node:crypto').createHash('sha256')
+            .update(String(account).trim().toLowerCase()).digest('hex');
+        status.historySession = accountRevision;
+        // Read IndexedDB in parallel with the station list. A slow or unavailable
+        // archive must never hold up playback indefinitely.
+        const { promise, resolve } = Promise.withResolvers();
+        const timer = setTimeout(resolve, 1000);
+        timer.unref?.();
+        historySession = { id: accountRevision, ready: promise, finish() { clearTimeout(timer); resolve(); } };
+    }
     sendToUI('UI:LOGIN_STATUS', status);
 }
 
@@ -412,6 +428,7 @@ function getCurrentState() {
 
     return {
         track: track?.songTitle || null,
+        catalogId: SmartShuffle.recordingId(track),
         artist: track?.artistName || null,
         album: track?.albumTitle || null,
         stationName: currentStation?.name || null,
@@ -1156,6 +1173,9 @@ async function playStation(stationId, startingAtTrackId = null, mix = null, prep
     currentTrackIndex = 0;
     sendPlayerState({ ...getCurrentState(), preparingId: prepared?.id });
     const result = await getStationPlaylist(stationId, generation, { start: true, startingAtTrackId, prepared });
+    if (mix?.smart?.avoidRecent && historySession && generation === playbackGeneration) {
+        await historySession.ready;
+    }
     if (generation !== playbackGeneration) return getCurrentState();
     stationLoading = false;
     if (result.streamConflict) {
@@ -1721,7 +1741,7 @@ ipcMain.handle('AUTH:LOGIN', async (event, { username, password }) => {
 // Logout
 ipcMain.handle('AUTH:LOGOUT', async () => {
     cancelMixPreparation();
-    recentSongs.clear();
+    resetShuffleHistory();
     accountRevision++;
     currentStations = [];
     playbackGeneration++;
@@ -1771,6 +1791,12 @@ ipcMain.handle('PLAYER:MIX_BUFFER', (event, id, ready) => {
     if (!isAppRenderer(event) || !slot?.tracks || slot.id !== id || typeof ready !== 'boolean') return;
     if (!ready || !preparationCurrent(slot)) cancelMixPreparation();
     else slot.ready = true;
+});
+ipcMain.handle('PLAYER:SHUFFLE_HISTORY', (event, session, rows) => {
+    if (!isAppRenderer(event) || !historySession || session !== historySession.id ||
+        !recentSongs.restoreHistory(rows)) return false;
+    historySession.finish();
+    return true;
 });
 ipcMain.handle('PLAYER:HEARD', (event, expected) => {
     if (!isAppRenderer(event) || !expected?.trackToken || !matchesCurrentTrack(expected) ||

@@ -2739,6 +2739,79 @@ test('smart preferences still select songs with preloading off and no repeat his
     assert.equal(s.getCurrentState().trackToken, 'same');
 });
 
+test('the first mix waits for its own History and rejects stale or foreign replies', async () => {
+    const saved = { mode: 'custom', ids: ['station-1', 'station-2'], smart: { avoidRecent: true, preload: true } };
+    const s = setup({ getLocalMix: () => saved, getRememberedShuffle: () => null });
+    const invoke = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
+    s.api.login = async () => ({ success: true });
+    s.api.getStations = async () => saved.ids.map(stationId => ({ stationId }));
+    const login = async username => {
+        assert.equal((await invoke('AUTH:LOGIN', { username, password: 'fixture' })).success, true);
+        return s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data;
+    };
+    s.api.getPlaylist = async () => ({ tracks: [
+        { ...track(0, 'repeat'), musicId: 'S1' }, { ...track(0, 'new'), pandoraId: 'TR:2' }
+    ] });
+    const rows = [{ catalogId: 'TR:1', started: Date.now() - 3600000 }];
+    const first = await login('first@example.invalid');
+    const starting = invoke('CONTENT:PLAY_SHUFFLE');
+    await tick();
+    assert.equal(s.started.length, 0, 'an immediate start must not outrun a pending IndexedDB read');
+    assert.equal(s.handlers.get('PLAYER:SHUFFLE_HISTORY')({ sender: {} }, first.historySession, rows), false);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), true);
+    await starting;
+    const state = s.getCurrentState();
+    assert.equal(state.trackToken, 'new');
+    assert.equal(state.catalogId, 'TR:2');
+    const next = await invoke('PLAYER:PREPARE_MIX', { trackToken: state.trackToken,
+        playbackGeneration: state.playbackGeneration, remaining: 19 });
+    assert.equal(next.trackToken, 'new', 'preloading applies the same restored History');
+    await invoke('AUTH:LOGOUT');
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), false);
+    const second = await login('second@example.invalid');
+    assert.notEqual(first.historyKey, second.historyKey);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', second.historySession, []), true);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), false);
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    assert.equal(s.getCurrentState().trackToken, 'repeat');
+    await invoke('AUTH:LOGOUT');
+    const returned = await login('FIRST@example.invalid');
+    assert.equal(returned.historyKey, first.historyKey);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), false);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', returned.historySession, rows), true);
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    assert.equal(s.getCurrentState().trackToken, 'new');
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', returned.historySession, []), true);
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    assert.equal(s.getCurrentState().trackToken, 'repeat', 'clearing History drops previous sessions immediately');
+});
+
+test('a stalled History read cannot block playback and a late result can help the next turn', async () => {
+    let deadline;
+    const s = setup({
+        getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'], smart: { avoidRecent: true } }),
+        getRememberedShuffle: () => null
+    }, {
+        setTimeout(fn, delay) { if (delay === 1000) deadline = fn; return 1; },
+        clearTimeout() {}
+    });
+    s.api.login = async () => ({ success: true });
+    s.api.getStations = async () => [{ stationId: 'station-1' }, { stationId: 'station-2' }];
+    s.api.getPlaylist = async () => ({ tracks: [ { ...track(0, 'old'), musicId: 'S1' }, track(0, 'new') ] });
+    const invoke = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
+    await invoke('AUTH:LOGIN', { username: 'fixture@example.invalid', password: 'fixture' });
+    const starting = invoke('CONTENT:PLAY_SHUFFLE');
+    await tick();
+    deadline();
+    await starting;
+    assert.equal(s.getCurrentState().trackToken, 'old');
+    const { historySession } = s.messages.find(m => m.name === 'UI:LOGIN_STATUS').data;
+    invoke('PLAYER:SHUFFLE_HISTORY', historySession, [{ catalogId: 'TR:1', started: Date.now() }]);
+    assert.equal(s.getCurrentState().trackToken, 'old', 'never interrupt a playing song');
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'new');
+});
+
 test('mix input rejects unrecognized smart options and preserves preferences per saved preset', async () => {
     let saved;
     const s = setup({ setLocalMix(value) { saved = value; return true; } });
