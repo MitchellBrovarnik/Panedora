@@ -101,8 +101,92 @@ test('station recency survives restart, stays account-specific and forgets remov
     restarted.rememberStationPlayed('other-station', '2026-10-07T22:00:00.000Z');
     assert.deepEqual(Object.keys(reopen().getStationRecency()), ['other-station']);
     restarted.clearAll();
-    restarted.setCredentials('other@example.invalid', 'fixture-password');
     assert.equal(Object.keys(reopen().getStationRecency()).length, 0);
+    restarted.setCredentials('other@example.invalid', 'fixture-password');
+    assert.deepEqual(Object.keys(reopen().getStationRecency()), ['other-station']);
+    restarted.setCredentials('listener@example.invalid', 'fixture-password');
+    assert.deepEqual(Object.keys(reopen().getStationRecency()), ['station-1']);
+});
+
+test('sign-out preserves station dates and playback preferences only for the same listener', t => {
+    const reopen = setup(t);
+    const cfg = reopen();
+    const morning = '2026-10-07T08:00:00.000Z';
+    const night = '2026-10-07T22:00:00.000Z';
+    cfg.setCredentials('One@Example.invalid', 'fixture');
+    assert.equal(cfg.setAfterPlayback('return'), true);
+    cfg.rememberStationPlayed('shared', morning);
+    cfg.setShuffleReturnMode('shared', 5);
+    cfg.clearAll();
+    const signedOut = reopen();
+    assert.equal(signedOut.getAfterPlayback(), 'stop');
+    assert.equal(signedOut.setAfterPlayback('radio'), false);
+    signedOut.rememberStationPlayed('shared', night);
+    assert.deepEqual(Object.keys(signedOut.getStationRecency()), []);
+    signedOut.setCredentials('two@example.invalid', 'fixture');
+    assert.equal(signedOut.getAfterPlayback(), 'stop');
+    assert.deepEqual(Object.keys(signedOut.getStationRecency()), []);
+    signedOut.rememberStationPlayed('shared', night);
+    assert.equal(signedOut.setAfterPlayback('radio'), true);
+    signedOut.clearAll();
+    assert.doesNotMatch(fs.readFileSync(reopen.file, 'utf8'), /@example\.invalid|fixture/i);
+    const again = reopen();
+    again.setCredentials(' one@example.invalid ', 'new-password');
+    assert.equal(again.getAfterPlayback(), 'return');
+    assert.equal(again.getStationRecency().shared, morning);
+    assert.equal(again.getShuffleReturnMode('shared'), null);
+    assert.equal(again.setAfterPlayback('invalid'), false);
+    assert.equal(again.getAfterPlayback(), 'return');
+    assert.equal(again.setAfterPlayback('stop'), true);
+    again.forgetStationRecency('shared');
+    again.clearAll();
+    again.setCredentials('two@example.invalid', 'fixture');
+    assert.equal(again.getAfterPlayback(), 'radio');
+    assert.equal(again.getStationRecency().shared, night);
+    again.setCredentials('one@example.invalid', 'fixture');
+    assert.equal(reopen().getAfterPlayback(), 'stop');
+    assert.deepEqual(Object.keys(reopen().getStationRecency()), []);
+});
+
+test('upgrade keeps legacy playback fields under their recorded owners even on first sign-out', t => {
+    const reopen = setup(t);
+    const time = '2026-10-07T20:00:00.000Z';
+    fs.writeFileSync(reopen.file, JSON.stringify({
+        credentials: { email: 'new@example.invalid' },
+        afterPlayback: { account: 'One@example.invalid', choice: 'radio' },
+        stationRecency: { account: 'two@example.invalid', playedAt: { A: time, B: 'bad date' } }
+    }));
+    const cfg = reopen();
+    assert.equal(cfg.getAfterPlayback(), 'stop');
+    assert.deepEqual(Object.keys(cfg.getStationRecency()), []);
+    cfg.clearAll();
+    assert.doesNotMatch(fs.readFileSync(reopen.file, 'utf8'), /@example\.invalid/i);
+    const next = reopen();
+    next.setCredentials('one@example.invalid', 'fixture');
+    assert.equal(next.getAfterPlayback(), 'radio');
+    assert.deepEqual(Object.keys(next.getStationRecency()), []);
+    next.setCredentials('two@example.invalid', 'fixture');
+    assert.equal(next.getAfterPlayback(), 'stop');
+    assert.deepEqual({ ...next.getStationRecency() }, { A: time });
+});
+
+test('both legacy playback fields migrate together without losing later edits', t => {
+    const reopen = setup(t);
+    const account = 'test@example.invalid';
+    const time = '2026-10-07T20:00:00.000Z';
+    fs.writeFileSync(reopen.file, JSON.stringify({
+        credentials: { email: account }, afterPlayback: { account, choice: 'return' },
+        stationRecency: { account, playedAt: { A: time } }
+    }));
+    const cfg = reopen();
+    assert.equal(cfg.getAfterPlayback(), 'return');
+    assert.deepEqual({ ...cfg.getStationRecency() }, { A: time });
+    cfg.rememberStationPlayed('B', time);
+    cfg.clearAll();
+    const next = reopen();
+    next.setCredentials(account, 'fixture');
+    assert.equal(next.getAfterPlayback(), 'return');
+    assert.deepEqual({ ...next.getStationRecency() }, { A: time, B: time });
 });
 
 test('sign-out keeps local mixes and the active preset but clears login data', t => {
