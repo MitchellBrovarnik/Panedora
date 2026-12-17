@@ -113,3 +113,18 @@ test('the classic mini player\u2019s position is remembered, validated and indep
     fs.writeFileSync(reopen.file, JSON.stringify({ classicMiniBounds: { x: 1, y: 2, width: 'wide', height: 5 } }));
     assert.equal(reopen().getClassicMiniBounds(), null, 'A corrupt stored value is ignored');
 });
+
+test('wide and classic mini bounds persist separately and invalid wide bounds are ignored', t => {
+    const reopen = setup(t);
+    const wide = { x: -1480, y: -10, width: 793, height: 72 };
+    const classic = { x: 35, y: 220, width: 280, height: 500 };
+    assert.equal(reopen().getWideMiniBounds(), null);
+    reopen().setWideMiniBounds(wide);
+    reopen().setClassicMiniBounds(classic);
+    reopen().clearAll();
+    assert.deepEqual({ ...reopen().getWideMiniBounds() }, wide);
+    assert.deepEqual({ ...reopen().getClassicMiniBounds() }, classic);
+    reopen().setWideMiniBounds({ ...wide, width: -1 });
+    assert.equal(reopen().getWideMiniBounds(), null);
+    assert.deepEqual({ ...reopen().getClassicMiniBounds() }, classic);
+});
