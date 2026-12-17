@@ -1,6 +1,8 @@
 # Website demo
 
-The preview uses the desktop HTML, styles, components, and visualizer. `demo.js` supplies fictional stations and an in-memory player; it does not initialize the desktop API listeners or create audio.
+The preview uses the desktop HTML, Classic Home, styles, components, and visualizer. `demo.js` supplies fictional music and an in-memory player. The preview has no login, Pandora requests or audio.
+
+Search for Northbound to browse an artist, try a song, play an album in order or start radio. In Library, choose Edit mix and switch to Custom. Copy sample mix picks up to three stations. Save keeps the current playback going, while Save and play starts the new selection. Reloading or choosing Reset clears all sample choices.
 
 After changing the app UI or the demo adapter, run `npm run build:site-demo` and commit the regenerated `index.html`, `app.js`, and `app.css` here. The source check in `tests/site-demo.test.js` catches stale generated files.
 

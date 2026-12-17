@@ -7,7 +7,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="-1">
     <title>Panedora — Pandora, on your desktop</title>
-    <meta name="description" content="An unofficial Pandora desktop app for Windows, macOS, and Linux. Mini-players, station tuning, lyrics, themes, and optional Discord Rich Presence. Pandora Plus or Premium required.">
+    <meta name="description" content="Listen to Pandora stations on Windows, macOS and Linux with Plus or Premium. Play eligible songs and albums on demand with Premium. Try the silent demo.">
     <link rel="canonical" href="https://panedora.app/">
     <meta property="og:title" content="Panedora — Pandora, on your desktop">
     <meta property="og:description" content="Keep your stations close with mini-players, lyrics, themes, and optional Discord Rich Presence. Pandora Plus or Premium required.">
@@ -18,7 +18,7 @@
     <link rel="apple-touch-icon" href="assets/panedora-mark.png">
     <link rel="preload" href="assets/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
     <link href="assets/boxicons.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=9">
+    <link rel="stylesheet" href="styles.css?v=10">
 </head>
 <body>
     <a class="skip-link" href="#main">Skip to content</a>
@@ -50,15 +50,15 @@
             <figure class="app-preview">
                 <div class="demo-frame" id="demo-frame" aria-busy="true">
                     <img id="demo-fallback" src="screenshot.png" alt="Panedora's desktop app showing stations, album artwork, and playback controls" width="1639" height="975" fetchpriority="high">
-                    <iframe id="panedora-demo" data-src="demo/index.html?v=2" title="Interactive Panedora demo with sample stations and no audio" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" hidden></iframe>
+                    <iframe id="panedora-demo" data-src="demo/index.html?v=3" title="Interactive Panedora demo with sample stations and no audio" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" hidden></iframe>
                 </div>
-                <figcaption><span>Interactive demo · Sample stations · No audio</span><span>Explore the sidebar. Themes and effects are in Settings.</span></figcaption>
+                <figcaption><span>Interactive preview · Sample data · No audio</span><span>Search for Northbound or try Edit mix in Library. Reset clears your demo changes.</span></figcaption>
             </figure>
         </section>
         <section id="features" class="section container" aria-labelledby="players-title">
             <div class="section-heading">
                 <p class="eyebrow">Mini-players</p><h2 id="players-title">Two mini-player layouts.</h2>
-                <p>Keep the music above your other windows with the compact bar. The classic layout preview adds a bigger cover and your recently played songs.</p>
+                <p>Keep the music above your other windows with the compact bar, or choose the classic layout for larger artwork and recently played songs.</p>
             </div>
             <div class="player-previews">
                 <figure class="wide-player-preview">
@@ -67,7 +67,7 @@
                     <ul class="player-details"><li>Always on top</li><li>Quick thumbs up and down</li><li>Playback and volume controls</li></ul>
                 </figure>
                 <figure class="classic-player-preview">
-                    <figcaption><h3>The classic layout <span class="preview-label">Preview</span></h3><p>More room for the artwork, plus a recently played view. Shown from the current development build.</p></figcaption>
+                    <figcaption><h3>The classic layout</h3><p>See the cover up close and look back at songs you just heard.</p></figcaption>
                     <div class="classic-player-stage"><img src="assets/mini-classic.png" alt="The classic Panedora mini-player, with a large cover, song details, seek bar, playback controls, and history button" width="280" height="500" loading="lazy"></div>
                 </figure>
             </div>
@@ -98,6 +98,23 @@
                 <article><span class="feature-number" aria-hidden="true">02</span><h3>Thumbs up and down</h3><p>Shape your stations as you listen, and see your feedback alongside recently played songs.</p></article>
                 <article><span class="feature-number" aria-hidden="true">03</span><h3>Lyrics as you listen</h3><p>Follow the current song, with line highlighting when synchronized lyrics are available.</p></article>
                 <article><span class="feature-number" aria-hidden="true">04</span><h3>Themes and backgrounds</h3><p>Choose a color theme, or let Adaptive pick colors from the album artwork. Add waves, particles, or a background that reacts to the music.</p></article>
+                <article><span class="feature-number" aria-hidden="true">05</span><h3>Search and start radio</h3><p>With Plus or Premium, search for an artist or song to start a station. Pandora picks the songs that play.</p></article>
+                <article><span class="feature-number" aria-hidden="true">06</span><h3>Play on demand with Premium</h3><p>Pick an eligible song, play an album in order or browse an artist’s top songs. Choose Start radio to keep listening to similar music.</p></article>
+            </div>
+        </section>
+        <section id="desktop-highlights" class="section container" aria-labelledby="highlights-title">
+            <div class="section-heading">
+                <p class="eyebrow" id="highlights-version">Panedora 2.0 · Preview</p>
+                <h2 id="highlights-title">Make it yours.</h2>
+                <p id="highlights-availability">These features are planned for 2.0. The interactive demo previews some of them. Check the <a href="https://github.com/MitchellBrovarnik/Panedora/releases/latest">latest release notes</a> for what’s in the download.</p>
+            </div>
+            <div class="feature-list">
+                <article><h3>Custom Shuffle</h3><p>Save named mixes on this device. Hear one song from each selected station per round, or switch back to your Pandora Shuffle.</p></article>
+                <article><h3>Cinematic fullscreen</h3><p>Press F11 to put the artwork and clock front and center, with room for lyrics alongside them.</p></article>
+                <article><h3>History and Wrapped</h3><p>Turn on local listening history to find past plays and build a yearly recap. Only plays you save on this device count.</p></article>
+                <article><h3>Five-band equalizer</h3><p>Adjust the bass, mids and treble and save your preferred sound.</p></article>
+                <article><h3>Adaptive+</h3><p>Carry two colors from the album cover across the player. Pick Static for color without animation.</p></article>
+                <article><h3>After the last song</h3><p>On Premium, choose what happens when on-demand playback ends and the queue is empty. Stop, return to your station or start radio from the last song.</p></article>
             </div>
         </section>
         <section id="about" class="section section-tint" aria-labelledby="about-title">
@@ -109,21 +126,22 @@
         <section id="privacy" class="section container" aria-labelledby="privacy-title">
             <div class="section-heading"><p class="eyebrow">Privacy</p><h2 id="privacy-title">No analytics.<br>No ad trackers.</h2></div>
             <div class="privacy-layout">
-                <div><h3>Your login stays between you and Pandora</h3><p>The app signs in directly with Pandora. Panedora does not run a separate server that receives your credentials.</p><p>Saved credentials are encrypted locally using your operating system’s secure storage when available, with an app encryption fallback. Authentication data is cleared when you sign out.</p></div>
+                <div><h3>Your login stays between you and Pandora</h3><p>The app signs in directly with Pandora. Panedora does not run a separate server that receives your credentials.</p><p>Saved credentials are encrypted locally using your operating system’s secure storage when available, with an app encryption fallback. Signing out clears authentication data. In 2.0, local mixes stay on the device for the next time you sign in to the same account.</p></div>
                 <div><h3>The services the app talks to</h3><p>Lyrics use LRCLIB, which receives the song title and artist. Update checks and this website’s download links use GitHub. Those services receive network information such as your IP address, but not your Pandora credentials.</p><p>If you enable Discord sharing, listening details and the artwork URL go to your local Discord client for display on your profile. Pandora credentials, session tokens, and audio URLs are never included.</p></div>
             </div>
         </section>
         <section id="download" class="section section-tint download" aria-labelledby="download-title">
             <div class="container">
-                <div class="section-heading"><p class="eyebrow">Get Panedora</p><h2 id="download-title">Pick your desktop.</h2><p>Requires Pandora Plus or Premium. Free Pandora accounts are not supported yet.</p></div>
+                <div class="section-heading"><p class="eyebrow">Get Panedora</p><h2 id="download-title">Pick your desktop.</h2><p>The desktop app requires Pandora Plus or Premium and an internet connection. You can try the silent demo without an account.</p></div>
                 <div class="download-grid">
                     <a id="download-win" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for Windows"><i class="bx bxl-windows" aria-hidden="true"></i><h3>Windows</h3><span class="download-btn">Download .exe <span aria-hidden="true">↗</span></span></a>
                     <a id="download-mac" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for macOS"><i class="bx bxl-apple" aria-hidden="true"></i><h3>macOS</h3><span class="download-btn">Download .dmg <span aria-hidden="true">↗</span></span></a>
                     <a id="download-linux" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for Linux"><i class="bx bxl-tux" aria-hidden="true"></i><h3>Linux</h3><span class="download-btn">Download AppImage <span aria-hidden="true">↗</span></span></a>
                 </div>
                 <p class="download-note" id="latest-release-label" aria-live="polite"></p>
-                <p class="download-note">Song search starts a station based on the selected track. Exact song playback is not supported yet, including on Premium accounts.</p>
                 <div class="install-help">
+                    <details><summary>Can I play a specific song?</summary><p>With Pandora Premium, you can play eligible songs and albums on demand in Panedora <a href="https://github.com/MitchellBrovarnik/Panedora/releases/tag/v1.2.6">v1.2.6</a> and later. Pandora determines which recordings are available. With Plus, selecting a song starts a station inspired by it.</p></details>
+                    <details><summary>Will the demo change my Pandora account?</summary><p>No. The demo uses fictional music and keeps your choices in this tab. Reset or reload it to start over.</p></details>
                     <details><summary>Windows installation note</summary><p>SmartScreen may show “Windows protected your PC” because the app does not have a code signing certificate. If you have downloaded Panedora from this project and choose to install it, select “More info,” then “Run anyway.” The <a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer">source is available on GitHub</a>.</p></details>
                     <details><summary>macOS installation note</summary><p>If macOS says “Panedora is damaged and can’t be opened,” open Terminal and run <code>xattr -cr ~/Downloads/YOUR_FILE.dmg</code>, replacing <code>YOUR_FILE.dmg</code> with the downloaded file’s name, then reopen the .dmg.</p><p>If you see “unidentified developer,” right-click the app, choose “Open,” then “Open” again.</p></details>
                 </div>
@@ -136,6 +154,6 @@
             <p class="legal-note">Panedora is a source-available, unofficial third-party client created for personal, non-commercial use and educational purposes. It is not affiliated with, endorsed by, or sponsored by Pandora Media, LLC or Sirius XM Holdings Inc. “Pandora” is a registered trademark of Pandora Media, LLC. No proprietary Pandora assets or code are included in this repository. The developer takes no responsibility for any actions taken against your account by using this unofficial software.</p>
         </div>
     </footer>
-    <script src="script.js?v=7"></script>
+    <script src="script.js?v=8"></script>
 </body>
 </html>

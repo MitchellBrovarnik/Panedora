@@ -43,6 +43,25 @@ test('website links the stable release installers and labels a single macOS arch
     }
 });
 
+test('Premium playback is released and only a stable 2.0 or later marks preview features as available', async t => {
+    for (const [tag, preview, released] of [
+        ['v1.2.8', false, false], ['v1.2.10', false, false], ['v2.0.0-beta.1', false, false],
+        ['v2.0.0', true, false], ['v2.0.0', false, true], ['2.1.0', false, true], ['v10.0.0', false, true]
+    ]) {
+        const s = await setup(t, () => ({ ok: true, json: async () => ({
+            tag_name: tag, draft: false, prerelease: preview, assets: []
+        }) }));
+        assert.equal(s.node('highlights-version').textContent.includes('Preview'), !released, tag);
+        assert.equal(s.node('highlights-availability').textContent.includes('Available in'), released, tag);
+        assert.match(s.node('download').textContent, /Premium[\s\S]+eligible songs and albums on demand/);
+        assert.doesNotMatch(s.window.document.body.textContent, /1\.2\.9|Exact song playback is not supported/);
+        assert.match(s.node('privacy').textContent, /local mixes stay on the device/);
+    }
+    const offline = await setup(t, () => { throw new Error('offline'); });
+    assert.match(offline.node('highlights-version').textContent, /Preview/);
+    assert.equal(offline.node('download-win').href, releasePage);
+});
+
 test('multiple macOS builds link to the release page so users can choose their architecture', async t => {
     const s = await setup(t, () => ({ ok: true, json: async () => ({
         tag_name: 'v1.2.0', draft: false, prerelease: false,
@@ -58,7 +77,7 @@ test('the local interactive demo activates only after its own ready message', as
     }) }));
     const document = s.window.document;
     const demo = document.getElementById('panedora-demo');
-    assert.equal(demo.src, 'https://panedora.app/demo/index.html?v=2');
+    assert.equal(demo.src, 'https://panedora.app/demo/index.html?v=3');
     assert.equal(demo.hidden, true);
     assert.equal(document.getElementById('demo-fallback').hidden, false);
     const send = (source, origin) => s.window.dispatchEvent(new s.window.MessageEvent('message', {
