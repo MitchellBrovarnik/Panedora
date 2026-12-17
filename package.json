@@ -30,7 +30,7 @@
     "author": "Mitchell Brovarnik <mitchellbrovarnik@example.com>",
     "license": "CC-BY-NC-ND-4.0",
     "devDependencies": {
-        "electron": "45.8.0",
+        "electron": "45.8.1",
         "electron-builder": "26.18.0",
         "jsdom": "^26.1.0"
     },
