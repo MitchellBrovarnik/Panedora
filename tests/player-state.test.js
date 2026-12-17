@@ -2060,6 +2060,27 @@ test('editing a preset changes visible members, honors deletion and never import
     assert.deepEqual(Array.from(saved.ids), ['second-account-only', 'station-2']);
 });
 
+test('a station returning mid-edit is kept until the user can explicitly uncheck it', async () => {
+    let saved = { presets: [{ name: 'Study', ids: ['first', 'second', 'returning'] }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const ids = ['first', 'second', 'returning'];
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+    await s.loadStations();
+    const submit = editableIds => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids: ['first'], activePreset: 'Study',
+        presets: [{ name: 'Study', ids: ['first', 'unavailable'], editableIds }]
+    });
+    assert.equal(submit(['first', 'second']), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first', 'returning']);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'returning']);
+    assert.equal(submit(ids), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first']);
+    assert.equal(submit('first'), false);
+});
+
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
     const saved = [];
     const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});

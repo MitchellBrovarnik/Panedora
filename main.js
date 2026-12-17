@@ -1721,10 +1721,13 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     let activePreset = null;
     for (const item of options.presets) {
         if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
-            !Array.isArray(item.ids)) return false;
+            !Array.isArray(item.ids) || (item.editableIds !== undefined && !Array.isArray(item.editableIds))) return false;
         const name = item.name.trim();
         const visible = mixCandidates(item.ids);
-        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, eligible) };
+        // The editor snapshot can only restrict removals. Added IDs still have
+        // to be eligible in the current collection, and only IDs are persisted.
+        const editable = item.editableIds ? new Set(mixCandidates(item.editableIds)) : eligible;
+        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, editable) };
         presets.push(preset);
         if (options.mode === 'custom' && name === options.activePreset && visible.length === ids.length &&
             visible.every((id, index) => id === ids[index])) activePreset = preset;

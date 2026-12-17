@@ -745,7 +745,8 @@ async function editLocalMix() {
         const ids = boxes.filter(box => box.checked).map(box => box.value);
         const activePreset = select.value === 'custom' ? name.value.trim() || null : null;
         const saved = presets.filter(item => item.name !== activePreset);
-        if (activePreset) saved.push({ name:activePreset, ids });
+        // A station can return to the collection while the editor is open.
+        if (activePreset) saved.push({ name: activePreset, ids, editableIds: boxes.map(box => box.value) });
         const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved, activePreset }).catch(() => false);
         if (!ok) { status.textContent = 'Could not save your mix. Check the selected stations.'; return; }
         if (!dialog.open) return;
