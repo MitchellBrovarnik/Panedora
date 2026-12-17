@@ -18,7 +18,7 @@ permissions:
 jobs:
   player:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -28,6 +28,15 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run prepare-dist
+      # Electron downloads its binary on first use. Retry only that network
+      # step so assertion failures are always reported on the first attempt.
+      - name: Install Electron runtime
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 3
+          max_attempts: 3
+          retry_wait_seconds: 15
+          command: npx --no install-electron
       - name: Native sign-in verification with local fixtures
         run: xvfb-run --auto-servernum npm run test:electron -- --no-sandbox
       - name: Native Electron player, station modes and Discord
@@ -43,7 +52,7 @@ jobs:
 
   windows-shortcuts:
     runs-on: windows-2022
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -51,5 +60,12 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      - name: Install Electron runtime
+        uses: nick-fields/retry@v3
+        with:
+          timeout_minutes: 3
+          max_attempts: 3
+          retry_wait_seconds: 15
+          command: npx --no install-electron
       - name: Native Windows keyboard recording and shortcuts
         run: npx electron tests/electron-shortcuts-smoke.js
