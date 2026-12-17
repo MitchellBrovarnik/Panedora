@@ -752,7 +752,7 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     if (!isAppRenderer(event) || !api?.hasPremiumAccess?.()) return false;
     if (action === 'get') return queueState();
     // Appending never invalidates the item currently being started.
-    if (queueAdvance === selectionRevision && action !== 'add') return false;
+    if (queueAdvance?.revision === selectionRevision && action !== 'add') return false;
     if (action === 'clear') songQueue.length = 0;
     else {
         if (typeof item?.id !== 'string' || !/^TR:\d{1,20}$/.test(item.id)) return false;
@@ -781,30 +781,44 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     return true;
 });
 
-async function playQueued(item, position = {}) {
-    if (queueAdvance === selectionRevision || stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
-    const revision = ++selectionRevision;
+function canAdvanceQueue() {
+    return songQueue.length > 0 && api?.hasPremiumAccess?.() && !stationModeChange;
+}
+
+async function playQueued(item, position = {}, { skipDisliked = false } = {}) {
+    if (stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
+    if (queueAdvance?.revision === selectionRevision) {
+        // Next may still be resolving the recording when the old audio ends.
+        // Let that one request finish with the actual end position.
+        if (position.natural) queueAdvance.position = position;
+        return false;
+    }
+    const advance = { revision: ++selectionRevision, generation: playbackGeneration, item, position };
     const previousTrack = currentPlaylist[currentTrackIndex];
-    queueAdvance = revision;
+    const pause = pauseRevision;
+    queueAdvance = advance;
     try {
-        const result = await changeCatalogTrack('select', { id: item.id, queued: item,
-            elapsed: position.elapsed, natural: position.natural === true });
-        if (!result.success && position.natural && selectionRevision === revision &&
-            currentPlaylist[currentTrackIndex] === previousTrack) {
+        const result = await changeCatalogTrack('select', { id: item.id, queued: advance });
+        if (result.success || selectionRevision !== advance.revision || playbackGeneration !== advance.generation ||
+            currentPlaylist[currentTrackIndex] !== previousTrack) return result.success;
+        if (advance.position.natural) {
             // The old audio has ended. Play should retry the queue, even if the lookup failed.
-            endedBeforeQueue = { generation: playbackGeneration, position: { natural: true, elapsed: position.elapsed } };
+            endedBeforeQueue = { generation: playbackGeneration, position: { natural: true, elapsed: advance.position.elapsed } };
             if (!isPaused) {
                 isPaused = true;
                 sendPlayerState({ ...getCurrentState(), pausePlayback: true });
             }
+        } else if (skipDisliked && pause === pauseRevision) {
+            // An unavailable recording stays queued. Don't keep playing the disliked song.
+            await skipTrack();
         }
-        return result.success;
+        return false;
     } finally {
-        if (queueAdvance === revision) queueAdvance = null;
+        if (queueAdvance === advance) queueAdvance = null;
     }
 }
 
-async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {}) {
+async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
     const requestRevision = selectionRevision;
     const initialGeneration = playbackGeneration;
     const initialPause = pauseRevision;
@@ -819,6 +833,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
             return { success: false };
         }
         if (!selected()) return { success: false };
+        if (queued) elapsed = queued.position.elapsed;
     }
     const previous = catalogSession;
     const oldTrack = currentPlaylist[currentTrackIndex];
@@ -829,6 +844,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
     }
 
     const generation = ++playbackGeneration;
+    if (queued) queued.generation = generation;
     const isCurrent = () => generation === playbackGeneration && (action !== 'select' || selectionRevision === requestRevision);
     const revision = pauseRevision;
     const wasPlaying = !isPaused && !streamReclaimed;
@@ -845,7 +861,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
         let resumeAt = 0;
         if (action === 'select') {
             selection = requestedSelection;
-            if (previous && natural && !previous.finished) {
+            if (previous && queued?.position.natural && !previous.finished) {
                 await api.catalog.event(previous.selection, oldTrack, 'ended', elapsed ?? previous.elapsed, isCurrent);
                 previous.finished = true;
             } else if (wasPlaying && previous) await pauseCatalog(elapsed);
@@ -885,7 +901,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
         const returnStation = previous?.returnStation || (currentStation && {
             id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation)
         });
-        if (queued && songQueue.includes(queued)) songQueue.splice(songQueue.indexOf(queued), 1);
+        if (queued && songQueue.includes(queued.item)) songQueue.splice(songQueue.indexOf(queued.item), 1);
         // The playing item has already left the queue. Keep its origin across
         // pause, resume and stream refresh until a new selection succeeds.
         const source = action !== 'select' ? previous.source
@@ -1359,6 +1375,8 @@ async function setTrackFeedback(isPositive) {
     if (!track?.trackToken) return { success: false, error: 'No track selected.' };
     const rating = isPositive ? 1 : -1;
     if (feedbackForTrack(track) === (isPositive ? 'thumbUp' : 'thumbDown')) return { success: true };
+    const selection = selectionRevision;
+    const pause = pauseRevision;
     const result = await api.addFeedback(track.trackToken, isPositive);
     if (!result.success) {
         sendPlayerState(getCurrentState());
@@ -1372,9 +1390,13 @@ async function setTrackFeedback(isPositive) {
         histItem.feedback = isPositive ? 'liked' : 'disliked';
         histItem.feedbackId = track.feedbackId;
     }
-    // A delayed thumbs-down must never skip a different song after a mode change.
-    if (!isPositive && currentPlaylist[currentTrackIndex] === track) {
-        await skipTrack();
+    // A later selection, mode change or pause wins over a delayed dislike.
+    if (!isPositive && currentPlaylist[currentTrackIndex] === track &&
+        selection === selectionRevision && pause === pauseRevision && pendingSelection?.revision !== selectionRevision) {
+        if (canAdvanceQueue()) {
+            sendPlayerState(getCurrentState());
+            await playQueued(songQueue[0], {}, { skipDisliked: true });
+        } else await skipTrack();
     } else sendPlayerState(getCurrentState());
     return { success: true };
 }
@@ -1651,7 +1673,7 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
             // A delayed audio error/end event must not advance a different song.
             if (value && (value.trackToken !== currentPlaylist[currentTrackIndex]?.trackToken ||
                 value.playbackGeneration !== playbackGeneration)) return getCurrentState();
-            if (songQueue.length && api?.hasPremiumAccess?.() && !stationModeChange) {
+            if (canAdvanceQueue()) {
                 if (catalogSession && !value?.natural && !currentPlaylist[currentTrackIndex]?.interactions?.includes('SKIP')) {
                     return { success: false };
                 }

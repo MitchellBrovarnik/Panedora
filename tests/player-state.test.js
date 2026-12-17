@@ -2410,6 +2410,117 @@ test('a failed manual search lookup leaves the pending natural queue advance int
     assert.equal(s.getCurrentState().queue.length, 0);
 });
 
+test('Play retries the queued song if Next fails after the old audio ends', async () => {
+    for (const radio of [true, false]) {
+        const s = catalogPlayer();
+        if (radio) s.seed([track(), track(0, 'other')]);
+        else await s.select('catalog-track:TR:21');
+        editQueue(s, 'add', 'TR:22');
+        const select = s.api.catalog.selection;
+        let fail;
+        s.api.catalog.selection = () => new Promise((_, reject) => { fail = reject; });
+        const next = s.command('next', s.position(179));
+        const end = s.command('next', { ...s.position(180), natural: true });
+        fail(new Error('Temporary failure'));
+        await Promise.all([next, end]);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+        s.api.catalog.selection = select;
+        await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
+        if (!radio) assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    }
+});
+
+test('an end during Next uses the same lookup and reports completion instead of a pause', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    editQueue(s, 'add', 'TR:23');
+    const select = s.api.catalog.selection;
+    let lookups = 0;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    s.api.catalog.selection = async id => { lookups++; await gate; return select(id); };
+    const next = s.command('next', s.position(179));
+    const end = s.command('next', { ...s.position(180), natural: true });
+    release();
+    await Promise.all([next, end]);
+    assert.equal(lookups, 1);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:23']);
+});
+
+test('a successful current station dislike plays the queued recording first and can return to radio', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+    s.seed([track(0, 'disliked')]);
+    editQueue(s, 'add', 'TR:22');
+    assert.equal((await s.thumbDown()).success, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().history[0].feedback, 'disliked');
+    assert.equal(s.getCurrentState().queue.length, 0);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().stationId, 'station-1');
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('a failed dislike keeps playing and an unavailable queued song survives the station skip', async () => {
+    const s = catalogPlayer();
+    s.seed([track(0, 'first'), track(0, 'second')]);
+    editQueue(s, 'add', 'TR:22');
+    let lookups = 0;
+    s.api.catalog.selection = async () => { lookups++; throw new Error('Unavailable'); };
+    s.api.addFeedback = async () => ({ success: false });
+    assert.equal((await s.thumbDown()).success, false);
+    assert.equal(lookups, 0);
+    assert.equal(s.getCurrentState().trackToken, 'first');
+    s.api.addFeedback = async () => ({ success: true });
+    await s.thumbDown();
+    assert.equal(lookups, 1);
+    assert.equal(s.getCurrentState().trackToken, 'second');
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+});
+
+test('a failed stream start after a dislike leaves the song queued and moves off the disliked track', async () => {
+    const s = catalogPlayer();
+    s.seed([track(0, 'first'), track(0, 'second')]);
+    editQueue(s, 'add', 'TR:22');
+    s.api.catalog.start = async () => { throw new Error('Unavailable'); };
+    await s.thumbDown();
+    assert.equal(s.getCurrentState().trackToken, 'second');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+});
+
+test('a delayed dislike never takes the queue ahead of a newer selection or pause', async () => {
+    for (const pause of [true, false]) {
+        const s = catalogPlayer();
+        s.seed([track()]);
+        editQueue(s, 'add', 'TR:22');
+        let done;
+        s.api.addFeedback = () => new Promise(resolve => { done = resolve; });
+        const dislike = s.thumbDown();
+        let choice;
+        let release;
+        if (pause) await s.pausePlayer();
+        else {
+            const select = s.api.catalog.selection;
+            s.api.catalog.selection = id => id === 'TR:31'
+                ? new Promise(resolve => { release = () => resolve(select(id)); }) : select(id);
+            choice = s.select('catalog-track:TR:31');
+        }
+        done({ success: true });
+        await dislike;
+        if (choice) { release(); await choice; }
+        assert.equal(s.getCurrentState().trackToken, pause ? 'track-1' : 'TR:31');
+        assert.equal(s.getCurrentState().isPlaying, !pause);
+        assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+    }
+});
+
 test('a five-song queue respects reordering, removal and return to the original station', async () => {
     const s = catalogPlayer({ getAfterPlayback: () => 'return' });
     s.seed([track()]);
