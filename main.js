@@ -726,7 +726,7 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     if (!isAppRenderer(event) || !api?.hasPremiumAccess?.()) return false;
     if (action === 'get') return queueState();
     // Appending never invalidates the item currently being started.
-    if (queueAdvance === selectionRevision && action !== 'add') return false;
+    if (queueAdvance?.revision === selectionRevision && action !== 'add') return false;
     if (action === 'clear') songQueue.length = 0;
     else {
         if (typeof item?.id !== 'string' || !/^TR:\d{1,20}$/.test(item.id)) return false;
@@ -749,30 +749,44 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     return true;
 });
 
-async function playQueued(item, position = {}) {
-    if (queueAdvance === selectionRevision || stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
-    const revision = ++selectionRevision;
+function canAdvanceQueue() {
+    return songQueue.length > 0 && api?.hasPremiumAccess?.() && !stationModeChange;
+}
+
+async function playQueued(item, position = {}, { skipDisliked = false } = {}) {
+    if (stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
+    if (queueAdvance?.revision === selectionRevision) {
+        // Next may still be resolving the recording when the old audio ends.
+        // Let that one request finish with the actual end position.
+        if (position.natural) queueAdvance.position = position;
+        return false;
+    }
+    const advance = { revision: ++selectionRevision, generation: playbackGeneration, item, position };
     const previousTrack = currentPlaylist[currentTrackIndex];
-    queueAdvance = revision;
+    const pause = pauseRevision;
+    queueAdvance = advance;
     try {
-        const result = await changeCatalogTrack('select', { id: item.id, queued: item,
-            elapsed: position.elapsed, natural: position.natural === true });
-        if (!result.success && position.natural && selectionRevision === revision &&
-            currentPlaylist[currentTrackIndex] === previousTrack) {
+        const result = await changeCatalogTrack('select', { id: item.id, queued: advance });
+        if (result.success || selectionRevision !== advance.revision || playbackGeneration !== advance.generation ||
+            currentPlaylist[currentTrackIndex] !== previousTrack) return result.success;
+        if (advance.position.natural) {
             // The old audio has ended. Play should retry the queue, even if the lookup failed.
-            endedBeforeQueue = { generation: playbackGeneration, position: { natural: true, elapsed: position.elapsed } };
+            endedBeforeQueue = { generation: playbackGeneration, position: { natural: true, elapsed: advance.position.elapsed } };
             if (!isPaused) {
                 isPaused = true;
                 sendPlayerState({ ...getCurrentState(), pausePlayback: true });
             }
+        } else if (skipDisliked && pause === pauseRevision) {
+            // An unavailable recording stays queued. Don't keep playing the disliked song.
+            await skipTrack();
         }
-        return result.success;
+        return false;
     } finally {
-        if (queueAdvance === revision) queueAdvance = null;
+        if (queueAdvance === advance) queueAdvance = null;
     }
 }
 
-async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {}) {
+async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
     const requestRevision = selectionRevision;
     const initialGeneration = playbackGeneration;
     const initialPause = pauseRevision;
@@ -787,6 +801,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
             return { success: false };
         }
         if (!selected()) return { success: false };
+        if (queued) elapsed = queued.position.elapsed;
     }
     const previous = catalogSession;
     const oldTrack = currentPlaylist[currentTrackIndex];
@@ -798,6 +813,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
     }
 
     const generation = ++playbackGeneration;
+    if (queued) queued.generation = generation;
     const isCurrent = () => generation === playbackGeneration && (action !== 'select' || selectionRevision === requestRevision);
     const revision = pauseRevision;
     const wasPlaying = !isPaused && !streamReclaimed;
@@ -814,7 +830,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
         let resumeAt = 0;
         if (action === 'select') {
             selection = requestedSelection;
-            if (previous && natural && !previous.finished) {
+            if (previous && queued?.position.natural && !previous.finished) {
                 await api.catalog.event(previous.selection, oldTrack, 'ended', elapsed ?? previous.elapsed, isCurrent);
                 previous.finished = true;
             } else if (wasPlaying && previous) await pauseCatalog(elapsed);
@@ -854,7 +870,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
         const returnStation = previous?.returnStation || (currentStation && {
             id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation)
         });
-        if (queued && songQueue.includes(queued)) songQueue.splice(songQueue.indexOf(queued), 1);
+        if (queued && songQueue.includes(queued.item)) songQueue.splice(songQueue.indexOf(queued.item), 1);
         catalogSession = { selection, position, elapsed: resumeAt, finished: false, returnStation };
         activeMix = null;
         currentStation = null;
@@ -1324,6 +1340,8 @@ async function setTrackFeedback(isPositive) {
     if (!track?.trackToken) return { success: false, error: 'No track selected.' };
     const rating = isPositive ? 1 : -1;
     if (feedbackForTrack(track) === (isPositive ? 'thumbUp' : 'thumbDown')) return { success: true };
+    const selection = selectionRevision;
+    const pause = pauseRevision;
     const result = await api.addFeedback(track.trackToken, isPositive);
     if (!result.success) {
         sendPlayerState(getCurrentState());
@@ -1337,9 +1355,13 @@ async function setTrackFeedback(isPositive) {
         histItem.feedback = isPositive ? 'liked' : 'disliked';
         histItem.feedbackId = track.feedbackId;
     }
-    // A delayed thumbs-down must never skip a different song after a mode change.
-    if (!isPositive && currentPlaylist[currentTrackIndex] === track) {
-        await skipTrack();
+    // A later selection, mode change or pause wins over a delayed dislike.
+    if (!isPositive && currentPlaylist[currentTrackIndex] === track &&
+        selection === selectionRevision && pause === pauseRevision && pendingSelection?.revision !== selectionRevision) {
+        if (canAdvanceQueue()) {
+            sendPlayerState(getCurrentState());
+            await playQueued(songQueue[0], {}, { skipDisliked: true });
+        } else await skipTrack();
     } else sendPlayerState(getCurrentState());
     return { success: true };
 }
@@ -1615,7 +1637,7 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
             // A delayed audio error/end event must not advance a different song.
             if (value && (value.trackToken !== currentPlaylist[currentTrackIndex]?.trackToken ||
                 value.playbackGeneration !== playbackGeneration)) return getCurrentState();
-            if (songQueue.length && api?.hasPremiumAccess?.() && !stationModeChange) {
+            if (canAdvanceQueue()) {
                 if (catalogSession && !value?.natural && !currentPlaylist[currentTrackIndex]?.interactions?.includes('SKIP')) {
                     return { success: false };
                 }
@@ -1786,8 +1808,20 @@ async function playUri(event, payload) {
 // A local mix owns no synthetic tracks. Start one eligible station at a time
 // through the normal session, pause, takeover and feedback paths.
 function mixCandidates(ids) {
+    const selected = ids && new Set(ids);
     return currentStations.filter(s => !isShuffleStation(s) && s.canShuffleStation !== false &&
-        (!ids || ids.includes(s.stationId))).map(s => s.stationId);
+        (!selected || selected.has(s.stationId))).map(s => s.stationId);
+}
+
+// A refresh can add or remove stations while the editor is open. Use the
+// original checkboxes for edits to saved members, and current eligibility
+// for additions. Only this account's saved preset can supply missing IDs.
+function updatePresetMembers(previous, visible, editable, checked) {
+    if (!Array.isArray(previous)) return visible;
+    const selected = new Set(checked);
+    const kept = previous.filter(id => !editable.has(id) || selected.has(id));
+    const existing = new Set(previous);
+    return kept.concat(visible.filter(id => !existing.has(id)));
 }
 
 function nextMixStation(mix) {
@@ -1817,20 +1851,29 @@ ipcMain.handle('MIX:IMPORT', async event => {
 });
 ipcMain.handle('MIX:SAVE', (event, options) => {
     if (!isAppRenderer(event) || !currentStations.length || !['pandora','custom'].includes(options?.mode) ||
-        !Array.isArray(options.ids) || options.ids.length > currentStations.length) return false;
+        !Array.isArray(options.ids)) return false;
+    // The editor can list more stations than the latest collection. Only
+    // current, playable stations count towards a valid selection.
     const ids = mixCandidates(options.ids);
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
+    const previous = new Map((config.getLocalMix?.()?.presets || []).map(preset => [preset.name, preset.ids]));
+    const eligible = new Set(mixCandidates(null));
     const presets = [];
+    let activePreset = null;
     for (const item of options.presets) {
         if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
-            !Array.isArray(item.ids) || item.ids.length > 250) return false;
-        presets.push({ name:item.name.trim(), ids:mixCandidates(item.ids) });
+            !Array.isArray(item.ids) || (item.editableIds !== undefined && !Array.isArray(item.editableIds))) return false;
+        const name = item.name.trim();
+        const visible = mixCandidates(item.ids);
+        const editable = item.editableIds ? new Set(item.editableIds) : eligible;
+        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, editable, item.ids) };
+        presets.push(preset);
+        if (options.mode === 'custom' && name === options.activePreset && visible.length === ids.length &&
+            visible.every((id, index) => id === ids[index])) activePreset = preset;
     }
-    const activePreset = options.mode === 'custom' && presets.find(preset =>
-        preset.name === options.activePreset && preset.ids.length === ids.length &&
-        preset.ids.every((id, index) => id === ids[index]));
-    return config.setLocalMix({ mode:options.mode, ids, presets, activePreset:activePreset?.name ?? null });
+    // Playback filters against current eligibility each time it draws a station.
+    return config.setLocalMix({ mode:options.mode, ids:activePreset?.ids ?? ids, presets, activePreset:activePreset?.name ?? null });
 });
 
 async function playShuffle(expectedPause = null) {

@@ -1959,6 +1959,129 @@ test('taking over a local shuffle stream checks the mode before starting audio',
     assert.equal(s.getCurrentState().isPlaying, true);
 });
 
+test('saving a different mix or switching to Pandora keeps missing and ineligible preset members', async () => {
+    const originals = [
+        { name: 'Evening', ids: ['missing', 'station-1', 'blocked'] },
+        { name: 'Offline', ids: ['absent'] }
+    ];
+    let saved = { mode: 'custom', ids: originals[0].ids, activePreset: 'Evening', presets: structuredClone(originals) };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const event = { sender: s.window.webContents };
+    const save = settings => s.handlers.get('MIX:SAVE')(event, settings);
+    s.api.getStations = async () => [
+        { stationId: 'station-1' }, { stationId: 'station-2' },
+        { stationId: 'blocked', canShuffleStation: false }
+    ];
+    await s.loadStations();
+    const other = { name: 'Morning', ids: ['station-2'] };
+    assert.equal(save({ mode: 'custom', ids: other.ids, presets: [...saved.presets, other], activePreset: other.name }), true);
+    assert.deepEqual(structuredClone(saved.presets), [...originals, other]);
+    assert.equal(save({ mode: 'pandora', ids: [], presets: saved.presets }), true);
+    assert.deepEqual(structuredClone(saved.presets), [...originals, other]);
+    assert.equal(saved.activePreset, null);
+    assert.equal(save({ mode: 'custom', ids: ['station-1'], presets: saved.presets, activePreset: 'Evening' }), true);
+    assert.equal(saved.activePreset, 'Evening');
+    assert.deepEqual(Array.from(saved.ids), originals[0].ids);
+    assert.equal(s.started.length, 0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'station-1');
+    s.api.getStations = async () => [{ stationId: 'missing' }];
+    await s.loadStations();
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'missing');
+});
+
+test('editing a preset changes visible members, honors deletion and never imports unknown ids from a draft', () => {
+    let saved = { presets: [{ name: 'Night', ids: ['hidden', 'station-1'] }] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; } });
+    const save = presets => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'custom', ids: ['station-2'], activePreset: 'Night', presets });
+    const edits = [{ name: 'Night', ids: ['station-2', 'unknown'] }];
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.ids), ['hidden', 'station-2']);
+    assert.deepEqual(structuredClone(saved.presets), [{ name: 'Night', ids: ['hidden', 'station-2'] }]);
+    assert.equal(save([]), true);
+    assert.equal(saved.presets.length, 0);
+    assert.equal(saved.activePreset, null);
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['station-2']);
+    saved = { presets: [{ name: 'Night', ids: ['second-account-only'] }] };
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.ids), ['second-account-only', 'station-2']);
+});
+
+test('a station returning mid-edit is kept until the user can explicitly uncheck it', async () => {
+    let saved = { presets: [{ name: 'Study', ids: ['first', 'second', 'returning'] }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const ids = ['first', 'second', 'returning'];
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+    await s.loadStations();
+    const submit = editableIds => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids: ['first'], activePreset: 'Study',
+        presets: [{ name: 'Study', ids: ['first', 'unavailable'], editableIds }]
+    });
+    assert.equal(submit(['first', 'second']), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first', 'returning']);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'returning']);
+    assert.equal(submit(ids), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first']);
+    assert.equal(submit('first'), false);
+});
+
+test('saving a named mix still works if the collection shrinks while the editor is open', async () => {
+    const members = ['first', 'second', 'third'];
+    let saved = { presets: [{ name: 'Study', ids: members }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    s.api.getStations = async () => members.map(stationId => ({ stationId }));
+    await s.loadStations();
+    const submit = ids => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids, activePreset: 'Study',
+        presets: [{ name: 'Study', ids, editableIds: members }]
+    });
+    s.api.getStations = async () => [{ stationId: 'first' }];
+    await s.loadStations();
+    assert.equal(submit(['first', 'second']), true);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'second']);
+    assert.equal(saved.activePreset, 'Study');
+    assert.equal(s.started.length, 0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'first');
+    assert.equal(submit(['second']), false);
+    s.api.getStations = async () => [];
+    await s.loadStations();
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'pandora', ids: [], presets: [] }), false);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'second']);
+});
+
+test('unchecking a station before it disappears keeps it out when the collection recovers', async () => {
+    let saved = { presets: [{ name: 'Morning', ids: ['first', 'second', 'hidden'] }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    s.api.getStations = async () => [{ stationId: 'first' }];
+    await s.loadStations();
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids: ['first'], activePreset: 'Morning',
+        presets: [{ name: 'Morning', ids: ['first', 'unknown'], editableIds: ['first', 'second'] }]
+    }), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first', 'hidden']);
+    s.api.getStations = async () => [{ stationId: 'second' }, { stationId: 'first' }];
+    await s.loadStations();
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'first');
+});
+
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
     const saved = [];
     const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});
@@ -2195,4 +2318,115 @@ test('adding another song while the next one loads preserves both the transition
     assert.equal(added, true);
     assert.equal(s.getCurrentState().trackToken, 'TR:22');
     assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:23']);
+});
+
+test('Play retries the queued song if Next fails after the old audio ends', async () => {
+    for (const radio of [true, false]) {
+        const s = catalogPlayer();
+        if (radio) s.seed([track(), track(0, 'other')]);
+        else await s.select('catalog-track:TR:21');
+        editQueue(s, 'add', 'TR:22');
+        const select = s.api.catalog.selection;
+        let fail;
+        s.api.catalog.selection = () => new Promise((_, reject) => { fail = reject; });
+        const next = s.command('next', s.position(179));
+        const end = s.command('next', { ...s.position(180), natural: true });
+        fail(new Error('Temporary failure'));
+        await Promise.all([next, end]);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+        s.api.catalog.selection = select;
+        await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
+        if (!radio) assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    }
+});
+
+test('an end during Next uses the same lookup and reports completion instead of a pause', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    editQueue(s, 'add', 'TR:23');
+    const select = s.api.catalog.selection;
+    let lookups = 0;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    s.api.catalog.selection = async id => { lookups++; await gate; return select(id); };
+    const next = s.command('next', s.position(179));
+    const end = s.command('next', { ...s.position(180), natural: true });
+    release();
+    await Promise.all([next, end]);
+    assert.equal(lookups, 1);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:23']);
+});
+
+test('a successful current station dislike plays the queued recording first and can return to radio', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+    s.seed([track(0, 'disliked')]);
+    editQueue(s, 'add', 'TR:22');
+    assert.equal((await s.thumbDown()).success, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().history[0].feedback, 'disliked');
+    assert.equal(s.getCurrentState().queue.length, 0);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().stationId, 'station-1');
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('a failed dislike keeps playing and an unavailable queued song survives the station skip', async () => {
+    const s = catalogPlayer();
+    s.seed([track(0, 'first'), track(0, 'second')]);
+    editQueue(s, 'add', 'TR:22');
+    let lookups = 0;
+    s.api.catalog.selection = async () => { lookups++; throw new Error('Unavailable'); };
+    s.api.addFeedback = async () => ({ success: false });
+    assert.equal((await s.thumbDown()).success, false);
+    assert.equal(lookups, 0);
+    assert.equal(s.getCurrentState().trackToken, 'first');
+    s.api.addFeedback = async () => ({ success: true });
+    await s.thumbDown();
+    assert.equal(lookups, 1);
+    assert.equal(s.getCurrentState().trackToken, 'second');
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+});
+
+test('a failed stream start after a dislike leaves the song queued and moves off the disliked track', async () => {
+    const s = catalogPlayer();
+    s.seed([track(0, 'first'), track(0, 'second')]);
+    editQueue(s, 'add', 'TR:22');
+    s.api.catalog.start = async () => { throw new Error('Unavailable'); };
+    await s.thumbDown();
+    assert.equal(s.getCurrentState().trackToken, 'second');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+});
+
+test('a delayed dislike never takes the queue ahead of a newer selection or pause', async () => {
+    for (const pause of [true, false]) {
+        const s = catalogPlayer();
+        s.seed([track()]);
+        editQueue(s, 'add', 'TR:22');
+        let done;
+        s.api.addFeedback = () => new Promise(resolve => { done = resolve; });
+        const dislike = s.thumbDown();
+        let choice;
+        let release;
+        if (pause) await s.pausePlayer();
+        else {
+            const select = s.api.catalog.selection;
+            s.api.catalog.selection = id => id === 'TR:31'
+                ? new Promise(resolve => { release = () => resolve(select(id)); }) : select(id);
+            choice = s.select('catalog-track:TR:31');
+        }
+        done({ success: true });
+        await dislike;
+        if (choice) { release(); await choice; }
+        assert.equal(s.getCurrentState().trackToken, pause ? 'track-1' : 'TR:31');
+        assert.equal(s.getCurrentState().isPlaying, !pause);
+        assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+    }
 });
