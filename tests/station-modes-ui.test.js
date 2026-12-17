@@ -1275,6 +1275,48 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
     assert.deepEqual(s.calls, []);
 });
 
+test('the last station in a large library is available in the filter and mix editor', async t => {
+    const s = setup(t);
+    const stations = Array.from({ length: 264 }, (_, i) => ({
+        id: String(i + 1), stationId: String(i + 1), name: 'Station ' + (i + 1)
+    }));
+    s.window.api.content.getMix = async () => ({ mode: 'custom', ids: ['264'] });
+    s.events.Collection(stations);
+    s.ui.state.libraryFilter = 'Station 264';
+    s.ui.render('library');
+    const cards = s.node('library-cards').querySelectorAll('.card');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].dataset.id, '264');
+    s.ui.state.libraryFilter = '';
+    s.ui.render('library');
+    s.window.document.querySelector('.mix-edit').click();
+    await tick();
+    const dialog = s.node('mix-editor');
+    assert.equal(dialog.querySelectorAll('input[type="checkbox"]').length, 264);
+    assert.equal(dialog.querySelector('input:checked').value, '264');
+});
+
+test('a collection refresh leaves the list of editable mix stations tied to the open dialog', async t => {
+    const s = setup(t);
+    const preset = { name: 'Study', ids: ['first', 'second', 'returning'] };
+    s.window.api.content.getMix = async () => ({
+        mode: 'custom', ids: preset.ids, presets: [preset], activePreset: preset.name
+    });
+    let draft;
+    s.window.api.content.saveMix = async options => { draft = options; return true; };
+    const stations = ['first', 'second', 'returning'].map(id => ({ id, stationId: id, name: id }));
+    s.events.Collection(stations.slice(0, 2));
+    s.ui.render('library');
+    s.window.document.querySelector('.mix-edit').click();
+    await tick();
+    s.node('mix-editor').querySelector('input[value="second"]').click();
+    s.events.Collection(stations);
+    s.node('mix-save').click();
+    await tick();
+    assert.deepEqual(Array.from(draft.ids), ['first']);
+    assert.deepEqual(Array.from(draft.presets[0].editableIds), ['first', 'second']);
+});
+
 test('the editor opens a legacy local-all mix as Custom with all eligible stations selected', async t => {
     const s = setup(t);
     s.window.api.content.getMix = async () => ({ mode: 'all', ids: [] });

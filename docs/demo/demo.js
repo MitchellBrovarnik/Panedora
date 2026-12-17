@@ -21,7 +21,11 @@
     let generation = 0;
     let menuPinned = false;
     let modeId = 0;
-    let shuffling = false;
+    let catalog = null;
+    let playingMix = null;
+    const defaultMix = () => ({ mode: 'pandora', ids: [], presets: [], activePreset: null });
+    let savedMix = defaultMix();
+    const copy = value => JSON.parse(JSON.stringify(value));
     const ratings = new Map();
     const definitions = [
         ['night-drive', 'Night Drive Radio', 'Electronic · after dark', '#7b55d9', '#16234f', ['After Hours', 'City Lights', 'Last Train'], 'Northbound'],
@@ -41,6 +45,15 @@
         title, artist: d[6], album: d[1].replace(' Radio', ''), stationIndex: i, songIndex: n,
         id: d[0] + '-' + n, trackToken: d[0] + '-' + n, image: cover(d[3], d[4], i + n), duration: 192 + i * 7 + n * 16
     })));
+    const artists = stations.map((station, i) => ({
+        type: 'artist', id: 'artist-' + station.id, name: definitions[i][6], image: station.image, stationIndex: i
+    }));
+    const albums = artists.map((artist, i) => ({
+        type: 'album', id: 'album-' + stations[i].id, name: definitions[i][1].replace(' Radio', ''),
+        image: artist.image, artist: artist.name, stationIndex: i
+    }));
+    const albumSongs = index => songs.filter(song => song.stationIndex === index);
+    const stationIds = () => AppState.stations.map(station => station.id);
     const modes = () => ({ status: 'ready', available: true, currentModeId: modeId, modes: [
         { id: 0, name: 'My Station', available: true }, { id: 2, name: 'Discovery', available: true }, { id: 3, name: 'Deep Cuts', available: true }
     ] });
@@ -59,9 +72,14 @@
     }
     function publishSong(time = 0) {
         const song = currentSong(), station = stations[stationIndex];
+        const shuffling = !!playingMix;
         updatePlayerUI({ track: song.title, artist: song.artist, album: song.album, coverArt: song.image, coverArtSources: [],
-            trackToken: song.id, playbackGeneration: ++generation, stationId: shuffling ? 'demo-shuffle' : station.id, stationName: shuffling ? 'Shuffle Stations' : station.name,
-            stationModes: modes(), isShuffle: shuffling, stationLoading: false, streamBlocked: false,
+            trackToken: song.id, playbackGeneration: ++generation, onDemand: !!catalog,
+            catalogCanSeek: !!catalog, catalogCanSkip: !!catalog && song !== catalog.at(-1),
+            stationId: catalog ? null : shuffling ? 'demo-shuffle' : station.id,
+            stationName: catalog ? null : shuffling ? 'Shuffle Stations' : station.name,
+            stationModes: catalog || shuffling ? { status: 'ready', available: false, modes: [] } : modes(),
+            isShuffle: shuffling, stationLoading: false, streamBlocked: false,
             isPlaying: playing, feedback: ratings.get(song.id) || null, history: [...history],
             time, duration: song.duration, volume, upcomingArtwork: [], audioURL: null });
         if (['adaptive','adaptivePlus'].includes(AppState.currentTheme)) applyTheme(AppState.currentTheme);
@@ -69,16 +87,50 @@
         syncSampleProgress();
         updateMotion();
     }
-    function selectSong(song) {
-        rememberSong(); shuffling = false; stationIndex = song.stationIndex; songIndex = song.songIndex; playing = true;
+    function selectSong(song, selection = null) {
+        rememberSong();
+        catalog = selection; playingMix = null; modeId = 0;
+        stationIndex = song.stationIndex; songIndex = song.songIndex; playing = true;
         publishSong();
     }
+    function pause() {
+        playing = false;
+        updatePlayerUI({ isPlaying: false });
+        updateMotion();
+    }
+    async function togglePlay() {
+        if (playing) return pause();
+        if (playingMix && !playingMix.length) return;
+        if (AppState.playerState.time >= currentSong().duration) seekToFraction(0);
+        playing = true;
+        updatePlayerUI({ isPlaying: true });
+        updateMotion();
+    }
     function next(direction = 1) {
-        rememberSong(); songIndex = (songIndex + direction + 3) % 3;
-        if (shuffling && AppState.stations.length) {
-            const remaining = AppState.stations.map(station => stations.findIndex(s => s.id === station.id));
-            const index = remaining.indexOf(stationIndex);
-            stationIndex = remaining[(index + direction + remaining.length) % remaining.length];
+        if (catalog) {
+            const song = catalog[catalog.indexOf(currentSong()) + direction];
+            if (!song) {
+                seekToFraction(direction > 0 ? 1 : 0);
+                if (direction > 0) pause();
+                return Promise.resolve({ success: true });
+            }
+            rememberSong();
+            songIndex = song.songIndex;
+        } else {
+            if (playingMix && !playingMix.length) {
+                pause();
+                return Promise.resolve({ error: 'Choose another mix or reset the demo.' });
+            }
+            rememberSong();
+            let advanceSong = true;
+            if (playingMix) {
+                const current = playingMix.indexOf(stations[stationIndex].id);
+                const position = (current + direction + playingMix.length) % playingMix.length;
+                stationIndex = stations.findIndex(station => station.id === playingMix[position]);
+                // Each pass visits every selected station before moving to its next sample.
+                advanceSong = direction > 0 ? position === 0 : current === 0;
+            }
+            if (advanceSong) songIndex = (songIndex + direction + 3) % 3;
         }
         publishSong();
         return Promise.resolve({ success: true });
@@ -91,38 +143,63 @@
     }
     function search(query) {
         const q = String(query).trim().toLowerCase();
-        AppState.searchResults = {
-            songs: songs.filter(s => !q || [s.title, s.artist, s.album].some(t => t.toLowerCase().includes(q))),
-            artists: [], stations: AppState.stations.filter(s => !q || s.name.toLowerCase().includes(q))
-        };
         if (AppState.currentPage !== 'search') return Promise.resolve();
+        AppState.catalogArtist = null;
+        AppState.searchResults = {
+            onDemand: true,
+            songs: songs.filter(s => !q || [s.title, s.artist, s.album].some(t => t.toLowerCase().includes(q))),
+            artists: artists.filter(artist => artist.name.toLowerCase().includes(q)),
+            albums: albums.filter(album => [album.name, album.artist].some(value => value.toLowerCase().includes(q))),
+            stations: AppState.stations.filter(s => s.name.toLowerCase().includes(q))
+        };
         renderSearchPage();
-        const rows = document.querySelectorAll('#search-songs .track-row');
-        rows.forEach((row, i) => {
-            row.tabIndex = 0; row.setAttribute('role', 'button'); row.setAttribute('aria-label', 'Preview ' + AppState.searchResults.songs[i].title);
-        });
-        if (!AppState.searchResults.songs.length && !AppState.searchResults.stations.length) {
-            DOM.pageContent.innerHTML = createEmptyState('No sample matches', 'Try “Night”, “Focus”, or “After Hours”.');
+        if (!['songs', 'albums', 'artists', 'stations'].some(key => AppState.searchResults[key].length)) {
+            DOM.pageContent.innerHTML = createEmptyState('No sample matches', 'Try “Northbound”, “Focus”, or “After Hours”.');
         }
         return Promise.resolve();
     }
     window.api = {
         platform: 'demo',
         content: {
-            playItem: item => {
+            artist: async id => {
+                const artist = artists.find(item => item.id === id);
+                if (!artist) return { error: 'Sample artist not found' };
+                return { onDemand: true, songs: albumSongs(artist.stationIndex), albums: [albums[artist.stationIndex]] };
+            },
+            playItem: async item => {
                 const song = songs.find(s => s.id === item.trackToken || s.id === item.id);
-                if (song) { selectSong(song); return Promise.resolve({ success: true }); }
-                const index = stations.findIndex(s => s.id === item.id || s.id === item.stationId);
-                if (index < 0) return Promise.resolve({ error: 'Sample station not found' });
-                selectSong(songs.find(s => s.stationIndex === index && s.songIndex === 0));
-                return Promise.resolve({ success: true });
+                if (song && item.type !== 'song-radio') selectSong(song, [song]);
+                else if (item.type === 'album') {
+                    const tracks = albumSongs(item.stationIndex);
+                    selectSong(tracks[0], tracks);
+                } else {
+                    const index = item.stationIndex ?? stations.findIndex(s => s.id === item.id || s.id === item.stationId);
+                    if (!stations[index]) return { error: 'Sample station not found' };
+                    selectSong(albumSongs(index)[0]);
+                }
+                return { success: true };
             }, search,
+            getMix: async () => copy(savedMix),
+            importMix: async () => stationIds().slice(0, 3),
+            saveMix: async draft => {
+                if (draft.presets.length > 50 || (draft.mode === 'custom' && !draft.ids.length)) return false;
+                savedMix = copy(draft);
+                return true;
+            },
             playShuffle: async () => {
-                if (!AppState.stations.length) return { error: 'Reset the demo to restore the sample stations.' };
-                shuffling = true; playing = true; return next();
+                const ids = stationIds().filter(id => savedMix.mode === 'pandora' || savedMix.ids.includes(id));
+                if (!ids.length) return { error: 'Choose another mix or reset the demo.' };
+                // Changes in the editor take effect the next time Shuffle starts.
+                playingMix = ids;
+                catalog = null; modeId = 0; playing = true;
+                return next();
             },
             removeStation: async id => {
                 AppState.stations = AppState.stations.filter(s => s.id !== id);
+                if (playingMix?.includes(id)) {
+                    playingMix = playingMix.filter(member => member !== id);
+                    if (stations[stationIndex].id === id) await next();
+                }
                 const scroll = document.getElementById('main-scroll');
                 const position = scroll.scrollTop;
                 renderStationsList();
@@ -136,9 +213,7 @@
         },
         player: {
             setVolume: async value => { volume = clampVolumePercent(value); return { success: true }; },
-            play: async () => { playing = !playing; updatePlayerUI({ isPlaying: playing }); updateMotion(); },
-            toggle: async () => { playing = !playing; updatePlayerUI({ isPlaying: playing }); updateMotion(); },
-            pause: async () => { playing = false; updatePlayerUI({ isPlaying: false }); updateMotion(); },
+            play: togglePlay, toggle: togglePlay, pause: async () => pause(),
             next: () => next(), prev: () => next(-1), thumbUp: token => rate(true, token), thumbDown: token => rate(false, token),
             undoFeedback: async token => {
                 ratings.delete(token); for (const item of history) if (item.trackToken === token) item.feedback = null;
@@ -227,6 +302,22 @@
     const nativePage = renderPage;
     const nativeLibrary = renderLibraryPage;
     renderLibraryPage = () => { nativeLibrary(); enhanceCards(); };
+    const openEditor = editLocalMix;
+    editLocalMix = async () => {
+        await openEditor();
+        const editor = document.getElementById('mix-editor');
+        if (!editor?.open) return;
+        const source = editor.querySelector('select');
+        source.options[0].textContent = 'Sample Shuffle';
+        editor.querySelector('#mix-import').textContent = 'Copy sample mix';
+        // The desktop editor describes account storage. Replace its display
+        // copy while keeping the same editor controls, validation and events.
+        const help = document.createElement('p');
+        help.id = 'demo-mix-help';
+        help.textContent = 'Reset or reload to clear your sample mixes. Nothing changes on Pandora.';
+        editor.querySelector('#mix-source-description').replaceWith(help);
+        source.setAttribute('aria-describedby', help.id);
+    };
     const nativeSettings = renderSettingsPage;
     renderSettingsPage = () => {
         nativeSettings({ preview: true });
@@ -279,13 +370,19 @@
         button.setAttribute('aria-label', menuPinned ? 'Collapse navigation' : 'Expand navigation');
     }
     function reset() {
-        preferences.clear(); ratings.clear(); history = []; stationIndex = 0; songIndex = 0; modeId = 0; shuffling = false; playing = true; volume = 65;
+        preferences.clear(); ratings.clear(); history = []; stationIndex = 0; songIndex = 0; modeId = 0; playing = true; volume = 65;
+        document.getElementById('mix-editor')?.remove();
+        mixRequest++;
+        savedMix = defaultMix(); playingMix = null; catalog = null; AppState.catalogArtist = null; AppState.searchQuery = '';
         motion = !reducedMotion.matches; AppState.stations = stations.map(s => ({ ...s })); AppState.libraryFilter = ''; AppState.searchResults = null; DOM.searchInput.value = '';
         applyTheme('midnight'); applyColorblindMode('none'); applyBgEffect('waves'); applyLyricsStyle('glow'); applyEffectSpeed(1); applyVolume(volume);
         renderStationsList(); renderPage('home'); publishSong(44);
     }
     AppState.isLoggedIn = true; AppState.isLoading = false;
     initEventListeners();
+    DOM.searchInput.addEventListener('input', () => {
+        if (!DOM.searchInput.value.trim()) search('');
+    });
     document.getElementById('demo-motion').addEventListener('click', () => { motion = !motion; updateMotion(); });
     document.getElementById('demo-reset').addEventListener('click', reset);
     document.getElementById('demo-menu').addEventListener('click', () => {
@@ -294,7 +391,8 @@
     });
     document.querySelector('.sidebar').addEventListener('mouseleave', () => document.querySelector('.sidebar').classList.remove('demo-nav-dismissed'));
     document.addEventListener('keydown', e => {
-        if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.card')) { e.preventDefault(); e.target.click(); }
+        if (!e.defaultPrevented && (e.key === 'Enter' || e.key === ' ') && e.target.matches('.card') &&
+            !e.target.closest('.search-section')) { e.preventDefault(); e.target.click(); }
         if (e.key === 'Escape') { menuPinned = false; document.querySelector('.sidebar').classList.remove('demo-nav-open'); updateMenuLabel(); }
     });
     document.addEventListener('visibilitychange', updateMotion);

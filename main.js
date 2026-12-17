@@ -1817,8 +1817,20 @@ async function playUri(event, payload) {
 // A local mix owns no synthetic tracks. Start one eligible station at a time
 // through the normal session, pause, takeover and feedback paths.
 function mixCandidates(ids) {
+    const selected = ids && new Set(ids);
     return currentStations.filter(s => !isShuffleStation(s) && s.canShuffleStation !== false &&
-        (!ids || ids.includes(s.stationId))).map(s => s.stationId);
+        (!selected || selected.has(s.stationId))).map(s => s.stationId);
+}
+
+// A refresh can add or remove stations while the editor is open. Use the
+// original checkboxes for edits to saved members, and current eligibility
+// for additions. Only this account's saved preset can supply missing IDs.
+function updatePresetMembers(previous, visible, editable, checked) {
+    if (!Array.isArray(previous)) return visible;
+    const selected = new Set(checked);
+    const kept = previous.filter(id => !editable.has(id) || selected.has(id));
+    const existing = new Set(previous);
+    return kept.concat(visible.filter(id => !existing.has(id)));
 }
 
 function nextMixStation(mix) {
@@ -1848,20 +1860,29 @@ ipcMain.handle('MIX:IMPORT', async event => {
 });
 ipcMain.handle('MIX:SAVE', (event, options) => {
     if (!isAppRenderer(event) || !currentStations.length || !['pandora','custom'].includes(options?.mode) ||
-        !Array.isArray(options.ids) || options.ids.length > currentStations.length) return false;
+        !Array.isArray(options.ids)) return false;
+    // The editor can list more stations than the latest collection. Only
+    // current, playable stations count towards a valid selection.
     const ids = mixCandidates(options.ids);
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
+    const previous = new Map((config.getLocalMix?.()?.presets || []).map(preset => [preset.name, preset.ids]));
+    const eligible = new Set(mixCandidates(null));
     const presets = [];
+    let activePreset = null;
     for (const item of options.presets) {
         if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
-            !Array.isArray(item.ids) || item.ids.length > 250) return false;
-        presets.push({ name:item.name.trim(), ids:mixCandidates(item.ids) });
+            !Array.isArray(item.ids) || (item.editableIds !== undefined && !Array.isArray(item.editableIds))) return false;
+        const name = item.name.trim();
+        const visible = mixCandidates(item.ids);
+        const editable = item.editableIds ? new Set(item.editableIds) : eligible;
+        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, editable, item.ids) };
+        presets.push(preset);
+        if (options.mode === 'custom' && name === options.activePreset && visible.length === ids.length &&
+            visible.every((id, index) => id === ids[index])) activePreset = preset;
     }
-    const activePreset = options.mode === 'custom' && presets.find(preset =>
-        preset.name === options.activePreset && preset.ids.length === ids.length &&
-        preset.ids.every((id, index) => id === ids[index]));
-    return config.setLocalMix({ mode:options.mode, ids, presets, activePreset:activePreset?.name ?? null });
+    // Playback filters against current eligibility each time it draws a station.
+    return config.setLocalMix({ mode:options.mode, ids:activePreset?.ids ?? ids, presets, activePreset:activePreset?.name ?? null });
 });
 
 async function playShuffle(expectedPause = null) {

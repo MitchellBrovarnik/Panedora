@@ -63,6 +63,11 @@ document.addEventListener('DOMContentLoaded', () => {
             if (linuxAsset) document.getElementById('download-linux').href = linuxAsset.browser_download_url;
             if (typeof release.tag_name === 'string' && /^v?\d+\.\d+\.\d+$/i.test(release.tag_name)) {
                 document.getElementById('latest-release-label').textContent = 'Latest release: ' + release.tag_name;
+                if (Number(release.tag_name.replace(/^v/i, '').split('.')[0]) >= 2) {
+                    document.getElementById('highlights-version').textContent = 'Panedora 2.0';
+                    document.getElementById('highlights-availability').textContent =
+                        'Available in Panedora 2.0 and later. Try Custom Shuffle and Adaptive+ in the silent demo.';
+                }
             }
         })
         .catch(() => {});

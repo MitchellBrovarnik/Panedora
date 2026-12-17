@@ -11,7 +11,7 @@ const renderer = read('renderer.js').replace("document.addEventListener('DOMCont
 const app = clean(banner + ['components.js', 'visualizer.js'].map(file => read(file)).join('\n') + '\n' + renderer);
 const css = clean(banner + read('styles.css').replace("url('assets/InterVariable.woff2')", "url('../assets/InterVariable.woff2')"));
 const revision = crypto.createHash('sha256').update(app + css + read('docs/demo/demo.js') + read('docs/demo/demo.css')).digest('hex').slice(0, 10);
-// The silent sample has no account, station modes, queue or saved mixes. Keep its Classic home.
+// The silent sample keeps Classic Home and uses only in-memory playback and mixes.
 let html = read('index.html')
     .replace('    <link rel="stylesheet" href="radio-home.css">\n', '')
     .replace('    <script src="radio-home.js"></script>\n', '')
