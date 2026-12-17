@@ -163,12 +163,14 @@ If Discord closes, the controller retries in the background with increasing dela
 
 ## Development and testing
 
-Panedora is a personal, educational project exploring desktop interface design, streaming audio and Electron application development. To run it from a checkout, use Node.js and npm. The test workflow uses Node.js 20.
+Panedora is a personal, educational project exploring desktop interface design, streaming audio and Electron application development. For development, use Node.js 24 with npm to match the test and packaging workflows. The minimum Node.js version is 22.12.0.
 
 ```sh
 npm ci
 npm start
 ```
+
+The first launch downloads the Electron binary. To prepare for offline development, run `npx install-electron` after `npm ci` while online. Installed builds include Electron and need no separate Node.js installation.
 
 Run `npm start -- --preview-whats-new` to inspect the upgrade dialog without writing the installed-version marker. Source runs skip automatic update checks.
 
@@ -184,7 +186,7 @@ The [test workflow](.github/workflows/tests.yml) runs over 400 automated tests, 
 
 [Normalization tests](tests/volume-normalization.test.js) feed the meter sustained tones, short bursts and silence. [Discord tests](tests/discord-presence.test.js) split messages across socket reads and simulate missing acknowledgements. The [Electron player suite](tests/electron-player-smoke.js) checks device takeover, audio recovery, layout changes and the upgrade preview without a live Pandora account.
 
-Run `npm run test:electron` separately to exercise [sign-in verification](tests/electron-verification-smoke.js) against a simulated challenge. Support for live Pandora challenges remains experimental.
+The Linux workflow also runs `npm run test:electron` to exercise [sign-in verification](tests/electron-verification-smoke.js) against a simulated challenge. Support for live Pandora challenges remains experimental.
 
 ### Builds and releases
 

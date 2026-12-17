@@ -23,11 +23,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm test
       - run: npm run prepare-dist
+      - name: Native sign-in verification with local fixtures
+        run: xvfb-run --auto-servernum npm run test:electron -- --no-sandbox
       - name: Native Electron player, station modes and Discord
         run: xvfb-run --auto-servernum npm run test:electron:player -- --no-sandbox
       - name: Save player screenshots
@@ -46,7 +48,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
       - run: npm ci
       - name: Native Windows keyboard recording and shortcuts
