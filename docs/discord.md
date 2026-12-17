@@ -41,7 +41,7 @@ Updates are coalesced to at most one activity write every five seconds, includin
 
 ## Implementation and verification
 
-`discord-rpc.js` implements the documented Discord IPC handshake, framing, ping/pong, and `SET_ACTIVITY` command with Node built-ins compatible with Panedora's Electron 28 runtime. It uses named pipes on Windows and Unix sockets on macOS/Linux (including the standard Flatpak Discord runtime path). Sandboxed packaging can still require access to Discord's socket.
+`discord-rpc.js` implements the documented Discord IPC handshake, framing, ping/pong, and `SET_ACTIVITY` command with the Node.js modules built into Electron. It uses named pipes on Windows and Unix sockets on macOS/Linux (including the standard Flatpak Discord runtime path). Sandboxed packaging can still require access to Discord's socket.
 
 `discord-presence.js` validates the current playback generation and track identity, takes publishable metadata from the main process, and handles reconnects, bounded updates, and clearing. It sends no Pandora credentials, session tokens, track tokens, or audio URLs to Discord. It never controls or waits on the audio player.
 

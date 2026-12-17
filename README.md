@@ -20,7 +20,7 @@ Choose your operating system’s installer from the [latest release](https://git
 | Platform | Package | Installation |
 | --- | --- | --- |
 | Windows | `.exe` | Run the installer and choose the installation directory. |
-| macOS | `.dmg` | Open the disk image and drag Panedora into Applications. |
+| macOS | `.dmg` | Panedora 2.0 requires macOS 13 (Ventura) or later. Open the disk image and drag Panedora into Applications. |
 | Linux | `.AppImage` or `.deb` | Make the AppImage executable and launch it, or install the Debian package with your package manager. |
 
 1. Sign in with your Pandora account. If Pandora requests verification, complete the check in the separate window. Panedora retries sign-in automatically.
