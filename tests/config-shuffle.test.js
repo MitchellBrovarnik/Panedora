@@ -109,7 +109,7 @@ test('sign-out keeps local mixes and the active preset but clears login data', t
     const reopen = setup(t);
     const cfg = reopen();
     const mix = {
-        mode: 'custom', ids: ['A', 'B'], activePreset: 'Study',
+        mode: 'custom', ids: ['A', 'B'], activePreset: 'Study', lastShuffle: 'preset:Weekend',
         presets: [{ name: 'Study', ids: ['A', 'B'] }, { name: 'Weekend', ids: ['C'] }]
     };
     cfg.setCredentials('One@Example.invalid', 'fixture');

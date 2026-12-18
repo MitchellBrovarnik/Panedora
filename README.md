@@ -71,6 +71,8 @@ Under **Smarter Shuffle**, each local mix has three optional settings. All start
 - **Prefer unthumbed songs** favors songs you haven’t rated on the source station, based on the ratings Pandora sends. With both preferences on, a song outside the 12-hour window wins over a recent repeat, even if you’ve thumbed it.
 - **Preload next station (Experimental)** starts preparing one song and its artwork about a second into playback, once the current song has enough audio buffered. This can speed up early skips and natural transitions. The next song stays paused until the switch. An unused preload can cost extra data. Both song preferences work with preloading off. If the next station needs a mode change or the audio isn’t ready, Panedora switches normally.
 
+If you close Panedora while listening to Shuffle, **New Home (Beta)** features your last mix when you return. Choose **Play mix** to start a fresh round. Nothing plays automatically. Choosing a different mix in the picker won’t replace the featured mix until you listen to it.
+
 On **New Home (Beta)**, Pandora Shuffle stays first, followed by your four most recently saved named mixes. If you have more, select **Choose mixes** to pick up to four or **Use latest four** to restore automatic ordering. **Edit mixes** always shows the full list under **Custom · Local**.
 
 Thumbs up and down tune the station. To remove a rating, click the highlighted thumb again. If a thumbs-down skipped a song, find it under **Now Playing → Recently played** and click its highlighted thumbs-down. The panel keeps up to 20 previous tracks from this session, even with long-term history disabled. On-demand songs have no station rating controls.

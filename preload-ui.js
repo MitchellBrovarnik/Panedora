@@ -140,6 +140,7 @@ contextBridge.exposeInMainWorld('api', {
         importMix: () => ipcRenderer.invoke('MIX:IMPORT'),
         saveMix: options => ipcRenderer.invoke('MIX:SAVE', options),
         playShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE'),
+        playLastShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_LAST_SHUFFLE'),
         artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),
         removeStation: (id) => ipcRenderer.invoke('CONTENT:REMOVE_STATION', id),

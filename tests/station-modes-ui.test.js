@@ -1921,6 +1921,53 @@ function radioHome(t) {
     return { ...s, choose, stations };
 }
 
+test('idle New Home features the last heard mix without starting playback or changing the picker', async t => {
+    const { window, ui, choose } = radioHome(t);
+    const ids = ['station-1', 'station-2', 'station-3', 'station-4'];
+    const lastShuffle = { mode: 'custom', activePreset: 'Evening', ids };
+    const content = window.api.content;
+    let plays = 0;
+    content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [{ name: 'Evening', ids }], lastShuffle });
+    content.playLastShuffle = async () => { plays++; };
+    ui.state.playerState = {};
+    await window.RadioHome.refreshMix();
+    assert.equal(choose('.radio-feature h1').textContent, 'Shuffle Stations');
+    assert.equal(choose('.radio-feature .radio-badge').textContent, 'Evening');
+    assert.equal(choose('.radio-live span').textContent, 'Last mix');
+    assert.equal(choose('.radio-action').textContent.trim(), 'Play mix');
+    assert.equal(choose('.radio-play-mix').title, 'Play Pandora Shuffle');
+    assert.equal(choose('.radio-cover').querySelectorAll('img').length, 4);
+    assert.equal(choose('.radio-feature .radio-pin'), null);
+    assert.equal(ui.state.playerState.isShuffle, undefined);
+    assert.equal(plays, 0);
+    choose('.radio-action').click();
+    choose('.radio-sleeve').click();
+    assert.equal(plays, 1);
+    await tick();
+    choose('.radio-sleeve').click();
+    assert.equal(plays, 2);
+    ui.update({ stationId: 'station-1', isShuffle: true, shuffleMix: { name: 'Evening', ids, all: false }, isPlaying: true });
+    assert.equal(choose('.radio-action').textContent.trim(), 'Open player');
+    assert.equal(choose('.radio-live span').textContent, 'On air');
+    ui.update({ stationId: 'station-2', isShuffle: false, shuffleMix: null, isPlaying: false });
+    assert.equal(choose('.radio-feature h1').textContent, 'Station 2');
+    assert.equal(choose('.radio-live span').textContent, 'Paused');
+});
+
+test('idle Home falls back for unavailable members and supports Pandora Shuffle without local artwork', async t => {
+    const { window, ui, choose } = radioHome(t);
+    ui.state.playerState = {};
+    const settings = { mode: 'pandora', ids: [], lastShuffle: { mode: 'custom', ids: ['gone'], activePreset: 'Old' } };
+    window.api.content.getMix = async () => settings;
+    await window.RadioHome.refreshMix();
+    assert.equal(choose('.radio-action').textContent.trim(), 'Play station');
+    settings.lastShuffle = { mode: 'pandora', ids: [] };
+    await window.RadioHome.refreshMix();
+    assert.equal(choose('.radio-badge').textContent, 'Pandora Shuffle');
+    assert.equal(choose('.radio-action').textContent.trim(), 'Play mix');
+    assert.ok(choose('.radio-cover svg'));
+});
+
 test('Home layout offers Classic by default and recognizes an existing New Home (Beta) preference', t => {
     const { ui, window, node } = setup(t);
     ui.render('settings');

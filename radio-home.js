@@ -378,7 +378,8 @@ window.RadioHome = (() => {
     function drawFeature(home, state, station, covers, title, mixName) {
         const feature = home.querySelector('.radio-feature');
         const active = !!(state.stationId || state.onDemand);
-        const hint = active ? 'Open Now Playing' : station ? 'Play station' : 'Find a station';
+        const lastMix = !active && mixName;
+        const hint = active ? 'Open Now Playing' : lastMix ? 'Play mix' : station ? 'Play station' : 'Find a station';
         const action = active ? () => renderPage('nowplaying') : station ? () => playStation(station) : () => renderPage('search');
         feature.innerHTML = `<div class="radio-wash"></div>
             <div class="radio-line"><span class="radio-live">${icon(state.isShuffle ? 'shuffle' : 'signal')}<span></span></span>
@@ -395,7 +396,8 @@ window.RadioHome = (() => {
                 <section class="station-tuning" id="np-station-tuning" aria-labelledby="np-tuning-title" hidden></section>
             </div>`;
         if (station) addPin(feature.querySelector('.radio-line'), station);
-        feature.querySelector('.radio-sleeve').onclick = feature.querySelector('.radio-action').onclick = action;
+        feature.querySelector('.radio-sleeve').onclick = feature.querySelector('.radio-action').onclick =
+            lastMix ? () => playLastMix(feature) : action;
         const cover = feature.querySelector('.radio-cover');
         if (!covers.length && state.isShuffle) cover.innerHTML = icon('shuffle');
         else {
@@ -403,6 +405,16 @@ window.RadioHome = (() => {
             for (const url of art) cover.append(image(url));
             feature.querySelector('.radio-wash').append(image(art[0]));
         }
+    }
+
+    async function playLastMix(feature) {
+        const controls = feature.querySelectorAll('.radio-action, .radio-sleeve');
+        for (const control of controls) control.disabled = true;
+        try {
+            const result = await window.api.content.playLastShuffle();
+            if (result?.error) showErrorToast(result.error);
+        } catch { showErrorToast('Could not start Shuffle.'); }
+        finally { for (const control of controls) control.disabled = false; }
     }
 
     function drawTiles(grid, stations) {
@@ -452,17 +464,17 @@ window.RadioHome = (() => {
         }
     }
 
-    // Player updates are frequent. Pause, thumbs and mode changes must leave the
-    // cover, currently focused controls and open menus in place.
-    function sync() {
-        const home = document.getElementById('radio-home');
-        if (!home) return;
-        const state = AppState.playerState;
-        const stations = stationsByRecency();
-        const regular = stations.filter(s => !isShuffleCollectionStation(s));
+    function syncFeature(home, state, stations, regular) {
+        // A resting card is a shortcut. Keep player state, the lower picker and
+        // the rest of Home independent until the listener presses Play.
+        const last = !state.stationId && !state.onDemand && !state.isShuffle && !state.stationLoading &&
+            stations.length && home.mix?.lastShuffle;
+        const previous = last && mixDetails(last, stations);
+        const resting = previous && (!previous.local || previous.members.length) ? previous : null;
+        if (resting) state = { ...state, isShuffle: true };
         const current = state.isShuffle || state.onDemand ? null : state.stationId
             ? regular.find(s => idOf(s) === String(state.stationId)) : regular[0];
-        const playingMix = state.isShuffle && mixDetails(state.shuffleMix ? {
+        const playingMix = resting || state.isShuffle && mixDetails(state.shuffleMix ? {
             mode: state.shuffleMix.all ? 'all' : 'custom', ids: state.shuffleMix.ids,
             activePreset: state.shuffleMix.name, presets: home.mix?.presets
         } : { mode: 'pandora' }, stations);
@@ -479,7 +491,20 @@ window.RadioHome = (() => {
         const live = home.querySelector('.radio-live span');
         const status = state.stationLoading ? 'Loading' : state.isPlaying ? 'On air'
             : state.stationId || state.onDemand ? 'Paused' : current ? 'Last station' : 'Radio';
-        if (live.textContent !== status) live.textContent = status;
+        const label = resting ? 'Last mix' : status;
+        if (live.textContent !== label) live.textContent = label;
+        return current;
+    }
+
+    // Player updates are frequent. Pause, thumbs and mode changes must leave the
+    // cover, currently focused controls and open menus in place.
+    function sync() {
+        const home = document.getElementById('radio-home');
+        if (!home) return;
+        const state = AppState.playerState;
+        const stations = stationsByRecency();
+        const regular = stations.filter(s => !isShuffleCollectionStation(s));
+        const current = syncFeature(home, state, stations, regular);
         renderStationModes();
         if (state.stationId && !state.isShuffle && (!state.stationModes || state.stationModes.status === 'idle')) {
             void requestStationModes();

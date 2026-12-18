@@ -1931,6 +1931,94 @@ test('Artist Only falls back on an ineligible station or account, including a ch
     }
 });
 
+test('Home remembers only heard Shuffle playback and plays that mix independently of the picker', async () => {
+    const evening = { name: 'Evening', ids: ['station-1'], smart: { preload: true } };
+    const morning = { name: 'Morning', ids: ['station-2'] };
+    const draft = (active, presets = [evening, morning]) =>
+        ({ mode: 'custom', activePreset: active.name, ids: active.ids, presets });
+    let saved, writes = 0;
+    const config = { getLocalMix: () => saved, setLocalMix: value => { saved = value; writes++; return true; } };
+    const s = setup(config);
+    const event = { sender: s.window.webContents };
+    const save = options => s.handlers.get('MIX:SAVE')(event, options);
+    const heard = s.handlers.get('PLAYER:HEARD');
+    assert.equal(save({ ...draft(evening), lastShuffle: 'preset:Morning' }), true);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const first = s.getCurrentState();
+    heard({}, first);
+    heard(event, { ...first, trackToken: 'stale' });
+    assert.equal(saved.lastShuffle, undefined);
+    heard(event, first);
+    heard(event, first);
+    assert.equal(writes, 2);
+    assert.equal(save(draft(morning)), true);
+    const restarted = catalogPlayer({ ...config, getAfterPlayback: () => 'return' });
+    const sender = { sender: restarted.window.webContents };
+    const last = restarted.handlers.get('MIX:GET')(sender).lastShuffle;
+    assert.equal(last.activePreset, 'Evening');
+    assert.deepEqual([...last.ids], ['station-1']);
+    assert.equal(restarted.started.length, 0);
+    const play = restarted.handlers.get('CONTENT:PLAY_LAST_SHUFFLE');
+    assert.ok((await play({})).error);
+    assert.equal(restarted.started.length, 0);
+    await play(sender);
+    const state = restarted.getCurrentState();
+    assert.equal(state.stationId, 'station-1');
+    assert.equal(state.shuffleMix.name, 'Evening');
+    assert.equal(state.shuffleMix.smart.preload, true);
+    assert.equal(saved.activePreset, 'Morning');
+    // An intervening queue item must return to the mix we played from Home.
+    editQueue(restarted, 'add', 'TR:31');
+    await restarted.command('next', restarted.position(5));
+    assert.equal(restarted.getCurrentState().trackToken, 'TR:31');
+    await restarted.command('next', { ...restarted.position(180), natural: true });
+    assert.equal(restarted.getCurrentState().shuffleMix.name, 'Evening');
+    await restarted.playStation('station-2');
+    restarted.handlers.get('PLAYER:HEARD')(sender, restarted.getCurrentState());
+    assert.equal(saved.lastShuffle, undefined);
+    assert.ok((await play(sender)).error);
+    assert.equal(restarted.getCurrentState().stationId, 'station-2');
+});
+
+test('the last mix follows renames and is forgotten on deletion even while playing', async () => {
+    const before = { name: 'Before', ids: ['station-1'] };
+    const after = { ...before, name: 'After' };
+    let saved = { mode: 'custom', activePreset: before.name, ids: before.ids, presets: [before] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: next => { saved = next; return true; } });
+    const event = { sender: s.window.webContents };
+    const last = () => s.handlers.get('MIX:GET')(event).lastShuffle;
+    const heard = () => s.handlers.get('PLAYER:HEARD')(event, s.getCurrentState());
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    heard();
+    assert.equal(s.handlers.get('MIX:SAVE')(event, { mode: 'custom', activePreset: after.name, ids: after.ids,
+        renamedFrom: before.name, presets: [after] }), true);
+    assert.equal(last().activePreset, after.name);
+    heard();
+    assert.equal(last().activePreset, after.name);
+    assert.equal(s.handlers.get('MIX:SAVE')(event, { mode: 'pandora', ids: [], presets: [] }), true);
+    assert.equal(last(), undefined);
+    heard();
+    assert.equal(last(), undefined);
+});
+
+test('Pandora Shuffle can be the last mix even if the picker now shows a local preset', async () => {
+    let saved = { mode: 'pandora', ids: [] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: next => { saved = next; return true; }, rememberShuffle() {} });
+    const event = { sender: s.window.webContents };
+    let calls = 0;
+    s.api.getShuffleStation = async () => ({ stationId: 'shuffle-' + (++calls) });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    s.handlers.get('PLAYER:HEARD')(event, s.getCurrentState());
+    assert.equal(s.handlers.get('MIX:SAVE')(event, { mode: 'custom', activePreset: 'Local', ids: ['station-1'],
+        presets: [{ name: 'Local', ids: ['station-1'] }] }), true);
+    assert.equal(s.handlers.get('MIX:GET')(event).lastShuffle.mode, 'pandora');
+    assert.equal(calls, 1);
+    await s.handlers.get('CONTENT:PLAY_LAST_SHUFFLE')(event);
+    assert.equal(calls, 2);
+    assert.equal(s.getCurrentState().stationId, 'shuffle-2');
+    assert.equal(saved.activePreset, 'Local');
+});
+
 test('a saved mode applies on recovery and the next station, without changing the playing mix on Save', async () => {
     const presets = [{ name: 'Daily', ids: ['station-1'], tuneMode: 'Deep Cuts' }];
     let saved;

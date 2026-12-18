@@ -736,6 +736,9 @@ function catalogContinuation(session, track) {
     const choice = config.getAfterPlayback?.();
     if (choice === 'radio' && track?.catalogId && api?.hasPremiumAccess?.()) return 'radio';
     const station = session?.returnStation;
+    if (choice === 'return' && station?.mix) {
+        return mixCandidates(station.mix.all ? null : station.mix.ids).length ? 'return' : null;
+    }
     if (choice === 'return' && station && (station.shuffle ||
         currentStations.some(item => item.stationId === station.id))) return 'return';
     return null;
@@ -747,7 +750,10 @@ async function continueAfterCatalog(session, track, current) {
     if (!choice || !current()) return;
     if (choice === 'return') {
         if (session.returnStation.shuffle) {
-            const result = await playShuffle(pauseRevision);
+            // Saving a different mix while listening changes the next manual start only.
+            const { mix } = session.returnStation;
+            const result = mix ? await playStation(nextMixStation(mix), null, mix)
+                : await playPandoraShuffle(pauseRevision);
             if (result?.error) sendToUI('UI:ERROR', { message:result.error });
             return;
         }
@@ -919,7 +925,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
         }
         if (!isCurrent()) return { success: false };
         const returnStation = previous?.returnStation || (currentStation && {
-            id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation)
+            id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation), mix: activeMix
         });
         if (queued && songQueue.includes(queued)) songQueue.splice(songQueue.indexOf(queued), 1);
         catalogSession = { selection, position, elapsed: resumeAt, finished: false, returnStation };
@@ -1851,6 +1857,7 @@ ipcMain.handle('PLAYER:HEARD', (event, expected) => {
         stationLoading || streamReclaimed || isPaused) return;
     const track = currentPlaylist[currentTrackIndex];
     recentSongs.remember(track);
+    rememberHeardSource();
     if (isMiniPlayer || !activeMix?.fallbackTracks?.has(track) || !currentStation) return;
 
     // Each playShuffle call creates a mix with a single fixed listening mode.
@@ -2080,7 +2087,38 @@ function nextMixStation(mix, peek = false) {
     return peek ? mix.bag.at(-1) : mix.bag.pop();
 }
 
-ipcMain.handle('MIX:GET', event => isAppRenderer(event) ? config.getLocalMix() : null);
+// Remember a reference within this listener's saved mixes. Never persist a
+// playlist, a stream URL, or the shuffled station as the source to replay.
+function lastShuffleSettings(saved) {
+    const key = saved?.lastShuffle;
+    if (!key) return;
+    if (key === 'pandora') return { mode: 'pandora', ids: [] };
+    const preset = saved.presets?.find(item => 'preset:' + item.name === key);
+    if (preset) return { mode: 'custom', activePreset: preset.name, ids: preset.ids,
+        tuneMode: preset.tuneMode, smart: preset.smart };
+    // Unnamed mixes from older releases have no independent preset.
+    if (!saved.activePreset && key === saved.mode && ['all', 'custom'].includes(key)) {
+        return { mode: key, ids: saved.ids, tuneMode: saved.tuneMode, smart: saved.smart };
+    }
+}
+
+function rememberHeardSource() {
+    const saved = config.getLocalMix?.();
+    if (!saved) return;
+    let lastShuffle;
+    if (activeMix) lastShuffle = activeMix.name ? 'preset:' + activeMix.name : activeMix.all ? 'all' : 'custom';
+    else if (!catalogSession && isShuffleStation(currentStation)) lastShuffle = 'pandora';
+    if (lastShuffle === saved.lastShuffle) return;
+    const next = { ...saved, lastShuffle };
+    if (lastShuffle && !lastShuffleSettings(next)) delete next.lastShuffle;
+    if (next.lastShuffle !== saved.lastShuffle) config.setLocalMix?.(next);
+}
+
+ipcMain.handle('MIX:GET', event => {
+    if (!isAppRenderer(event)) return null;
+    const saved = config.getLocalMix();
+    return saved?.lastShuffle ? { ...saved, lastShuffle: lastShuffleSettings(saved) } : saved;
+});
 ipcMain.handle('MIX:IMPORT', async event => {
     if (!isAppRenderer(event)) return null;
     const revision = selectionRevision;
@@ -2097,7 +2135,8 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     const ids = mixCandidates(options.ids);
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
-    const previous = new Map((config.getLocalMix?.()?.presets || []).map(preset => [preset.name, preset.ids]));
+    const prior = config.getLocalMix?.();
+    const previous = new Map((prior?.presets || []).map(preset => [preset.name, preset.ids]));
     const { renamedFrom } = options;
     if (renamedFrom !== undefined && (options.mode !== 'custom' || !previous.has(renamedFrom) ||
         previous.has(options.activePreset) || options.presets.some(item => item?.name === renamedFrom))) return false;
@@ -2131,23 +2170,27 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         if (tuneMode) mix.tuneMode = tuneMode;
         Object.assign(mix, SmartShuffle.options((activePreset || options).smart));
     }
+    // Saving or selecting a different mix isn't playback. Follow an explicit
+    // rename, and drop the reference if the last preset no longer exists.
+    if (prior?.lastShuffle) {
+        mix.lastShuffle = renamedFrom && prior.lastShuffle === 'preset:' + renamedFrom
+            ? 'preset:' + activePreset.name : prior.lastShuffle;
+        if (!lastShuffleSettings(mix)) delete mix.lastShuffle;
+    }
     const saved = config.setLocalMix(mix);
     if (saved && renamedFrom && activeMix?.name === renamedFrom) activeMix.name = activePreset.name;
     return saved;
 });
 
-async function playShuffle(expectedPause = null) {
+async function playShuffle() {
     const saved = config.getLocalMix?.();
     if (saved && ['all','custom'].includes(saved.mode)) {
-        ++selectionRevision;
-        sendToUI('UI:LOADING', { isLoading:false });
-        const tuneMode = MIX_TUNES.has(saved.tuneMode) ? saved.tuneMode : null;
-        const mix = { ids:saved.ids, all:saved.mode === 'all', name:saved.activePreset, tuneMode, bag:[],
-            ...SmartShuffle.options(saved.smart) };
-        const id = nextMixStation(mix);
-        if (!id) return { error:'No eligible stations. Open Edit mix on the Shuffle Stations card.' };
-        return playStation(id, null, mix);
+        return playLocalShuffle(saved);
     }
+    return playPandoraShuffle();
+}
+
+async function playPandoraShuffle(expectedPause = null) {
     const selection = ++selectionRevision;
     const generation = playbackGeneration;
     sendToUI('UI:LOADING', { isLoading: true });
@@ -2181,7 +2224,23 @@ async function playShuffle(expectedPause = null) {
     }
 }
 
+function playLocalShuffle(saved) {
+    ++selectionRevision;
+    sendToUI('UI:LOADING', { isLoading:false });
+    const tuneMode = MIX_TUNES.has(saved.tuneMode) ? saved.tuneMode : null;
+    const mix = { ids:saved.ids, all:saved.mode === 'all', name:saved.activePreset, tuneMode, bag:[],
+        ...SmartShuffle.options(saved.smart) };
+    const id = nextMixStation(mix);
+    if (!id) return { error:'No eligible stations. Open Edit mix on the Shuffle Stations card.' };
+    return playStation(id, null, mix);
+}
+
 ipcMain.handle('CONTENT:PLAY_SHUFFLE', () => trackSelection(playShuffle()));
+ipcMain.handle('CONTENT:PLAY_LAST_SHUFFLE', event => {
+    const saved = isAppRenderer(event) && lastShuffleSettings(config.getLocalMix());
+    if (!saved) return { error: 'That mix is no longer available. Choose another mix.' };
+    return trackSelection(saved.mode === 'pandora' ? playPandoraShuffle() : playLocalShuffle(saved));
+});
 
 // Search
 ipcMain.handle('CONTENT:SEARCH', async (event, query) => {
