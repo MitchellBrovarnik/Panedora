@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Run the actual renderer listeners with a small DOM/audio stand-in. These
 // checks verify playback ordering; native Electron fixtures cover real media.
-function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
+function setup({ deferPlay = false, withDiscord = false, volume, heard } = {}) {
     function element() {
         const listeners = new Map();
         const classes = new Set();
@@ -55,9 +55,9 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
         querySelector: selector => selector === 'audio' ? audio : null,
         querySelectorAll: () => [],
         addEventListener() {},
-        body: { ...element(), appendChild(node) { if (node.className === 'error-toast') toasts.push(node); } },
+        body: { ...element(), appendChild(node) { if (node.className?.endsWith('-toast')) toasts.push(node); } },
         createElement: type => {
-            if (type === 'div') return { ...element(), remove() {} };
+            if (type === 'div') return { ...element(), remove() { this.removed = true; } };
             assert.equal(type, 'audio');
             audio = {
                 ...element(), paused: true, currentTime: 0, plays: 0, error: null, ended: false, readyState: 4,
@@ -75,6 +75,7 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
     };
     const api = {
         player: { play: async () => { resumeRequests++; return { success: true }; },
+            heard,
             pause: async () => { pauseRequests++; return { success: true }; },
             catalogEvent: value => catalogReports.push(value),
             recoverAudio: async expected => { recoveryRequests.push(expected); return { success: true }; },
@@ -112,6 +113,41 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
         fireTimers: () => { for (const timer of [...timers]) { timers.delete(timer); timer.callback(); } }
     };
 }
+
+test('a fallback notice appears only once audio plays and expires after four seconds', async () => {
+    const message = 'Deep Cuts is unavailable on <Station>. Playing My Station instead.';
+    const s = setup({ heard: async () => message });
+    s.state({ isPlaying: true });
+    assert.equal(s.toasts.length, 0);
+    s.audio.dispatch('playing');
+    s.audio.dispatch('playing');
+    await Promise.resolve();
+    assert.equal(s.toasts.length, 1);
+    const [notice] = s.toasts;
+    assert.equal(notice.className, 'mix-mode-toast');
+    assert.equal(notice.role, 'status');
+    assert.equal(notice.textContent, message);
+    const expiry = [...s.timers].find(timer => timer.delay === 4000);
+    assert.ok(expiry);
+    expiry.callback();
+    assert.equal(notice.removed, true);
+});
+
+test('entering mini or changing tracks clears the fallback and ignores late replies', async () => {
+    for (const mini of [true, false]) {
+        for (const delayed of [true, false]) {
+            const s = setup({ heard: async () => 'Fallback' });
+            s.state({ isPlaying: true });
+            s.audio.dispatch('playing');
+            if (!delayed) await Promise.resolve();
+            if (mini) s.mini();
+            else s.state({ isPlaying: true, trackToken: 'different' });
+            await Promise.resolve();
+            assert.equal(s.toasts.length, delayed ? 0 : 1);
+            assert.ok(s.toasts.every(toast => toast.removed));
+        }
+    }
+});
 
 test('normalization follows the current audio seek and ignores stale seek events', () => {
     const s = setup();

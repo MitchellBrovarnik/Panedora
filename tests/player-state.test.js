@@ -1924,6 +1924,10 @@ test('Artist Only falls back on an ineligible station or account, including a ch
         await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
         assert.deepEqual(changes, ['eligible', 'lost'].includes(scenario) ? [5] : [], scenario);
         assert.deepEqual(s.started, [['station-1', scenario === 'eligible' ? 'artist' : 'normal']], scenario);
+        const { trackToken, playbackGeneration } = s.getCurrentState();
+        const notice = s.handlers.get('PLAYER:HEARD')({ sender: s.window.webContents }, { trackToken, playbackGeneration });
+        assert.equal(notice, scenario === 'eligible' ? undefined :
+            'Artist Only is unavailable on this station. Playing My Station instead.', scenario);
     }
 });
 
@@ -2592,6 +2596,53 @@ async function smartMix(smart = { avoidRecent: true, preferUnrated: true, preloa
         prepare: overrides => invoke('PLAYER:PREPARE_MIX', { ...identity(), remaining: 17, ...overrides }) };
 }
 
+test('all custom modes notify once per affected station in each session, including a preloaded switch', async () => {
+    for (const tuneMode of ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only']) {
+        const s = await smartMix({ preload: true }, { tuneMode });
+        const message = tuneMode + ' is unavailable on this station. Playing My Station instead.';
+        const heard = () => s.invoke('PLAYER:HEARD', s.identity());
+        const first = s.identity();
+        assert.equal(s.invoke('PLAYER:HEARD', { ...first, trackToken: 'stale' }), undefined);
+        assert.equal(heard(), message);
+        assert.equal(heard(), undefined);
+        const prepared = await s.prepare();
+        assert.ok(prepared);
+        s.invoke('PLAYER:MIX_BUFFER', prepared.id, true);
+        assert.equal(heard(), undefined, 'preparing another station cannot notify');
+        await s.skipTrack();
+        assert.equal(s.getCurrentState().trackToken, prepared.trackToken);
+        assert.equal(s.invoke('PLAYER:HEARD', first), undefined);
+        assert.equal(heard(), message, 'each station has its own notice');
+        for (let i = 0; i < 4; i++) {
+            await s.skipTrack();
+            assert.equal(heard(), undefined);
+        }
+        await s.invoke('CONTENT:PLAY_SHUFFLE');
+        assert.equal(heard(), message, 'starting Shuffle again starts a new session');
+        await s.playStation('station-1');
+        assert.equal(heard(), undefined, 'opening a station directly is not a fallback');
+    }
+    const ordinary = await smartMix();
+    assert.equal(ordinary.invoke('PLAYER:HEARD', ordinary.identity()), undefined, 'My Station was selected explicitly');
+});
+
+test('neither mini layout displays or consumes a Shuffle fallback notice', async () => {
+    for (const legacy of [false, true]) {
+        const s = setup({ getLegacyMiniplayer: () => legacy,
+            getLocalMix: () => ({ mode: 'custom', ids: ['station-1'], tuneMode: 'Discovery' }) });
+        const { toggle } = miniWindow(s);
+        const heard = () => s.handlers.get('PLAYER:HEARD')({ sender: s.window.webContents }, s.getCurrentState());
+        const trackName = 'Example Radio';
+        s.seed([track()], { name: trackName });
+        await toggle();
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        assert.equal(heard(), undefined);
+        await toggle();
+        await s.skipTrack();
+        assert.equal(heard(), 'Discovery is unavailable on Example Radio. Playing My Station instead.');
+    }
+});
+
 test('smart shuffle peeks once without advancing the bag, changing playback or sending thumbs', async () => {
     const s = await smartMix();
     const first = s.getCurrentState();
@@ -2752,6 +2803,8 @@ test('a local mix recovers its preferred mode when the station offers it again, 
             available = true;
             await next(other, target);
             assert.equal(s.messages.at(-1).data.preparedId, undefined);
+            assert.equal(s.invoke('PLAYER:HEARD', s.identity()), undefined,
+                'a discarded fallback never notifies after the requested mode returns');
         }
     }
 });

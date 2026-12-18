@@ -104,7 +104,7 @@ contextBridge.exposeInMainWorld('api', {
         next: (expectedTrack) => ipcRenderer.invoke('PLAYER:CMD', { action: 'next', value: expectedTrack }),
         prepareMix: expected => ipcRenderer.invoke('PLAYER:PREPARE_MIX', expected),
         mixBuffer: (id, ready) => { void ipcRenderer.invoke('PLAYER:MIX_BUFFER', id, ready).catch(() => {}); },
-        heard: expected => { void ipcRenderer.invoke('PLAYER:HEARD', expected).catch(() => {}); },
+        heard: expected => ipcRenderer.invoke('PLAYER:HEARD', expected).catch(() => null),
         shuffleHistory: (session, rows) => ipcRenderer.invoke('PLAYER:SHUFFLE_HISTORY', session, rows),
         recoverAudio: (expectedTrack) => ipcRenderer.invoke('PLAYER:RECOVER_AUDIO', expectedTrack),
         prev: (position) => ipcRenderer.invoke('PLAYER:CMD', { action: 'prev', value: position }),

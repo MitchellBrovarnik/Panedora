@@ -63,7 +63,7 @@ On **Now Playing**, open **Tune your station** to see the modes Pandora offers f
 Choose **Edit mix** on the Shuffle Stations card in Home or Library. Filter stations by name and use the artwork to identify them.
 
 - **Pandora Shuffle** uses the station selection saved with Pandora. Edit that selection in Pandora to keep it consistent across devices.
-- **Custom · Local** lets you save named mixes on this computer. Start with an empty selection or use **Copy from Pandora** when available. Panedora plays one song from each selected station per round. Choose a **Listening mode** for each mix, including Discovery, Deep Cuts, Newly Released, Crowd Faves or Artist Only (Premium). My Station is the default. If a station doesn’t offer the selected mode, that station uses My Station instead. Opening a station directly restores its previous mode when available.
+- **Custom · Local** lets you save named mixes on this computer. Start with an empty selection or use **Copy from Pandora** when available. Panedora plays one song from each selected station per round. Choose a **Listening mode** for each mix, including Discovery, Deep Cuts, Newly Released, Crowd Faves or Artist Only (Premium). My Station is the default. If a station doesn’t offer the selected mode, it uses My Station until the mode returns. Outside the mini player, a brief notice appears once per affected station during each Shuffle session. Opening a station directly restores its previous mode when available.
 
 Under **Smarter Shuffle**, each local mix has three optional settings. All start off.
 

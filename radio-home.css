@@ -266,6 +266,35 @@
 }
 #mix-editor .mix-options img { width: 34px; height: 34px; object-fit: cover; border-radius: 8px; }
 
+.mix-mode-toast {
+    position: fixed;
+    z-index: 10000;
+    bottom: calc(var(--player-h) + 24px);
+    left: 50%;
+    transform: translateX(-50%);
+    width: max-content;
+    max-width: min(560px, 90vw);
+    padding: 10px 16px;
+    border: 1px solid var(--glass-border-hover);
+    border-radius: var(--r-sm);
+    background: linear-gradient(var(--glass-hover), var(--glass)), var(--bg-base);
+    box-shadow: 0 6px 24px #0004;
+    color: var(--text-1);
+    font-size: 13px;
+    line-height: 1.4;
+    text-align: center;
+    overflow-wrap: anywhere;
+    pointer-events: none;
+}
+.mini-mode .mix-mode-toast { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+    .mix-mode-toast { animation: mix-notice 4s ease both; }
+    @keyframes mix-notice {
+        0%, 100% { opacity: 0; }
+        4%, 94% { opacity: 1; }
+    }
+}
+
 /* Two rows of shortcuts, whether Play again is visible or hidden. */
 .radio-browse {
     --section-gap: clamp(14px, 2.8vh, 34px);

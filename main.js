@@ -1044,6 +1044,18 @@ async function getStationPlaylist(stationId, generation, { start = false, starti
     const isCurrent = () => generation === playbackGeneration;
     const saveError = { error: 'Could not save the station’s previous tune mode. Try Play again.' };
 
+    // A refill can have a different mode from the song still playing. Mark
+    // only confirmed fallback songs and wait for the renderer to hear one.
+    function forMode(result, modeId) {
+        if (mix?.tuneMode && modeId === MY_STATION_MODE_ID && result.tracks?.length) {
+            mix.fallbackTracks ??= new WeakSet();
+            for (const track of result.tracks) {
+                if (SmartShuffle.isSong(track)) mix.fallbackTracks.add(track);
+            }
+        }
+        return result;
+    }
+
     // A new session can reset the mode before we can read it back. Preserve
     // the old choice first, even when this station wasn't open in the UI.
     let before;
@@ -1058,7 +1070,7 @@ async function getStationPlaylist(stationId, generation, { start = false, starti
         if (localShuffle && prepared && prepared.mix === mix && prepared.stationId === stationId &&
             prepared.session === api.loginGeneration && Date.now() < prepared.expires &&
             before.currentModeId === prepared.mode && matchesMixMode(mix, before)) {
-            return { tracks: prepared.tracks, preparedId: prepared.id };
+            return forMode({ tracks: prepared.tracks, preparedId: prepared.id }, mixTargetMode(mix.tuneMode, before));
         }
     }
 
@@ -1077,14 +1089,14 @@ async function getStationPlaylist(stationId, generation, { start = false, starti
     // A station without interactive radio has no tuning to reset. An empty
     // reply after observing a tuned station isn't proof that it was reset.
     if (localShuffle && !modes.available && modes.currentModeId === null) {
-        return before?.currentModeId > MY_STATION_MODE_ID ? modeError : playlist;
+        return before?.currentModeId > MY_STATION_MODE_ID ? modeError : forMode(playlist, targetMode);
     }
 
     // The first songs may have been picked before the session reset.
     const alreadyTuned = !before || (before.success && before.currentModeId === targetMode);
     if (modes.currentModeId === targetMode && alreadyTuned) {
         if (!localShuffle && playlist.tracks?.length) config.setShuffleReturnMode(stationId, null);
-        return playlist;
+        return forMode(playlist, targetMode);
     }
 
     if (modes.currentModeId !== targetMode) {
@@ -1132,7 +1144,7 @@ async function getStationPlaylist(stationId, generation, { start = false, starti
     if (!confirmed.success || confirmed.currentModeId !== targetMode ||
         (localShuffle && targetMode !== MY_STATION_MODE_ID && mixTargetMode(mix.tuneMode, confirmed) !== targetMode)) return modeError;
     if (!localShuffle && fresh.tracks?.length) config.setShuffleReturnMode(stationId, null);
-    return fresh;
+    return forMode(fresh, targetMode);
 }
 
 async function playStation(stationId, startingAtTrackId = null, mix = null, prepared = null) {
@@ -1805,7 +1817,16 @@ ipcMain.handle('PLAYER:SHUFFLE_HISTORY', (event, session, rows) => {
 ipcMain.handle('PLAYER:HEARD', (event, expected) => {
     if (!isAppRenderer(event) || !expected?.trackToken || !matchesCurrentTrack(expected) ||
         stationLoading || streamReclaimed || isPaused) return;
-    recentSongs.remember(currentPlaylist[currentTrackIndex]);
+    const track = currentPlaylist[currentTrackIndex];
+    recentSongs.remember(track);
+    if (isMiniPlayer || !activeMix?.fallbackTracks?.has(track) || !currentStation) return;
+
+    // Each playShuffle call creates a mix with a single fixed listening mode.
+    // Keep this per session across rounds, pauses and renderer reloads.
+    const notified = activeMix.notifiedStations ??= new Set();
+    if (notified.has(currentStation.stationId)) return;
+    notified.add(currentStation.stationId);
+    return `${activeMix.tuneMode} is unavailable on ${currentStation.name || 'this station'}. Playing My Station instead.`;
 });
 ipcMain.handle('PLAYER:RECOVER_AUDIO', (event, expected) =>
     isAppRenderer(event) ? recoverAudio(expected) : { success: false });

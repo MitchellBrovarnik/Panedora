@@ -4206,11 +4206,12 @@ function checkClassicMarquee(inner) {
 }
 
 function updatePlayerUI(state) {
-    if ((state.stationId !== undefined && state.stationId !== AppState.playerState.stationId) ||
-        (state.playbackGeneration !== undefined && state.playbackGeneration !== AppState.playerState.playbackGeneration)) {
-        stationModesRequest = null;
-    }
-    if (state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken) {
+    const changedStation = (state.stationId !== undefined && state.stationId !== AppState.playerState.stationId) ||
+        (state.playbackGeneration !== undefined && state.playbackGeneration !== AppState.playerState.playbackGeneration);
+    const changedTrack = state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken;
+    if (changedStation || changedTrack || state.stationLoading || state.streamBlocked) dismissMixToast();
+    if (changedStation) stationModesRequest = null;
+    if (changedTrack) {
         // A drag would otherwise seek the new song to the old song's position.
         activeProgressScrub?.cancel();
         AppState.playerState.coverArt = null;
@@ -5090,8 +5091,14 @@ function initAPIListeners() {
         };
         if (report.playing && report.trackToken && (lastHeard?.trackToken !== report.trackToken ||
             lastHeard.playbackGeneration !== report.playbackGeneration)) {
-            lastHeard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration };
-            window.api.player.heard?.(lastHeard);
+            const heard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration };
+            lastHeard = heard;
+            window.api.player.heard?.(heard)?.then(message => {
+                const state = AppState.playerState;
+                if (message && lastHeard === heard && AppState.isLoggedIn && state.isPlaying &&
+                    !state.stationLoading && !state.streamBlocked && state.trackToken === heard.trackToken &&
+                    state.playbackGeneration === heard.playbackGeneration) showMixToast(message);
+            });
         }
         window.api.discord?.reportPlayback(report);
         window.api.notifications?.reportPlayback({ trackToken: report.trackToken,
@@ -5487,7 +5494,7 @@ function initAPIListeners() {
 
     // Login status updates
     window.api.onLoginStatus((status) => {
-
+        dismissMixToast();
         mixRequest++;
         document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
@@ -5569,6 +5576,7 @@ function initAPIListeners() {
         updateFooterThumbVisibility();
         // Collapse volume slider by default in mini mode, reset when leaving
         if (data.isMini) {
+            dismissMixToast();
             suspendWhatsNew({ pending: true });
             mixRequest++;
             document.querySelector('#song-queue[open]')?.close();
@@ -5593,7 +5601,29 @@ function initAPIListeners() {
     });
 }
 
+let mixToast = null;
+function dismissMixToast() {
+    if (!mixToast) return;
+    clearTimeout(mixToast.timer);
+    mixToast.element.remove();
+    mixToast = null;
+}
+
+function showMixToast(message) {
+    if (document.body.classList.contains('mini-mode')) return;
+    dismissMixToast();
+    const element = document.createElement('div');
+    element.className = 'mix-mode-toast';
+    element.setAttribute('role', 'status');
+    element.textContent = message;
+    const error = document.querySelector('.error-toast');
+    if (error) element.style.bottom = (window.innerHeight - error.getBoundingClientRect().top + 8) + 'px';
+    document.body.appendChild(element);
+    mixToast = { element, timer: setTimeout(dismissMixToast, 4000) };
+}
+
 function showErrorToast(message) {
+    dismissMixToast();
     const toast = document.createElement('div');
     toast.className = 'error-toast';
     toast.textContent = message;
