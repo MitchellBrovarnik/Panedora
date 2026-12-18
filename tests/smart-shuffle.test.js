@@ -17,22 +17,23 @@ test('Smart Shuffle is opt-in and keeps only recognized boolean flags', () => {
     assert.deepEqual(options({ preload: true, authToken: 'unused' }), { smart: { preload: true } });
 });
 
-test('the same recording on another station stays recent for exactly eight hours', () => {
+test('the same recording on another station stays recent for exactly 12 hours', () => {
     const recent = new RecentSongs();
     const tracks = [song(42, 0, 'another-station'), song(43, 1)];
     const now = 100000000;
     recent.remember({ musicId: 'S42' }, now);
-    assert.equal(recent.pick(tracks, 0, avoid, now + 28800000 - 1), 1);
-    assert.equal(recent.pick(tracks, 0, avoid, now + 28800000), 0);
+    assert.equal(recent.pick(tracks, 0, avoid, now + 10 * 3600000), 1);
+    assert.equal(recent.pick(tracks, 0, avoid, now + 12 * 3600000 - 1), 1);
+    assert.equal(recent.pick(tracks, 0, avoid, now + 12 * 3600000), 0);
     recent.remember({ catalogId: 'TR:42' });
     assert.equal(recent.pick(tracks, 0, both), 1, 'a fresh rated song beats an immediate repeat');
     recent.clear();
     assert.equal(recent.pick(tracks, 0, both), 0);
 });
 
-test('restoring History preserves the original eight-hour boundary, including across stations', () => {
+test('restoring History preserves the original 12-hour boundary, including across stations', () => {
     const recent = new RecentSongs();
-    const now = 100000000, cutoff = now - 8 * 3600000;
+    const now = 100000000, cutoff = now - 12 * 3600000;
     const tracks = [{ ...song(42, 0, 'other-station'), pandoraId: undefined, musicId: 'S42' }, song(43, 0)];
     assert.equal(recent.restoreHistory([
         { catalogId: 'TR:42', started: cutoff + 1000 }, { catalogId: 'TR:42', started: cutoff + 500 },

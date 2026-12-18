@@ -37,8 +37,8 @@ test('Smarter Shuffle reads only enabled, recent History and sends minimal recor
     const now = Date.now();
     const rows = [
         { started: now - 1, title: 'Song', artist: 'Band', album: 'Private', catalogId: 'TR:72' },
-        { started: now - 2, title: 'Older entry', artist: 'Band', station: 'Private', feedback: 'thumbUp' },
-        { started: now - 8 * 3600000, title: 'Expired', artist: 'Band' }
+        { started: now - 10 * 3600000, title: 'Older entry', artist: 'Band', station: 'Private', feedback: 'thumbUp' },
+        { started: now - 12 * 3600000, title: 'Expired', artist: 'Band' }
     ];
     let reads = 0;
     const snapshots = [];
@@ -58,7 +58,7 @@ test('Smarter Shuffle reads only enabled, recent History and sends minimal recor
     await h.refreshRecent();
     assert.deepEqual(snapshots.pop(), [
         { catalogId: 'TR:72', started: now - 1 },
-        { artist: 'Band', title: 'Older entry', started: now - 2 }
+        { artist: 'Band', title: 'Older entry', started: now - 10 * 3600000 }
     ]);
 });
 

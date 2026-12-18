@@ -680,6 +680,7 @@ async function editLocalMix(fresh = false) {
     if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
     if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
     const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined, smart: undefined } : savedMix;
+    const repeatHelp = 'Prefers songs you haven’t heard in the last 12 hours. Songs can repeat if choices are limited.';
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
@@ -713,7 +714,7 @@ async function editLocalMix(fresh = false) {
           <div class="mix-options"></div>
           <details class="mix-smart">
             <summary>Smarter Shuffle <span></span></summary>
-            <label><input type="checkbox" id="mix-recent">Avoid repeats for 8 hours <small>${archive && archive.days !== 'off' ? 'Uses saved History' : 'This session'}</small></label>
+            <label title="${repeatHelp}"><input type="checkbox" id="mix-recent" aria-description="${repeatHelp}">Avoid recent repeats <small>${archive && archive.days !== 'off' ? 'Uses saved History' : 'This session'}</small></label>
             <label><input type="checkbox" id="mix-unrated">Prefer unthumbed songs <small>Per station</small></label>
             <label><input type="checkbox" id="mix-preload">Preload next station <small>Experimental</small></label>
           </details></section>

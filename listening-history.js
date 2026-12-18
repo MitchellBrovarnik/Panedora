@@ -29,7 +29,8 @@ class ListeningHistory {
         const rows = [];
         if (this.days !== 'off') {
             const now = Date.now();
-            const cutoff = now - 8 * 60 * 60 * 1000;
+            // Match the player's Smarter Shuffle window when restoring saved plays.
+            const cutoff = now - 12 * 60 * 60 * 1000;
             await this.scan(({ started, catalogId, artist, title }) => {
                 if (!current() || started <= cutoff) return false;
                 if (!Number.isSafeInteger(started) || started > now) return;

@@ -1,5 +1,5 @@
 // Session plays and the current login's History snapshot stay in memory.
-const WINDOW_MS = 8 * 60 * 60 * 1000;
+const WINDOW_MS = 12 * 60 * 60 * 1000;
 const MAX_RECENT = 2000;
 const OPTION_KEYS = ['avoidRecent', 'preferUnrated', 'preload'];
 

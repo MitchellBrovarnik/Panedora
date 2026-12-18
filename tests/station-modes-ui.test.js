@@ -1314,6 +1314,10 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
     assert.equal(tune.value, '');
     choose(tune, 'Deep Cuts');
     assert.equal(editor.querySelector('.mix-smart summary span').textContent, 'Off');
+    const recent = node('mix-recent');
+    assert.match(recent.parentElement.textContent, /^Avoid recent repeats /);
+    assert.match(recent.parentElement.title, /12 hours.*can repeat/);
+    assert.equal(recent.getAttribute('aria-description'), recent.parentElement.title);
     node('mix-recent').click();
     node('mix-preload').click();
     assert.equal(editor.querySelector('.mix-smart summary span').textContent, '2 on');
