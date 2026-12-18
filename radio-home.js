@@ -707,6 +707,8 @@ window.SongQueue = (() => {
         dialog = document.createElement('dialog');
         dialog.id = 'song-queue';
         dialog.setAttribute('aria-label', 'Song queue');
+        // Native dismissal requires both the press and release on the backdrop.
+        dialog.setAttribute('closedby', 'any');
         dialog.innerHTML = `<div class="radio-line"><h2>Up next</h2>
             <button aria-label="Close queue">×</button></div>
             <p>Use + beside a song in Search to add it here.</p>

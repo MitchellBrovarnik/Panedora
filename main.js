@@ -2178,7 +2178,9 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         if (!lastShuffleSettings(mix)) delete mix.lastShuffle;
     }
     const saved = config.setLocalMix(mix);
-    if (saved && renamedFrom && activeMix?.name === renamedFrom) activeMix.name = activePreset.name;
+    // During on-demand playback the interrupted round lives on the return station.
+    const playingMix = activeMix ?? catalogSession?.returnStation?.mix;
+    if (saved && renamedFrom && playingMix?.name === renamedFrom) playingMix.name = activePreset.name;
     return saved;
 });
 

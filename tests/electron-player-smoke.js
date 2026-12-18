@@ -2451,6 +2451,16 @@ x11.XCloseDisplay(display)
     // Queue from an idle player, then add another song during playback.
     await run("document.querySelector('#search-songs .queue-add').click()");
     await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:101'"), 'studio version queued');
+    // A real backdrop click should dismiss Up next without consuming the queue.
+    win.focus();
+    win.webContents.focus();
+    await run("document.getElementById('queue-button').click()");
+    await waitFor(() => run("!!document.querySelector('#song-queue[open] .queue-track')"), 'Up next opens');
+    for (const type of ['mouseDown', 'mouseUp']) {
+        win.webContents.sendInputEvent({ type, x: 24, y: 160, button: 'left', clickCount: 1 });
+    }
+    await waitFor(() => run("!document.getElementById('song-queue')"), 'backdrop click dismisses Up next');
+    assert.deepEqual(await run("AppState.playerState.queue.map(item => item.id)"), ['TR:101']);
     assert.equal(await run("document.querySelector('audio').ended"), true, 'queuing leaves stopped audio alone');
     await run("document.getElementById('play-pause-btn').click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (studio)' && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1"), 'Play starts the queue');

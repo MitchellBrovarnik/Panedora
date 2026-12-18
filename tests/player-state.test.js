@@ -2046,6 +2046,48 @@ test('the last mix follows renames and is forgotten on deletion even while playi
     assert.equal(last(), undefined);
 });
 
+for (const source of ['queue', 'album']) {
+    test(`a mix renamed during an interrupted round keeps its new name after the ${source} and restart`, async () => {
+        const before = { name: 'Evening', ids: ['station-1', 'station-2'] };
+        const after = { ...before, name: 'Night' };
+        let saved = { mode: 'custom', ids: before.ids, activePreset: before.name, presets: [before] };
+        const config = { getAfterPlayback: () => 'return', getLocalMix: () => saved,
+            setLocalMix: mix => { saved = mix; return true; } };
+        const s = catalogPlayer(config);
+        const event = { sender: s.window.webContents };
+        const heard = () => s.handlers.get('PLAYER:HEARD')(event, s.getCurrentState());
+        const finish = () => s.command('next', { ...s.position(180), natural: true });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        heard();
+        const first = s.getCurrentState().stationId;
+        if (source === 'album') await s.select('album:AL:1');
+        else {
+            editQueue(s, 'add', 'TR:31');
+            await s.command('next', s.position(5));
+        }
+        heard();
+        const interruptedBy = s.getCurrentState().trackToken;
+        assert.equal(interruptedBy, source === 'album' ? 'TR:21' : 'TR:31');
+        const save = options => s.handlers.get('MIX:SAVE')(event, { mode: 'custom', ...options });
+        assert.equal(save({ ids: after.ids, activePreset: after.name, renamedFrom: before.name, presets: [after] }), true);
+        if (source === 'queue') {
+            // Reusing the old name must not redirect Home to the new preset.
+            const other = { name: before.name, ids: ['station-1'] };
+            assert.equal(save({ ids: other.ids, activePreset: other.name, presets: [after, other] }), true);
+        }
+        assert.equal(s.getCurrentState().trackToken, interruptedBy);
+        if (source === 'album') await finish();
+        await finish();
+        heard();
+        assert.notEqual(s.getCurrentState().stationId, first);
+        assert.equal(s.getCurrentState().shuffleMix.name, after.name);
+        const restarted = catalogPlayer(config);
+        const last = restarted.handlers.get('MIX:GET')({ sender: restarted.window.webContents }).lastShuffle;
+        assert.equal(last.activePreset, after.name);
+        assert.deepEqual([...last.ids], after.ids);
+    });
+}
+
 test('Pandora Shuffle can be the last mix even if the picker now shows a local preset', async () => {
     let saved = { mode: 'pandora', ids: [] };
     const s = setup({ getLocalMix: () => saved, setLocalMix: next => { saved = next; return true; }, rememberShuffle() {} });
