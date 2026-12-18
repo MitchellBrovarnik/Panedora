@@ -24,7 +24,7 @@ Choose your operating system’s installer from the [latest release](https://git
 | Linux | `.AppImage` or `.deb` | Make the AppImage executable and launch it, or install the Debian package with your package manager. |
 
 1. Sign in with your Pandora account. If Pandora requests verification, complete the check in the separate window. Panedora retries sign-in automatically.
-2. Pick a station on **Home** or filter the alphabetical list in **Your Library**.
+2. Pick a station on **Home** or filter your stations in **Your Library**.
 3. Click the artwork in the bottom player bar to open **Now Playing**. Change station modes, rate tracks or revisit recent songs here.
 
 <details>
@@ -43,6 +43,8 @@ The Windows uninstaller keeps your settings and saved sign-in by default. Select
 **Classic** remains the default. It shows up to six recent stations under **Jump Back In** and the next six under **More from Your Collection**.
 
 **New Home (Beta)** puts a featured station beside your shortcuts. Pin favorites from Home or Library, edit a Shuffle mix, or click the featured artwork during playback to open the larger player. Premium listeners can replay eligible songs from **Play again**.
+
+In **Your Library**, all your pins appear just below **Shuffle Stations**, newest first. Unpinned stations follow in alphabetical order. **Jump back in** shows up to eight of your newest pins (six in smaller windows). It skips the featured station and fills any open spots with recent stations.
 
 | Action | How it works |
 | --- | --- |

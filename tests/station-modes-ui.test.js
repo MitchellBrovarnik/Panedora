@@ -1836,6 +1836,64 @@ test('New Home limits Jump back in, isolates pins by account and preserves playe
     assert.equal(choose('.radio-tile').dataset.id, 'station-3');
 });
 
+test('Library keeps every pin after Shuffle while Jump back in shows only the eight newest eligible pins', t => {
+    const { ui, choose, node, window, stations } = radioHome(t);
+    const ids = selector => [...window.document.querySelectorAll(selector)].map(card => Number(card.dataset.id.split('-')[1]));
+    const library = () => ids('#library-cards .card[data-id]');
+    const pin = i => choose(`#library-cards [data-id="station-${i}"] .radio-pin`);
+    ui.render('library');
+    const filter = node('library-filter');
+    for (let i = 2; i <= 11; i++) pin(i).click();
+    assert.equal(node('library-cards').firstElementChild.id, 'library-shuffle-card');
+    assert.deepEqual(library(), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1]);
+    assert.equal(node('library-cards').querySelectorAll('.radio-pin[aria-pressed=true]').length, 10);
+    const newest = pin(11);
+    newest.focus();
+    newest.click();
+    assert.deepEqual(library(), [10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 11]);
+    assert.equal(window.document.activeElement, newest);
+    newest.click();
+    assert.equal(node('library-filter'), filter);
+    assert.deepEqual(ui.state.stations.map(s => s.id), stations.map(s => s.id));
+
+    ui.render('home');
+    assert.deepEqual(ids('.radio-tile'), [11, 10, 9, 8, 7, 6, 5, 4]);
+    ui.update({ stationId: 'station-10', stationName: 'Station 10' });
+    assert.deepEqual(ids('.radio-tile'), [11, 9, 8, 7, 6, 5, 4, 3]);
+    choose('.radio-tile .radio-pin').click();
+    assert.deepEqual(ids('.radio-tile'), [9, 8, 7, 6, 5, 4, 3, 2]);
+    ui.render('library');
+    assert.deepEqual(library(), [10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 11]);
+});
+
+test('Library respects filters, account-specific pins and the Classic alphabetical order', t => {
+    const { ui, choose, events, node, window } = radioHome(t);
+    const names = () => [...node('library-cards').querySelectorAll('.card[data-id] .card-title')].map(el => el.textContent);
+    ui.render('library');
+    const alphabetical = names();
+    choose('[data-id="station-9"] .radio-pin').click();
+    ui.state.libraryFilter = 'Station 1';
+    ui.render('library');
+    assert.equal(node('library-shuffle-card'), null);
+    const toggle = choose('#library-cards [data-id="station-11"] .radio-pin');
+    toggle.click();
+    assert.deepEqual(names(), ['Station 11', 'Station 1', 'Station 10']);
+    assert.equal(node('library-filter').value, 'Station 1');
+    toggle.click();
+    assert.deepEqual(names(), ['Station 1', 'Station 10', 'Station 11']);
+    ui.state.libraryFilter = '';
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    ui.render('library');
+    assert.deepEqual(names(), alphabetical);
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'first' });
+    ui.render('library');
+    assert.equal(names()[0], 'Station 9');
+    window.localStorage.setItem('panedora-home-layout', 'classic');
+    ui.render('library');
+    assert.deepEqual(names(), alphabetical);
+    assert.equal(choose('#library-cards .radio-pin'), null);
+});
+
 test('clearing Search removes queue buttons and ignores delayed results', t => {
     const { ui, window, events, node, choose } = radioHome(t);
     ui.render('search');

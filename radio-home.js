@@ -98,7 +98,15 @@ window.RadioHome = (() => {
         };
     }
 
-    function pinButton(station) {
+    // Keep unpinned stations in the caller's order (recent on Home, A–Z in Library).
+    function pinnedFirst(stations) {
+        if (!pins.length) return stations;
+        const ranks = new Map(pins.map((id, index) => [id, index]));
+        const rank = station => ranks.get(idOf(station)) ?? pins.length;
+        return [...stations].sort((a, b) => rank(a) - rank(b));
+    }
+
+    function pinButton(station, onChange = sync) {
         if (!pinKey || !station) return null;
         const id = idOf(station);
         const button = document.createElement('button');
@@ -115,14 +123,14 @@ window.RadioHome = (() => {
             pins = pins.includes(id) ? pins.filter(item => item !== id) : [id, ...pins];
             localStorage.setItem(pinKey, JSON.stringify(pins));
             update();
-            sync();
+            onChange(event);
         };
         update();
         return button;
     }
 
-    function addPin(card, station) {
-        const button = pinButton(station);
+    function addPin(card, station, onChange) {
+        const button = pinButton(station, onChange);
         if (button) card.append(button);
     }
 
@@ -468,9 +476,7 @@ window.RadioHome = (() => {
         }
 
         const picks = regular.filter(s => s !== current);
-        const ranks = new Map(pins.map((id, index) => [id, index]));
-        const rank = s => ranks.get(idOf(s)) ?? pins.length;
-        const visible = picks.sort((a, b) => rank(a) - rank(b)).slice(0, 8);
+        const visible = pinnedFirst(picks).slice(0, 8);
         const gridKey = JSON.stringify(visible.map(s => [idOf(s), s.image, s.name, pins.includes(idOf(s))]));
         if (home.gridKey !== gridKey) {
             home.gridKey = gridKey;
@@ -498,7 +504,7 @@ window.RadioHome = (() => {
         }
     }
 
-    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, sync, addPin, image };
+    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, sync, pinnedFirst, addPin, image };
 })();
 
 // The main process owns the Premium queue. All entry points reflect the same list.

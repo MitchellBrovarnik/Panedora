@@ -1797,10 +1797,10 @@ function renderLibraryPage() {
             </div>`;
     }
 
-    filtered.forEach(station => {
-        // Skip rendering the quickmix/shuffle station if it's natively in the list
-        if (isShuffleCollectionStation(station)) return;
-
+    const regular = filtered.filter(station => !isShuffleCollectionStation(station));
+    const pinsEnabled = window.RadioHome?.enabled();
+    const ordered = pinsEnabled ? window.RadioHome.pinnedFirst(regular) : regular;
+    ordered.forEach(station => {
         cardsHtml += createCard(
             station.image,
             station.name,
@@ -1865,10 +1865,24 @@ function renderLibraryPage() {
         });
     }
 
-    document.querySelectorAll('#library-cards .card:not(#library-shuffle-card)').forEach(card => {
+    const cards = new Map();
+    document.querySelectorAll('#library-cards .card:not(#library-shuffle-card)').forEach((card, index) => {
         // Names can be duplicated; both actions must resolve the card's station ID.
         const getStation = () => AppState.stations.find(station => String(station.id) === card.dataset.id);
-        if (window.RadioHome?.enabled()) window.RadioHome.addPin(card, getStation());
+        if (pinsEnabled) {
+            const station = ordered[index];
+            cards.set(station, card);
+            window.RadioHome.addPin(card, station, event => {
+                // Move only this card so the filter, scroll position and other cards stay intact.
+                const order = window.RadioHome.pinnedFirst(regular);
+                const next = cards.get(order[order.indexOf(station) + 1]) ?? null;
+                if (card.nextElementSibling === next) return;
+                const button = event.currentTarget;
+                const focused = document.activeElement === button;
+                card.parentElement.insertBefore(card, next);
+                if (focused) button.focus({ preventScroll: event.detail !== 0 });
+            });
+        }
         card.addEventListener('click', () => {
             const station = getStation();
             if (station) playStation(station);
