@@ -1892,6 +1892,14 @@ app.whenReady().then(async () => {
         tune.value = 'Discovery';
         if (tune.value !== 'Discovery' || !tune.getBoundingClientRect().width ||
             !editor.querySelector('#mix-mode-help').innerText.includes('My Station')) return false;
+        const presets = editor.querySelector('.mix-presets select');
+        const longName = 'Long local mix name for the small window';
+        const fieldHeight = presets.offsetHeight;
+        presets.add(new Option(longName, longName));
+        presets.value = longName;
+        if (![source, tune, presets].every(field => getComputedStyle(field, '::picker(select)').appearance === 'base-select') ||
+            presets.querySelector('selectedcontent').textContent !== longName || presets.offsetHeight !== fieldHeight ||
+            presets.scrollWidth > presets.clientWidth + 1) return false;
         editor.querySelector('.mix-smart').open = true;
         const list = editor.querySelector('.mix-options');
         const filter = document.getElementById('mix-filter');
@@ -1902,7 +1910,7 @@ app.whenReady().then(async () => {
         filter.dispatchEvent(new Event('input'));
         return fits && list.querySelectorAll('label:not([hidden])').length === 1 &&
             Math.abs(filter.getBoundingClientRect().top - top) < 1;
-    })()`), true, 'filtering leaves the field and actions in place at minimum window height');
+    })()`), true, 'themed Shuffle menus, long saved names and filtering fit at minimum window height');
     await run("document.getElementById('mix-cancel').click()");
     win.setSize(...radioSize);
     await waitFor(() => run("!document.querySelector('#mix-editor')"), 'mix editor closes');

@@ -1584,7 +1584,11 @@ async function editLocalMix(fresh = false) {
         </div>
         <p class="mix-explanation"><span id="mix-source-description"></span>
           <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> instead.</span></p>
-        <section><div class="mix-presets"><select aria-label="Saved mixes"><option value="">New mix</option></select>
+        <section><div class="mix-presets">
+          <select aria-label="Saved mixes">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="">New mix</option>
+          </select>
           <input type="text" placeholder="Optional mix name" aria-label="Mix name" maxlength="40">
           <button type="button" id="mix-delete" disabled>Remove mix</button></div>
           <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
