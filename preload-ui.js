@@ -114,6 +114,8 @@ contextBridge.exposeInMainWorld('api', {
         shuffleHistory: (session, rows) => ipcRenderer.invoke('PLAYER:SHUFFLE_HISTORY', session, rows),
         recoverAudio: (expectedTrack) => ipcRenderer.invoke('PLAYER:RECOVER_AUDIO', expectedTrack),
         prev: (position) => ipcRenderer.invoke('PLAYER:CMD', { action: 'prev', value: position }),
+        prepareReplay: (token, expected) => ipcRenderer.invoke('PLAYER:PREPARE_REPLAY', token, expected),
+        replay: id => ipcRenderer.invoke('PLAYER:REPLAY', id),
         catalogEvent: report => ipcRenderer.invoke('PLAYER:CATALOG_EVENT', report),
         seek: (seconds) => ipcRenderer.invoke('PLAYER:CMD', { action: 'seek', value: seconds }),
         setVolume: (value) => ipcRenderer.invoke('PLAYER:CMD', { action: 'volume', value }),

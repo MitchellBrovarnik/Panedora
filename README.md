@@ -77,6 +77,10 @@ On **New Home (Beta)**, Pandora Shuffle stays first, followed by your four most 
 
 Thumbs up and down tune the station. To remove a rating, click the highlighted thumb again. If a thumbs-down skipped a song, find it under **Now Playing → Recently played** and click its highlighted thumbs-down. The panel keeps up to 20 previous tracks from this session, even with long-term history disabled. On-demand songs have no station rating controls.
 
+On stations and Shuffle, **Replay** restarts the current song. Plus and Premium listeners can also replay eligible songs from **Recently played** in Now Playing and the classic mini player. The separate **History** tab stays a listening log.
+
+For on-demand albums, **Previous** takes the same spot in every player. After three seconds, press it once to restart the track and again to go back one track when available.
+
 If Pandora is already playing on another device, **Let me listen** moves playback here. **Let them listen** keeps Panedora paused.
 
 ### Search and the Premium queue

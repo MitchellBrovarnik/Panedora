@@ -71,6 +71,18 @@ const history = [
 ];
 const playing = { trackToken: 'now', track: 'Now song', artist: 'Now artist', album: 'Now album', isPlaying: true, history };
 
+test('the classic mini player only offers replay for eligible previous songs', t => {
+    const s = setup(t);
+    s.ui.update({ ...playing, history: history.map(item => item.trackToken === 'old-1' ? { ...item, replay: 'station' } : item) });
+    s.enter();
+    s.node('classic-history-btn').click();
+    const buttons = s.node('classic-history').querySelectorAll('.history-replay:not([hidden])');
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].getAttribute('aria-label'), 'Replay Old one');
+    s.ui.update({ history });
+    assert.equal(s.node('classic-history').querySelectorAll('.history-replay:not([hidden])').length, 0);
+});
+
 test('the Use legacy miniplayer switch sits with the other Panedora settings and is off by default', async t => {
     const s = setup(t);
     await s.ui.load();

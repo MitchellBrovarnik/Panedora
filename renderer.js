@@ -213,6 +213,40 @@ function catalogPosition() {
         elapsed: document.querySelector('audio')?.currentTime || 0 };
 }
 
+const REPLAY_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7a7 7 0 1 1-7 7H3a9 9 0 1 0 9-9Z"/></svg>';
+const PREVIOUS_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>';
+
+function syncReplayControl() {
+    const state = AppState.playerState;
+    const label = state.albumPlayback ? 'Previous track' : 'Replay current song';
+    for (const button of [DOM.prevBtn, document.getElementById('classic-prev')]) {
+        if (!button) continue;
+        if (button.title !== label) {
+            button.innerHTML = state.albumPlayback ? PREVIOUS_ICON : REPLAY_ICON;
+            button.title = label;
+            button.setAttribute('aria-label', label);
+        }
+        button.disabled = !!(state.stationLoading || state.streamBlocked ||
+            (state.canRestart === false && !state.catalogCanPrevious));
+    }
+}
+
+function replayOrPrevious() {
+    const state = AppState.playerState;
+    if (state.streamBlocked || state.stationLoading) return;
+    if (window.api.platform === 'demo') return seekToFraction(0);
+    const audio = document.querySelector('audio');
+    if (!audio) return;
+    if (state.albumPlayback && state.catalogCanPrevious && (!state.catalogCanSeek || audio.currentTime <= 3)) {
+        // A local restart shouldn't consume the next press. Only throttle network requests.
+        if (rateLimitOk('prev')) window.api.player.prev(catalogPosition());
+        return;
+    }
+    if (state.canRestart === false || (state.onDemand && !state.catalogCanSeek)) return;
+    audio.currentTime = 0;
+    if (audio.paused) window.api.player.play();
+}
+
 function nextPlayerTrack(natural = false) {
     const position = catalogPosition();
     if (position) return window.api.player.next({ ...position, natural });
@@ -1660,7 +1694,7 @@ function renderDiscordSettings() {
 const SHORTCUT_CONTROLS = {
     toggle: { label: 'Play / Pause', mediaKey: 'Media Play/Pause', run: () => DOM.playPauseBtn.click() },
     next: { label: 'Next Track', mediaKey: 'Media Next Track', run: () => DOM.nextBtn.click() },
-    prev: { label: 'Previous Track', mediaKey: 'Media Previous Track', run: () => DOM.prevBtn.click() },
+    prev: { label: 'Replay / Previous Track', mediaKey: 'Media Previous Track', run: () => DOM.prevBtn.click() },
     thumbUp: { label: 'Thumbs Up', run: () => handleThumb(true) },
     thumbDown: { label: 'Thumbs Down', run: () => handleThumb(false) }
 };
@@ -2428,6 +2462,57 @@ async function turnOffSetting(toggle) {
 const HISTORY_THUMB_UP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" /></svg>';
 const HISTORY_THUMB_DOWN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17" /></svg>';
 
+let replayBuffer = null;
+let replayRequest = 0;
+
+// Check the short-lived radio URL in a silent, detached element. An expired
+// song should never interrupt the one playing or trigger automatic Next.
+async function replayRecent(track, button) {
+    if (button.disabled || !track.replay) return;
+    button.disabled = true;
+    const { trackToken, playbackGeneration } = AppState.playerState;
+    let slot;
+    const revision = ++replayRequest;
+    const current = () => revision === replayRequest && AppState.isLoggedIn &&
+        trackToken === AppState.playerState.trackToken &&
+        playbackGeneration === AppState.playerState.playbackGeneration;
+    try {
+        replayBuffer?.cancel();
+        if (track.replay === 'catalog') {
+            const result = await window.api.content.playItem({ type: 'catalog-track', id: track.catalogId });
+            if (result?.error) showErrorToast(result.error);
+            return;
+        }
+        const candidate = await window.api.player.prepareReplay(track.trackToken, { trackToken, playbackGeneration });
+        if (!current()) return;
+        if (!candidate) throw new Error();
+        const audio = document.createElement('audio');
+        audio.crossOrigin = 'anonymous';
+        audio.preload = 'auto';
+        slot = replayBuffer = { id: candidate.id, audio };
+        const ready = await new Promise(resolve => {
+            slot.cancel = () => {
+                clearTimeout(slot.timer);
+                if (replayBuffer === slot) replayBuffer = null;
+                audio.removeAttribute('src');
+                audio.load();
+                resolve(false);
+            };
+            slot.timer = setTimeout(() => resolve(false), 10000);
+            audio.addEventListener('loadeddata', () => resolve(true), { once: true });
+            audio.addEventListener('error', () => resolve(false), { once: true });
+            audio.src = candidate.audioURL;
+        });
+        if (replayBuffer !== slot) return;
+        if (!ready || !current() || !await window.api.player.replay(slot.id)) throw new Error();
+    } catch {
+        if (slot && replayBuffer === slot) slot.cancel();
+        if (current()) showErrorToast('This song is no longer available for replay.');
+    } finally {
+        button.disabled = false;
+    }
+}
+
 function createHistoryRow(token) {
     const row = document.createElement('div');
     row.className = 'history-item';
@@ -2438,6 +2523,7 @@ function createHistoryRow(token) {
             <span class="history-title"></span>
             <span class="history-artist"></span>
         </div>
+        <button class="mini-thumb-btn history-replay" type="button" hidden>${REPLAY_ICON}</button>
         <div class="mini-thumbs history-thumbs">
             <button class="mini-thumb-btn history-thumb-btn history-thumb-up" data-thumb="up"
                 aria-label="Thumb Up" title="Thumb Up">${HISTORY_THUMB_UP_ICON}</button>
@@ -2459,6 +2545,11 @@ function updateHistoryRow(row, track) {
     const artistName = track.artistName || '';
     if (title.textContent !== songTitle) title.textContent = songTitle;
     if (artist.textContent !== artistName) artist.textContent = artistName;
+    const replay = row.querySelector('.history-replay');
+    replay.hidden = !track.replay;
+    replay.title = 'Replay ' + songTitle;
+    replay.setAttribute('aria-label', replay.title);
+    replay.onclick = () => replayRecent(track, replay);
     row.querySelector('.history-thumbs').hidden = track.stationFeedback === false;
     if (!isClassicMini()) window.SongQueue?.addButton(row, track);
     for (const feedback of ['liked', 'disliked']) {
@@ -3394,6 +3485,7 @@ function updatePlayerUI(state) {
         archive.save();
     }
     document.body.classList.toggle('catalog-playing', !!AppState.playerState.onDemand);
+    syncReplayControl();
     for (const button of [DOM.nextBtn, document.getElementById('classic-next')]) {
         if (button) button.disabled = !!AppState.playerState.onDemand && !AppState.playerState.catalogCanSkip;
     }
@@ -4023,21 +4115,8 @@ function initEventListeners() {
         DOM.nowPlayingArtist.style.cursor = 'pointer';
     }
 
-    // Previous track button logic (Reset audio to 0, or skip to previous track)
-    DOM.prevBtn.addEventListener('click', () => {
-        if (!rateLimitOk('prev')) return;
-        const audioEl = document.querySelector('audio');
-        if (audioEl && audioEl.currentTime > 3 && (!AppState.playerState.onDemand || AppState.playerState.catalogCanSeek)) {
-            // If more than 3 sec in, restart current track
-            audioEl.currentTime = 0;
-            if (audioEl.paused) {
-                window.api.player.play();
-            }
-        } else {
-            // Otherwise go to previous track
-            window.api.player.prev(catalogPosition());
-        }
-    });
+    syncReplayControl();
+    DOM.prevBtn.addEventListener('click', replayOrPrevious);
 
     // Volume
     createVolumeControl(DOM.volumeSlider, DOM.volumePopover);
@@ -4349,7 +4428,16 @@ function initAPIListeners() {
         }
         const previous = AppState.playerState;
         if (state.queue?.length || state.streamBlocked || state.isPlaying === false) preparation = null;
-        const warmed = takePreparedAudio(state);
+        let warmed = takePreparedAudio(state);
+        if (replayBuffer && state.replayId === replayBuffer.id) {
+            const { audio, timer, cancel } = replayBuffer;
+            clearTimeout(timer);
+            replayBuffer = null;
+            if (audio.src === state.audioURL && audio.readyState >= 2 && !audio.error &&
+                (!window.visualizer?.audioContext || window.visualizer.adoptAudio?.(audio))) warmed = audio;
+            else cancel();
+        } else if (replayBuffer && (state.streamBlocked || state.stationLoading || state.pausePlayback ||
+            (state.trackToken !== undefined && state.trackToken !== previous.trackToken))) replayBuffer.cancel();
         if (warmed) {
             const old = currentAudio;
             currentAudio = null;
@@ -4519,17 +4607,7 @@ function initAPIListeners() {
                     navigator.mediaSession.setActionHandler('nexttrack', () => {
                         if (rateLimitOk('skip')) nextPlayerTrack();
                     });
-                    navigator.mediaSession.setActionHandler('previoustrack', () => {
-                        if (!rateLimitOk('prev')) return;
-                        if (currentAudio && currentAudio.currentTime > 3 && (!AppState.playerState.onDemand || AppState.playerState.catalogCanSeek)) {
-                            currentAudio.currentTime = 0;
-                            if (currentAudio.paused) {
-                                window.api.player.play();
-                            }
-                        } else {
-                            window.api.player.prev(catalogPosition());
-                        }
-                    });
+                    navigator.mediaSession.setActionHandler('previoustrack', replayOrPrevious);
                     navigator.mediaSession.setActionHandler('play', () => {
                         if (AppState.playerState.streamBlocked) {
                             window.api.player.play();
@@ -4560,7 +4638,7 @@ function initAPIListeners() {
                 catalogStarted = false;
                 // A prepared playlist alone doesn't mean the buffered audio was used.
                 if (warmed) {
-                    console.log('[Smart Shuffle] Using preloaded audio');
+                    if (!state.replayId) console.log('[Smart Shuffle] Using preloaded audio');
                 } else {
                     if (state.preloadTransition) console.log('[Smart Shuffle] Falling back to normal playback · ' + state.preloadReason);
                     currentAudio.src = state.audioURL;
@@ -4706,6 +4784,7 @@ function initAPIListeners() {
             AppState.stations = [];
             discardPreparedAudio();
             lastHeard = preparation = null;
+            replayBuffer?.cancel();
             AppState.playerState = { volume: 50 };
             successfulArtworkSources.clear();
             audioRevision++;

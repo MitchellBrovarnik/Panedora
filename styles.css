@@ -2966,6 +2966,14 @@ body.mini-mode .stream-dialog-actions button { padding: 8px 10px; border-radius:
     height: 24px;
 }
 
+.history-replay { flex: 0 0 26px; height: 26px; margin-inline-end: -6px; }
+.history-replay[hidden] { display: none; }
+.history-replay svg { width: 17px; height: 17px; }
+.history-replay:hover { color: var(--text-1); background: var(--glass-hover); }
+.history-replay:disabled { opacity: .5; cursor: wait; }
+.history-replay:focus-visible { outline: 2px solid var(--accent); }
+#prev-btn:disabled, #classic-prev:disabled { opacity: .45; cursor: default; }
+
 .history-thumb-up:hover {
     color: var(--feedback-up);
     background: var(--feedback-up-hover);

@@ -97,6 +97,93 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
     return { ...module.exports, api, handlers, prompts, window, messages, calls, started, playlists, electron };
 }
 
+function radioReplay(s) {
+    const event = { sender: s.window.webContents };
+    return {
+        prepare: token => s.handlers.get('PLAYER:PREPARE_REPLAY')(event, token, s.getCurrentState()),
+        play: id => s.handlers.get('PLAYER:REPLAY')(event, id)
+    };
+}
+
+for (const premium of [false, true]) {
+    test(`recent station replay keeps the next song, thumbs and queue on ${premium ? 'Premium' : 'Plus'}`, async () => {
+        const s = setup();
+        s.api.hasPremiumAccess = () => premium;
+        const replay = radioReplay(s);
+        const first = { ...track(1, 'first'), rights: ['allowReplay'], pandoraId: 'TR:11' };
+        s.playlists.push({ tracks: [first, track(0, 'second'), track(0, 'third'), track(0, 'fourth')] });
+        await s.playStation('station-1');
+        assert.equal(replay.prepare('first'), null);
+        await s.skipTrack();
+        const recent = s.getCurrentState().history[0];
+        assert.equal(recent.replay, 'station');
+        assert.equal(recent.audioURL, undefined);
+        const queue = s.handlers.get('CONTENT:QUEUE');
+        if (premium) await queue({ sender: s.window.webContents }, 'add', { id: 'TR:900', title: 'Manual' });
+        const pending = replay.prepare('first');
+        assert.equal(pending.audioURL, first.audioURL);
+        assert.equal(s.getCurrentState().trackToken, 'second');
+        assert.equal(await replay.play(pending.id), true);
+        assert.equal(await replay.play(pending.id), false);
+        assert.equal(s.getCurrentState().trackToken, 'first');
+        assert.equal(s.getCurrentState().feedback, 'thumbUp');
+        assert.deepEqual(s.started.at(-1), ['station-1', 'first']);
+        assert.equal(s.getCurrentState().history.at(-1).replay, undefined);
+        if (premium) {
+            assert.equal(s.getCurrentState().queue[0].id, 'TR:900');
+            await queue({ sender: s.window.webContents }, 'clear');
+        }
+        await s.skipTrack();
+        assert.equal(s.getCurrentState().trackToken, 'third');
+    });
+}
+
+test('recent radio replay checks rights, the last 20 songs and the active track at commit time', async () => {
+    const s = setup();
+    s.api.hasPremiumAccess = () => true;
+    const replay = radioReplay(s);
+    const songs = Array.from({ length: 26 }, (_, i) => ({ ...track(0, 't' + i),
+        pandoraId: 'TR:' + (100 + i), rights: ['allowReplay'] }));
+    delete songs[2].rights;
+    songs[3].rights = ['allowReplay', 'replayRequiresReward'];
+    songs[4].isAd = true;
+    songs[5].rights = ['showReplayButton'];
+    songs[6].audioURL = 'http://fixture.invalid/song';
+    s.playlists.push({ tracks: songs });
+    await s.playStation('station-1');
+    for (let i = 0; i < 21; i++) await s.skipTrack();
+    for (const token of ['t0', 't2', 't3', 't4', 't5', 't6', 't21', 't22', 'other']) {
+        assert.equal(replay.prepare(token), null, token);
+    }
+    assert.equal(s.getCurrentState().history.filter(row => row.replay).length, 15);
+    const older = replay.prepare('t1');
+    const latest = replay.prepare('t20');
+    assert.equal(await replay.play(older.id), false);
+    await s.skipTrack();
+    assert.equal(await replay.play(latest.id), false);
+    assert.equal(replay.prepare('t1'), null);
+    assert.equal(s.getCurrentState().trackToken, 't22');
+    const paused = replay.prepare('t20');
+    await s.pausePlayer();
+    assert.equal(await replay.play(paused.id), false);
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.equal(await replay.play(replay.prepare('t20').id), true);
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('an album keeps Previous while individual Premium songs use Replay', async () => {
+    const s = catalogPlayer();
+    await s.select('album:AL:1');
+    assert.equal(s.getCurrentState().albumPlayback, true);
+    assert.equal(s.getCurrentState().catalogCanPrevious, false);
+    await s.command('next', s.position(12));
+    assert.equal(s.getCurrentState().catalogCanPrevious, true);
+    assert.equal(s.getCurrentState().history[0].replay, 'catalog');
+    await s.select('catalog-track:TR:22');
+    assert.equal(s.getCurrentState().albumPlayback, false);
+    assert.equal(s.getCurrentState().canRestart, true);
+});
+
 test('player state supplies only the next two queued covers before their songs start', async () => {
     const s = setup();
     s.seed(['a', 'b', 'c', 'd'].map(token => ({ ...track(0, token),

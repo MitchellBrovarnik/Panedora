@@ -31,6 +31,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
     let resumeRequests = 0;
     let pauseRequests = 0;
     const nextRequests = [];
+    const previousRequests = [];
     const recoveryRequests = [];
     const playRequests = [];
     const toasts = [];
@@ -81,6 +82,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
             pause: async () => { pauseRequests++; return { success: true }; },
             catalogEvent: value => catalogReports.push(value),
             recoverAudio: async expected => { recoveryRequests.push(expected); return { success: true }; },
+            prev: async expected => { previousRequests.push(expected); },
             next: async expected => { nextRequests.push(expected); } },
         onState: listener => { onState = listener; },
         onMiniMode: listener => { onMiniMode = listener; },
@@ -111,7 +113,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
         get audio() { return audio; },
         get resumeRequests() { return resumeRequests; },
         get pauseRequests() { return pauseRequests; }, get visualizerInits() { return visualizerInits; },
-        nextRequests, recoveryRequests, playRequests, timers, toasts, discordReports, notificationReports, catalogReports, normalizationSeeks,
+        nextRequests, previousRequests, recoveryRequests, playRequests, timers, toasts, discordReports, notificationReports, catalogReports, normalizationSeeks,
         fireTimers: () => { for (const timer of [...timers]) { timers.delete(timer); timer.callback(); } }
     };
 }
@@ -414,6 +416,32 @@ test('successful playback and explicit station changes each reset the recovery b
         assert.equal(s.recoveryRequests.length, 2);
         assert.equal(s.toasts.length, 0);
     }
+});
+
+test('both transports restart radio and switch to Previous for an album without adding another control', () => {
+    const s = setup();
+    s.state({ isPlaying: true, canRestart: true });
+    const button = s.node('prev-btn');
+    assert.equal(button.title, 'Replay current song');
+    assert.equal(s.node('classic-prev').title, button.title);
+    s.audio.currentTime = 1;
+    button.dispatch('click');
+    assert.equal(s.audio.currentTime, 0);
+    s.action('previoustrack');
+    assert.equal(s.previousRequests.length, 0);
+    s.state({ onDemand: true, albumPlayback: true, catalogCanPrevious: true, catalogCanSeek: true, isPlaying: true });
+    assert.equal(button.title, 'Previous track');
+    assert.equal(s.node('classic-prev').title, button.title);
+    s.audio.currentTime = 8;
+    button.dispatch('click');
+    assert.equal(s.audio.currentTime, 0);
+    assert.equal(s.previousRequests.length, 0);
+    s.action('previoustrack');
+    assert.equal(s.previousRequests.length, 1);
+    assert.equal(s.previousRequests[0].trackToken, 'saved-track');
+    s.state({ onDemand: false, albumPlayback: false, canRestart: false, catalogCanPrevious: false });
+    assert.equal(button.disabled, true);
+    assert.equal(s.node('classic-prev').disabled, true);
 });
 
 test('OS Play and Previous wait for Pandora approval before playing buffered audio', () => {
