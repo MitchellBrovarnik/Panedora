@@ -1947,6 +1947,17 @@ app.whenReady().then(async () => {
         return fits && list.querySelectorAll('label:not([hidden])').length === 1 &&
             Math.abs(filter.getBoundingClientRect().top - top) < 1;
     })()`), true, 'themed Shuffle menus, long saved names and filtering fit at minimum window height');
+    await run("document.getElementById('mix-tune').showPicker()");
+    await waitFor(() => run(`(() => {
+        const tune = document.getElementById('mix-tune');
+        return tune.matches(':open') && [...tune.options].every(option => {
+            const row = option.getBoundingClientRect();
+            return document.elementFromPoint(row.left + 16, row.bottom - 2) === option;
+        });
+    })()`), 'every listening mode fits without scrolling at minimum window height');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await waitFor(() => run("!document.querySelector('#mix-tune:open')"), 'close listening mode picker');
     await run("document.getElementById('mix-cancel').click()");
     win.setSize(...radioSize);
     await waitFor(() => run("!document.querySelector('#mix-editor')"), 'mix editor closes');

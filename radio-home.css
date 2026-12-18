@@ -256,6 +256,8 @@
     #mix-editor .mix-options { margin-bottom: 0; }
     #mix-editor .mix-smart { margin-top: 6px; }
 }
+/* Fit all eight listening modes even at the 600px minimum window height. */
+#mix-editor #mix-tune::picker(select) { max-height: 50vh; }
 #mix-editor #mix-filter {
     border-radius: 10px;
     width: 100%;
