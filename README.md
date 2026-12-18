@@ -79,7 +79,7 @@ Thumbs up and down tune the station. To remove a rating, click the highlighted t
 
 On stations and Shuffle, **Replay** restarts the current song. Plus and Premium listeners can also replay eligible songs from **Recently played** in Now Playing and the classic mini player. The separate **History** tab stays a listening log.
 
-For on-demand albums, **Previous** takes the same spot in every player. After three seconds, press it once to restart the track and again to go back one track when available.
+On an album, the button shows **Previous** for the first 10 seconds of a track, then switches to **Replay**. Restarting the track gives you another 10 seconds to go back. The first track shows **Replay** from the start. The controls follow the playback options Pandora allows for each song.
 
 If Pandora is already playing on another device, **Let me listen** moves playback here. **Let them listen** keeps Panedora paused.
 

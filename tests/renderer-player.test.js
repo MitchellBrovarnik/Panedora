@@ -418,28 +418,82 @@ test('successful playback and explicit station changes each reset the recovery b
     }
 });
 
-test('both transports restart radio and switch to Previous for an album without adding another control', () => {
+test('the footer and classic mini player follow the same 10-second album window', () => {
     const s = setup();
     s.state({ isPlaying: true, canRestart: true });
     const button = s.node('prev-btn');
-    assert.equal(button.title, 'Replay current song');
-    assert.equal(s.node('classic-prev').title, button.title);
+    const classic = s.node('classic-prev');
+    const check = label => {
+        for (const control of [button, classic]) {
+            assert.equal(control.title, label);
+            assert.equal(control.getAttribute('aria-label'), label);
+            assert.equal(control.disabled, false);
+        }
+        assert.equal(button.innerHTML, classic.innerHTML);
+    };
+    check('Replay current song');
+    const replayIcon = button.innerHTML;
     s.audio.currentTime = 1;
     button.dispatch('click');
     assert.equal(s.audio.currentTime, 0);
     s.action('previoustrack');
     assert.equal(s.previousRequests.length, 0);
-    s.state({ onDemand: true, albumPlayback: true, catalogCanPrevious: true, catalogCanSeek: true, isPlaying: true });
-    assert.equal(button.title, 'Previous track');
-    assert.equal(s.node('classic-prev').title, button.title);
-    s.audio.currentTime = 8;
+    const album = { onDemand: true, albumPlayback: true, catalogCanSeek: true, isPlaying: true };
+    s.state({ ...album, catalogCanPrevious: false });
+    check('Replay current song');
+    s.state({ ...album, catalogCanPrevious: true });
+    check('Previous track');
+    assert.notEqual(button.innerHTML, replayIcon);
+    s.audio.currentTime = 9.999;
+    s.audio.dispatch('timeupdate');
+    check('Previous track');
+    s.audio.currentTime = 10;
+    s.audio.dispatch('timeupdate');
+    check('Replay current song');
+    assert.equal(button.innerHTML, replayIcon);
     button.dispatch('click');
     assert.equal(s.audio.currentTime, 0);
     assert.equal(s.previousRequests.length, 0);
+    check('Previous track');
+    s.audio.currentTime = 8;
     s.action('previoustrack');
     assert.equal(s.previousRequests.length, 1);
     assert.equal(s.previousRequests[0].trackToken, 'saved-track');
-    s.state({ onDemand: false, albumPlayback: false, canRestart: false, catalogCanPrevious: false });
+});
+
+test('a click between audio updates at ten seconds follows the icon still on screen', () => {
+    const s = setup();
+    s.state({ onDemand: true, albumPlayback: true, catalogCanPrevious: true, catalogCanSeek: true, isPlaying: true });
+    s.audio.currentTime = 9.95;
+    s.audio.dispatch('timeupdate');
+    s.audio.currentTime = 10.05;
+    assert.equal(s.node('prev-btn').title, 'Previous track');
+    s.node('prev-btn').dispatch('click');
+    assert.equal(s.previousRequests.length, 1);
+});
+
+test('album controls follow paused seeks, restored positions, new tracks and Pandora restrictions', () => {
+    const s = setup();
+    const album = { onDemand: true, albumPlayback: true, catalogCanPrevious: true, catalogCanSeek: true };
+    const button = s.node('prev-btn');
+    s.state({ ...album, resumeAt: 21 });
+    assert.equal(button.title, 'Replay current song');
+    s.audio.currentTime = 6;
+    s.audio.dispatch('seeking');
+    assert.equal(button.title, 'Previous track');
+    s.audio.currentTime = 30;
+    s.audio.dispatch('timeupdate');
+    assert.equal(button.title, 'Replay current song');
+    s.state({ ...album, trackToken: 'new-track' });
+    assert.equal(button.title, 'Previous track');
+    s.state({ ...album, catalogCanSeek: false, canRestart: false });
+    s.audio.currentTime = 30;
+    s.audio.dispatch('timeupdate');
+    assert.equal(button.title, 'Previous track');
+    button.dispatch('click');
+    assert.equal(s.previousRequests.length, 1);
+    assert.equal(s.audio.currentTime, 30);
+    s.state({ ...album, catalogCanSeek: false, catalogCanPrevious: false, canRestart: false });
     assert.equal(button.disabled, true);
     assert.equal(s.node('classic-prev').disabled, true);
 });

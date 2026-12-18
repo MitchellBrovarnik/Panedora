@@ -2444,8 +2444,19 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'single recording stops at its end');
     await run("document.querySelector('#search-albums .card').click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (studio)' && document.querySelector('audio').currentTime > 0.1"), 'first album track');
+    const albumControlIs = label => run(`['prev-btn', 'classic-prev'].every(id => {
+        const button = document.getElementById(id);
+        return button.title === '${label}' && button.getAttribute('aria-label') === '${label}' && !button.disabled;
+    })`);
+    assert.ok(await albumControlIs('Replay current song'), 'First track starts with Replay');
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime > 0.1"), 'album naturally advances to the second recording');
+    assert.ok(await albumControlIs('Previous track'), 'Second track starts with Previous');
+    await run("document.querySelector('audio').currentTime = 9");
+    await waitFor(() => albumControlIs('Replay current song'), 'album switches to Replay during playback');
+    await run("document.getElementById('prev-btn').click()");
+    assert.ok(await albumControlIs('Previous track'), 'Restart immediately restores Previous');
+    assert.equal(await run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime < 2"), true);
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'album finishes');
     // Queue from an idle player, then add another song during playback.

@@ -1101,18 +1101,26 @@ function catalogPosition() {
 const REPLAY_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7a7 7 0 1 1-7 7H3a9 9 0 1 0 9-9Z"/></svg>';
 const PREVIOUS_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>';
 
-function syncReplayControl() {
+const ALBUM_PREVIOUS_SECONDS = 10;
+let showingPrevious = false;
+
+function syncReplayControl(elapsed = document.querySelector('audio')?.currentTime ?? 0) {
     const state = AppState.playerState;
-    const label = state.albumPlayback ? 'Previous track' : 'Replay current song';
+    // Keep the displayed action until the next audio update. A click between
+    // timeupdate events at 0:10 should still do what the visible icon says.
+    showingPrevious = !!(state.albumPlayback && state.catalogCanPrevious &&
+        (!state.catalogCanSeek || elapsed < ALBUM_PREVIOUS_SECONDS));
+    const label = showingPrevious ? 'Previous track' : 'Replay current song';
+    const disabled = !!(state.stationLoading || state.streamBlocked ||
+        (!showingPrevious && (state.canRestart === false || (state.onDemand && !state.catalogCanSeek))));
     for (const button of [DOM.prevBtn, document.getElementById('classic-prev')]) {
         if (!button) continue;
         if (button.title !== label) {
-            button.innerHTML = state.albumPlayback ? PREVIOUS_ICON : REPLAY_ICON;
+            button.innerHTML = showingPrevious ? PREVIOUS_ICON : REPLAY_ICON;
             button.title = label;
             button.setAttribute('aria-label', label);
         }
-        button.disabled = !!(state.stationLoading || state.streamBlocked ||
-            (state.canRestart === false && !state.catalogCanPrevious));
+        if (button.disabled !== disabled) button.disabled = disabled;
     }
 }
 
@@ -1122,13 +1130,14 @@ function replayOrPrevious() {
     if (window.api.platform === 'demo') return seekToFraction(0);
     const audio = document.querySelector('audio');
     if (!audio) return;
-    if (state.albumPlayback && state.catalogCanPrevious && (!state.catalogCanSeek || audio.currentTime <= 3)) {
+    if (showingPrevious) {
         // A local restart shouldn't consume the next press. Only throttle network requests.
         if (rateLimitOk('prev')) window.api.player.prev(catalogPosition());
         return;
     }
     if (state.canRestart === false || (state.onDemand && !state.catalogCanSeek)) return;
     audio.currentTime = 0;
+    syncReplayControl(0);
     if (audio.paused) window.api.player.play();
 }
 
@@ -4493,6 +4502,7 @@ function seekToFraction(fraction) {
     if (audioEl && audioEl.duration) {
         audioEl.currentTime = fraction * audioEl.duration;
         // Update UI immediately
+        syncReplayControl(audioEl.currentTime);
         showScrubbedPosition(fraction);
         DOM.currentTime.textContent = formatTime(audioEl.currentTime);
         syncClassicProgress();
@@ -5348,6 +5358,7 @@ function initAPIListeners() {
                 applyVolume(currentVolume, currentAudio);
 
                 listen('seeking', () => {
+                    if (AppState.playerState.albumPlayback) syncReplayControl(currentAudio.currentTime);
                     if (currentAudio.seeking) window.visualizer?.beginNormalizationSeek?.();
                 });
                 const finishNormalizationSeek = () => {
@@ -5386,6 +5397,7 @@ function initAPIListeners() {
                 // Sync time with UI
                 listen('playing', reportCatalogPlayback);
                 listen('timeupdate', () => {
+                    if (AppState.playerState.albumPlayback) syncReplayControl(currentAudio.currentTime);
                     reportCatalogPlayback();
                     // A queued media event can be handled after the source/readiness
                     // changed. Actual progress also proves playback, so one missed
@@ -5530,6 +5542,7 @@ function initAPIListeners() {
                 }
                 window.visualizer?.setNormalizationTrack?.(state.trackToken);
                 if (state.resumeAt > 0 && state.catalogCanSeek) currentAudio.currentTime = state.resumeAt;
+                if (state.albumPlayback) syncReplayControl(state.resumeAt || 0);
                 if (state.isPlaying !== false) void playAudio();
 
                 // Update OS media session metadata (shows in Windows taskbar, lock screen, etc.)
