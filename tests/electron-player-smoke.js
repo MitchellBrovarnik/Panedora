@@ -1053,7 +1053,8 @@ app.whenReady().then(async () => {
         let finishRefill;
         slowAudioGate = new Promise(resolve => { finishAudio = resolve; });
         refillGate = new Promise(resolve => { finishRefill = resolve; });
-        const fragmentsBefore = calls.filter(c => c.path.endsWith('/getFragment')).length;
+        const fragmentCount = () => calls.filter(c => c.path.endsWith('/getFragment')).length;
+        const fragmentsBefore = fragmentCount();
         await run('nextPlayerTrack()');
         await waitFor(() => audioRequests.includes('/slow-audio.wav'), 'second song starts loading');
         await waitFor(() => run(`
@@ -1066,7 +1067,10 @@ app.whenReady().then(async () => {
         await run('delete window.preparedQueuedCover');
         await run('Promise.all([nextPlayerTrack(), nextPlayerTrack(), nextPlayerTrack()])');
         await waitFor(() => run("AppState.playerState.trackToken === 'stress-3' && !document.querySelector('audio').paused"), 'rapid skips reach the ready queued song without waiting for the refill');
-        assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBefore + 1);
+        // Playback can advance before the interceptor finishes reading the request body.
+        // Keep the response blocked while checking that only one refill was requested.
+        await waitFor(() => fragmentCount() > fragmentsBefore, 'background refill request reaches the fixture');
+        assert.equal(fragmentCount(), fragmentsBefore + 1, 'Rapid skips start only one refill');
         assert.equal(await run("document.getElementById('now-playing-art').src.startsWith('data:image/svg') && document.getElementById('np-large-art').src.startsWith('data:image/svg')"), true, 'A song without artwork clears the previous cover in both players');
         finishAudio();
         await waitFor(() => run("Number.isFinite(document.querySelector('audio').duration) && document.querySelector('audio').duration > 0"), 'seekable song duration');
@@ -1077,7 +1081,7 @@ app.whenReady().then(async () => {
         await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.08");
         await waitFor(() => run("document.querySelector('audio').ended"), 'last queued song finishes');
         await run("document.querySelector('audio').dispatchEvent(new Event('ended')); document.querySelector('audio').dispatchEvent(new Event('ended'))");
-        assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBefore + 1, 'Natural endings share the existing refill');
+        assert.equal(fragmentCount(), fragmentsBefore + 1, 'Natural endings share the existing refill');
         finishRefill();
         await waitFor(() => run("AppState.playerState.trackToken === 'fresh-1' && !document.querySelector('audio').paused"), 'empty queue resumes automatically when the refill arrives');
         await run('nextPlayerTrack()');
