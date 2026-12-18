@@ -1691,8 +1691,8 @@ app.whenReady().then(async () => {
         const original = await run('AppState.playerState.stationId');
         const before = fragments().length;
         const started = starts().length;
-        await run("document.querySelector('audio').currentTime = 43");
-        await waitFor(() => run('preparedMixAudio?.audio.readyState >= 2'), 'real paused audio preloaded');
+        await waitFor(() => run('preparedMixAudio?.audio.readyState >= 2'), 'early paused audio preloaded');
+        assert.ok(await run("document.querySelector('audio').currentTime < 20"), 'ready for skips well before the final 20 seconds');
         await waitFor(() => artworkRequests.includes('/smart-second.svg'), 'upcoming station artwork');
         assert.equal(fragments().length, before + 1);
         assert.equal(fragments().at(-1).body.isStationStart, false);

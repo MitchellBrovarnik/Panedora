@@ -61,7 +61,7 @@ const recentSongs = new SmartShuffle.RecentSongs(app.isPackaged ? null :
 let historySession = null;
 let mixPreparation = null;
 let preparationId = 0;
-const MIX_PRELOAD_TTL = 35000;
+const MAX_MIX_PRELOAD_MS = 10 * 60 * 1000;
 let catalogSession = null;
 const songQueue = [];
 let queueAdvance = null;
@@ -996,14 +996,18 @@ async function prepareMix(expected) {
     if (!mix?.smart?.preload || mix.preloadBlocked || mixPreparation || !expected?.trackToken ||
         !matchesCurrentTrack(expected) || isPaused || stationLoading || streamReclaimed || catalogSession ||
         songQueue.length || pendingSelection || !Number.isFinite(expected.remaining) ||
-        expected.remaining <= 0 || expected.remaining > 20) return null;
+        expected.remaining <= 0) return null;
     const stationId = nextMixStation(mix, true);
     if (!stationId || currentStation?.stationId === stationId) return null;
 
+    // A skip can happen near the beginning. Keep a single candidate through the
+    // expected ending, with a short grace period and a hard limit on stale audio.
+    const lifetime = Math.min(MAX_MIX_PRELOAD_MS, Math.max(35000, Math.ceil(expected.remaining * 1000) + 15000));
+    delete mix.preloadReason;
     const slot = mixPreparation = {
         mix, stationId, id: ++preparationId, playbackGeneration, trackToken: expected.trackToken,
         selection: selectionRevision, session: api.loginGeneration, abort: new AbortController(),
-        expires: Date.now() + MIX_PRELOAD_TTL
+        expires: Date.now() + lifetime
     };
     // Carry only a short, fixed reason to the next transition. Raw Pandora
     // errors can contain account details or signed playback URLs.
@@ -1016,7 +1020,7 @@ async function prepareMix(expected) {
             stop('The preload expired');
             cancelMixPreparation();
         }
-    }, MIX_PRELOAD_TTL);
+    }, lifetime);
     slot.timer.unref?.();
     const isCurrent = () => preparationCurrent(slot);
     const options = { isCurrent, background: true, signal: slot.abort.signal };

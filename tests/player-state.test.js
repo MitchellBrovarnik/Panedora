@@ -2680,7 +2680,7 @@ test('smart shuffle peeks once without advancing the bag, changing playback or s
             { ...track(0, 'unrated'), albumArt: [{ url: 'https://fixture.invalid/new.png' }] }
         ] };
     };
-    assert.equal(await s.prepare({ remaining: 21 }), null);
+    for (const remaining of [-1, 0, NaN, Infinity, '21']) assert.equal(await s.prepare({ remaining }), null);
     assert.equal(await s.prepare({ trackToken: 'old' }), null);
     assert.equal(await s.prepare({ playbackGeneration: -1 }), null);
     assert.equal(await s.handlers.get('PLAYER:PREPARE_MIX')({ sender: {} }, { ...s.identity(), remaining: 15 }), null);
@@ -2973,4 +2973,46 @@ test('stalled or failed audio preloads and stale ready signals use normal statio
         assert.equal(s.getCurrentState().trackToken, 'live-3');
         assert.match(s.messages.at(-1).data.preloadReason, reason === 'bad-url' ? /failed to buffer/ : /not ready yet/);
     }
+});
+
+test('an early Shuffle skip uses the one paused candidate and never starts a second stream', async () => {
+    const s = await smartMix();
+    const initial = s.getCurrentState();
+    s.invoke('PLAYER:HEARD', s.identity());
+    const before = Date.now();
+    const prepared = await s.prepare({ remaining: 239 });
+    assert.ok(prepared);
+    assert.ok(prepared.expires >= before + 239000, 'retain it through the natural end');
+    s.invoke('PLAYER:MIX_BUFFER', prepared.id, true);
+    for (const remaining of [230, 210, 110, 20, 4]) assert.equal(await s.prepare({ remaining }), null);
+    assert.equal(s.reads.length, 2);
+    assert.equal(s.started.length, 1);
+    assert.equal(s.reads[1].start, false);
+    assert.ok(s.reads[1].options.background);
+    assert.equal(s.getCurrentState().stationId, initial.stationId);
+    assert.ok(!s.calls.some(([op]) => op !== 'getModes'));
+    await s.invoke('PLAYER:CMD', { action: 'next', value: s.identity() });
+    assert.equal(s.messages.at(-1).data.preparedId, prepared.id);
+    assert.equal(s.getCurrentState().stationId, prepared.stationId);
+    assert.equal(s.started.length, 2);
+    assert.equal(s.reads.length, 2);
+});
+
+test('a long track has a bounded preload lifetime and a stream conflict disables further speculation', async () => {
+    const s = await smartMix();
+    const prepared = await s.prepare({ remaining: 3600 });
+    assert.ok(prepared);
+    assert.ok(prepared.expires <= Date.now() + 600000);
+    await s.pausePlayer();
+    assert.ok(s.reads[1].options.signal.aborted);
+    const t = await smartMix();
+    const getModes = t.api.getStationModes;
+    t.api.getStationModes = async (id, options) => options?.background
+        ? { success: false, streamConflict: true } : getModes(id);
+    assert.equal(await t.prepare({ remaining: 205 }), null);
+    assert.equal(t.getCurrentState().shuffleMix.canPreload, false);
+    await t.skipTrack();
+    assert.equal(await t.prepare({ remaining: 10 }), null);
+    assert.equal(t.calls.some(([op]) => op === 'resume'), false);
+    assert.equal(t.prompts.length, 0);
 });

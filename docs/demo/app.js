@@ -5038,7 +5038,7 @@ function initAPIListeners() {
     let currentAudioToken = null;
     let currentAudioGeneration = null;
     let lastHeard = null;
-    let preparationKey = null;
+    let preparation = null;
     const discardPreparedAudio = () => {
         const slot = preparedMixAudio;
         if (!slot) return;
@@ -5049,19 +5049,22 @@ function initAPIListeners() {
     };
     const warmNextStation = async remaining => {
         const state = AppState.playerState;
-        if (!state.shuffleMix?.smart?.preload || !window.api.player.prepareMix || state.queue?.length ||
+        if (!state.shuffleMix?.canPreload || !window.api.player.prepareMix || state.queue?.length ||
             state.stationLoading || !state.isPlaying || state.streamBlocked || state.onDemand ||
-            !(remaining > 0 && remaining <= 20) || currentAudio.paused || currentAudio.ended ||
+            !Number.isFinite(remaining) || remaining <= 0 || currentAudio.paused || currentAudio.ended ||
+            (remaining > 20 && (currentAudio.currentTime < 1 || currentAudio.readyState < 3)) ||
             currentAudio.error || currentAudio.seeking || currentAudio.readyState < 2 ||
             currentAudioToken !== state.trackToken || currentAudioGeneration !== state.playbackGeneration) return;
-        const key = JSON.stringify([currentAudioGeneration, currentAudioToken]);
-        if (preparationKey === key) return;
-        preparationKey = key;
-        if (state.shuffleMix.canPreload) console.log('[Smart Shuffle] Preloading next station...');
+        // One attempt per track. If a long song outlives a buffered candidate,
+        // give it one final chance near the end without polling the service.
+        if (preparation && preparation.playbackGeneration === currentAudioGeneration && preparation.trackToken === currentAudioToken &&
+            !(preparation.expired && remaining <= 20 && preparation.remaining > 20)) return;
         const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
+        preparation = expected;
+        console.log('[Smart Shuffle] Preloading next station...');
         const candidate = await window.api.player.prepareMix(expected).catch(() => null);
         const latest = AppState.playerState;
-        if (!candidate || candidate.expires <= Date.now() || preparationKey !== key ||
+        if (!candidate || candidate.expires <= Date.now() || preparation !== expected ||
             expected.trackToken !== latest.trackToken || expected.playbackGeneration !== latest.playbackGeneration ||
             !latest.isPlaying || latest.stationLoading || latest.streamBlocked || latest.queue?.length ||
             currentAudio.paused || currentAudio.ended || currentAudio.error || !AppState.isLoggedIn) return;
@@ -5072,7 +5075,9 @@ function initAPIListeners() {
         // Keep the element detached and never call play() while warming it.
         const slot = preparedMixAudio = { ...candidate, audio };
         slot.timer = setTimeout(() => {
-            if (preparedMixAudio === slot) discardPreparedAudio();
+            if (preparedMixAudio !== slot) return;
+            expected.expired = true;
+            discardPreparedAudio();
         }, slot.expires - Date.now());
         audio.addEventListener('loadeddata', () => {
             if (preparedMixAudio !== slot || audio.error) return;
@@ -5218,6 +5223,7 @@ function initAPIListeners() {
             failedAudioRevision = null;
         }
         const previous = AppState.playerState;
+        if (state.queue?.length || state.streamBlocked || state.isPlaying === false) preparation = null;
         const warmed = takePreparedAudio(state);
         if (warmed) {
             const old = currentAudio;
@@ -5301,8 +5307,7 @@ function initAPIListeners() {
                     if (!AppState.playerState.isPlaying) return;
                     const duration = Number.isFinite(currentAudio.duration) && currentAudio.duration > 0
                         ? currentAudio.duration : AppState.playerState.duration || 0;
-                    if (duration > 0 && duration - currentAudio.currentTime <= 20 &&
-                        AppState.playerState.shuffleMix?.smart?.preload) {
+                    if (duration > 0 && AppState.playerState.shuffleMix?.smart?.preload) {
                         void warmNextStation(duration - currentAudio.currentTime);
                     }
                     if (!progressScrubbing) {
@@ -5375,7 +5380,7 @@ function initAPIListeners() {
                     if (currentAudio.ended || !currentAudio.paused || currentAudio.error || !currentAudio.getAttribute('src')) return;
                     if (!AppState.playerState.isPlaying && AppState.playerState.stationLoading) return;
                     discardPreparedAudio();
-                    preparationKey = null;
+                    preparation = null;
                     catalogStarted = false;
                     cancelRecovery();
                     AppState.playerState.isPlaying = false;
@@ -5575,7 +5580,7 @@ function initAPIListeners() {
             AppState.isLoading = false;
             AppState.stations = [];
             discardPreparedAudio();
-            lastHeard = preparationKey = null;
+            lastHeard = preparation = null;
             AppState.playerState = { volume: 50 };
             successfulArtworkSources.clear();
             audioRevision++;

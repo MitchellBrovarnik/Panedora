@@ -69,7 +69,7 @@ Under **Smarter Shuffle**, each local mix has three optional settings. All start
 
 - **Avoid recent repeats** favors songs you haven’t heard in the last 12 hours. With **History** on, the mix remembers plays on this device even after you restart or sign back into the same account. With History off, it uses only the current session. If every song Pandora offers is a repeat, the mix keeps playing.
 - **Prefer unthumbed songs** favors songs you haven’t rated on the source station, based on the ratings Pandora sends. With both preferences on, a song outside the 12-hour window wins over a recent repeat, even if you’ve thumbed it.
-- **Preload next station (Experimental)** tries to prepare the next song and artwork in the last 20 seconds for a quicker transition. Both song preferences work with preloading off. If the next station needs a mode change or the audio isn’t ready, Panedora switches normally.
+- **Preload next station (Experimental)** starts preparing one song and its artwork about a second into playback, once the current song has enough audio buffered. This can speed up early skips and natural transitions. The next song stays paused until the switch. An unused preload can cost extra data. Both song preferences work with preloading off. If the next station needs a mode change or the audio isn’t ready, Panedora switches normally.
 
 On **New Home (Beta)**, Pandora Shuffle stays first, followed by your four most recently saved named mixes. If you have more, select **Choose mixes** to pick up to four or **Use latest four** to restore automatic ordering. **Edit mixes** always shows the full list under **Custom · Local**.
 

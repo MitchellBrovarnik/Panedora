@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Run the actual renderer listeners with a small DOM/audio stand-in. These
 // checks verify playback ordering; native Electron fixtures cover real media.
-function setup({ deferPlay = false, withDiscord = false, volume, heard } = {}) {
+function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix } = {}) {
     function element() {
         const listeners = new Map();
         const classes = new Set();
@@ -77,7 +77,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard } = {}) {
     };
     const api = {
         player: { play: async () => { resumeRequests++; return { success: true }; },
-            heard,
+            heard, prepareMix,
             pause: async () => { pauseRequests++; return { success: true }; },
             catalogEvent: value => catalogReports.push(value),
             recoverAudio: async expected => { recoveryRequests.push(expected); return { success: true }; },
@@ -488,4 +488,36 @@ test('catalog media errors refresh the same recording and never schedule a stati
     assert.equal(s.recoveryRequests[0].trackToken, 'saved-track');
     s.fireTimers();
     assert.equal(s.nextRequests.length, 0);
+});
+
+test('Shuffle prepares once after a second of playback, even on a long track', async () => {
+    const attempts = [];
+    const s = setup({ prepareMix: async value => { attempts.push(value); return null; } });
+    const mix = { smart: { preload: true }, canPreload: true };
+    const playing = { isPlaying: true, isShuffle: true, shuffleMix: mix, duration: 240 };
+    s.state(playing);
+    const advance = time => { s.audio.currentTime = time; s.audio.dispatch('timeupdate'); };
+    advance(0.15);
+    s.audio.seeking = true;
+    advance(1.1);
+    s.audio.seeking = false;
+    s.audio.readyState = 2;
+    advance(1.2);
+    assert.equal(attempts.length, 0);
+    s.audio.readyState = 4;
+    advance(1.5);
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].remaining, 238.5);
+    await Promise.resolve();
+    for (const time of [5, 60, 221, 235, 238]) advance(time);
+    assert.equal(attempts.length, 1);
+    s.state({ ...playing, playbackGeneration: 2, trackToken: 'another', queue: [{ id:'TR:1' }] });
+    advance(2);
+    assert.equal(attempts.length, 1);
+    s.state({ ...playing, playbackGeneration: 2, trackToken: 'another', queue: [] });
+    advance(3);
+    assert.equal(attempts.length, 2);
+    s.state({ ...playing, playbackGeneration: 3, trackToken: 'blocked', shuffleMix: { ...mix, canPreload: false } });
+    advance(3);
+    assert.equal(attempts.length, 2);
 });
