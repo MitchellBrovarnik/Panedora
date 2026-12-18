@@ -1898,6 +1898,51 @@ test('mix tuning uses each station’s offer and leaves the original mode intact
     }
 });
 
+test('Energy Boost and Relax save per mix and use the mode offered by each station', async () => {
+    const ids = ['station-1', 'station-2'];
+    const presets = [{ name: 'Workout', ids, tuneMode: 'Energy Boost' }, { name: 'Evening', ids, tuneMode: 'Relax' }];
+    let saved;
+    const config = { getLocalMix: () => saved, setLocalMix: value => { saved = value; return true; } };
+    for (const preset of presets) {
+        const editor = setup(config);
+        const event = { sender: editor.window.webContents };
+        assert.equal(editor.handlers.get('MIX:SAVE')(event, { mode: 'custom', ids, presets,
+            activePreset: preset.name, tuneMode: preset.tuneMode }), true);
+        const s = setup(config);
+        const sender = { sender: s.window.webContents };
+        const restored = s.handlers.get('MIX:GET')(sender);
+        assert.equal(restored.tuneMode, preset.tuneMode);
+        assert.deepEqual(Array.from(restored.presets, p => p.tuneMode), ['Energy Boost', 'Relax']);
+
+        // Only the first station offers this mode. Use its advertised ID.
+        let active = 0;
+        s.api.hasPremiumAccess = () => false;
+        s.api.getStationModes = async id => ({
+            success: true, available: true, currentModeId: id === ids[0] ? active : 0,
+            modes: [{ id: 0, name: 'My Station', available: true },
+                { id: 71, name: preset.tuneMode, available: id === ids[0] }]
+        });
+        s.api.setStationMode = async (id, mode) => {
+            assert.equal(id, ids[0]);
+            active = mode;
+            return s.api.getStationModes(id);
+        };
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id + '-' + (id === ids[0] ? active : 0))] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')(sender);
+        for (let turn = 0; turn < 2; turn++) {
+            if (turn) await s.skipTrack();
+            const state = s.getCurrentState();
+            assert.equal(state.shuffleMix.tuneMode, preset.tuneMode);
+            const notice = s.handlers.get('PLAYER:HEARD')(sender, state);
+            assert.equal(notice, state.stationId === ids[0] ? undefined :
+                preset.tuneMode + ' is unavailable on this station. Playing My Station instead.');
+        }
+        assert.deepEqual(s.started.map(([, token]) => token).sort(), ['station-1-71', 'station-2-0']);
+        await s.playStation(ids[0]);
+        assert.equal(active, 0, 'direct playback restores My Station');
+    }
+});
+
 test('Artist Only falls back on an ineligible station or account, including a change during preflight', async () => {
     for (const scenario of ['eligible', 'plus', 'missing', 'unavailable', 'lost', 'no modes']) {
         const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'], tuneMode: 'Artist Only' }) });
@@ -2689,9 +2734,11 @@ test('the final song requires both an available destination and permission to sk
     assert.deepEqual(blocked.calls, []);
 });
 
-async function smartMix(smart = { avoidRecent: true, preferUnrated: true, preload: true }, extra = {}, timers) {
+async function smartMix(smart = { avoidRecent: true, preferUnrated: true, preload: true }, options = {}, timers) {
+    const { getStationModes, ...extra } = options;
     const saved = { mode: 'custom', ids: ['station-1', 'station-2'], smart, ...extra };
     const s = setup({ getLocalMix: () => saved }, timers);
+    if (getStationModes) s.api.getStationModes = getStationModes;
     const reads = [];
     const event = { sender: s.window.webContents };
     const invoke = (name, ...args) => s.handlers.get(name)(event, ...args);
@@ -2710,8 +2757,9 @@ async function smartMix(smart = { avoidRecent: true, preferUnrated: true, preloa
 }
 
 test('all custom modes notify once per affected station in each session, including a preloaded switch', async () => {
-    for (const tuneMode of ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only']) {
-        const s = await smartMix({ preload: true }, { tuneMode });
+    const getStationModes = async () => ({ ...modes(), modes: [{ id: 0, name: 'My Station', available: true }] });
+    for (const tuneMode of ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax']) {
+        const s = await smartMix({ preload: true }, { tuneMode, getStationModes });
         const message = tuneMode + ' is unavailable on this station. Playing My Station instead.';
         const heard = () => s.invoke('PLAYER:HEARD', s.identity());
         const first = s.identity();
@@ -2881,7 +2929,7 @@ test('stale preloads expire and a new login or a mode change forces a fresh play
 });
 
 test('a local mix recovers its preferred mode when the station offers it again, even after preloading My Station', async () => {
-    for (const tuneMode of ['Artist Only', 'Discovery']) {
+    for (const tuneMode of ['Artist Only', 'Discovery', 'Energy Boost', 'Relax']) {
         for (const preload of [false, true]) {
             const s = await smartMix({ preload }, { tuneMode });
             const original = s.getCurrentState().stationId;

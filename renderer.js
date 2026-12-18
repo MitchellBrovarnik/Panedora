@@ -668,7 +668,7 @@ function selectedMixName(settings) {
         preset.ids.every(id => settings.ids.includes(id)))?.name;
 }
 
-const mixListeningModes = ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only'];
+const mixListeningModes = ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax'];
 
 let mixRequest = 0;
 async function editLocalMix(fresh = false) {

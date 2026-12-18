@@ -1426,7 +1426,7 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
     const picker = editor.querySelector('[aria-label="Saved mixes"]');
     const tune = node('mix-tune');
     assert.deepEqual(Array.from(tune.options, o => o.textContent),
-        ['My Station', 'Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only']);
+        ['My Station', 'Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax']);
     choose(picker, 'Fresh');
     assert.equal(tune.value, 'Discovery');
     choose(picker, 'Original');
@@ -1490,6 +1490,11 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
     events.Collection([{ id: 'shuffle', isShuffle: true, name: 'Shuffle', lastPlayed: '2026-01-01T00:00:00Z' }, station]);
     await open('library');
     assert.equal(node('mix-tune').querySelector('[value="Artist Only"]'), null);
+    for (const mode of ['Energy Boost', 'Relax']) {
+        choose(node('mix-tune'), mode);
+        assert.equal(node('mix-tune').value, mode);
+        assert.match(node('mix-mode-help').textContent, /My Station/);
+    }
     node('mix-editor').dispatchEvent(new window.Event('close'));
 
     // Editing an existing mix while Premium is unavailable must not erase

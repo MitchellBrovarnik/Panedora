@@ -48,7 +48,7 @@ const APPEARANCE_STATUSES = new Set(['saved', 'missing', 'invalid', 'unavailable
 const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
 const MY_STATION_MODE_ID = 0;
 // A saved preference is a name. Resolve Pandora's actual mode ID on each station.
-const MIX_TUNES = new Set(['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only']);
+const MIX_TUNES = new Set(['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax']);
 const WHATS_NEW_RELEASE_VERSION = '2.0.0';
 
 // Current state
