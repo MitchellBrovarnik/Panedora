@@ -1257,12 +1257,19 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
         assert.equal(dialog.open, true);
         assert.equal(source.value, 'custom');
         assert.equal(s.node('mix-delete').disabled, true);
+        assert.equal(s.node('mix-delete').hidden, true);
+        assert.equal(dialog.querySelector('.mix-options input').checked, true);
+        assert.equal(s.node('mix-save').disabled, true, 'legacy station selections need a name on the next save');
 
         picker.value = 'Evening';
         picker.dispatchEvent(new Event('change', { bubbles: true }));
         assert.equal(s.node('mix-delete').disabled, false);
+        assert.equal(s.node('mix-delete').hidden, false);
         s.node('mix-delete').click();
         assert.equal(s.node('mix-delete').disabled, true);
+        assert.equal(s.node('mix-delete').hidden, true);
+        assert.equal(source.value, 'pandora');
+        assert.equal(s.node('mix-save').disabled, false);
 
         source.value = 'pandora';
         source.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1273,6 +1280,118 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
         dialog.dispatchEvent(new Event('close'));
     }
     assert.deepEqual(s.calls, []);
+});
+
+test('new custom mixes need a name and stations, and removing the last mix never needs a new name', async t => {
+    const { window, choose, node } = radioHome(t);
+    let saved = { mode: 'pandora', ids: [], presets: [] };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return true; };
+    const open = async () => {
+        choose('.radio-edit').click();
+        await tick();
+        return choose('.mix-presets input');
+    };
+    const name = await open();
+    const source = choose('#mix-editor select');
+    const actions = disabled => {
+        assert.equal(node('mix-save').disabled, disabled);
+        assert.equal(node('mix-play').disabled, disabled);
+    };
+    actions(false);
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    assert.equal(name.required, true);
+    assert.equal(node('mix-delete').hidden, true);
+    const type = value => {
+        name.value = value;
+        name.dispatchEvent(new window.Event('input'));
+    };
+    actions(true);
+    type('Morning');
+    actions(true);
+    type('   ');
+    node('mix-all').click();
+    actions(true);
+    node('mix-play').click();
+    assert.equal(saved.mode, 'pandora');
+    type('  Morning  ');
+    actions(false);
+    type('');
+    actions(true);
+    type('  Morning  ');
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Morning');
+    assert.equal(saved.presets.length, 1);
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+    assert.equal((await open()).value, 'Morning');
+    node('mix-delete').click();
+    assert.equal(saved.presets.length, 1, 'removal is pending until Save');
+    actions(false);
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.mode, 'pandora');
+    assert.equal(saved.presets.length, 0);
+});
+
+test('renaming replaces the selected mix and keeps its chosen Home shortcut', async t => {
+    const { window, choose, node } = radioHome(t);
+    const ids = ['station-1'];
+    const presets = ['Morning', 'B', 'C', 'D', 'E'].map((name, index) => ({ name, ids: ['station-' + (index + 1)] }));
+    let saved = { mode: 'custom', ids, activePreset: 'Morning', presets };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return true; };
+    await window.RadioHome.refreshMix();
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value=choose]').click();
+    const shortcuts = node('mix-shortcuts');
+    for (const box of shortcuts.querySelectorAll('input:checked')) box.click();
+    shortcuts.querySelector('[value=Morning]').click();
+    shortcuts.querySelector('.save').click();
+    shortcuts.dispatchEvent(new window.Event('close'));
+    choose('.radio-edit').click();
+    await tick();
+    const field = choose('.mix-presets input');
+    field.value = ' b ';
+    field.dispatchEvent(new window.Event('input'));
+    assert.equal(node('mix-save').disabled, true);
+    assert.match(choose('#mix-editor [role=status]').textContent, /name is taken/);
+    field.value = '  Commute  ';
+    field.dispatchEvent(new window.Event('input'));
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Commute');
+    assert.equal(saved.renamedFrom, 'Morning');
+    assert.deepEqual(saved.presets.map(p => p.name), ['B', 'C', 'D', 'E', 'Commute']);
+    assert.ok(choose('#radio-mix-menu [value="preset:Commute"]'));
+    assert.equal(choose('#radio-mix-menu [value="preset:E"]'), null);
+});
+
+test('New mix rejects reordered duplicates but allows different modes or smart preferences', async t => {
+    const { window, choose, node } = radioHome(t);
+    const original = { name: 'Focus', ids: ['station-2', 'station-1'], smart: { preload: false } };
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [original] });
+    choose('.radio-edit').click();
+    await tick();
+    const source = choose('#mix-editor select');
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    choose('.mix-presets input').value = 'Second';
+    choose('.mix-options input[value="station-1"]').click();
+    choose('.mix-options input[value="station-2"]').click();
+    assert.equal(node('mix-save').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    assert.match(choose('#mix-editor [role=status]').textContent, /already saved as “Focus”/i);
+    for (const id of ['mix-preload', 'mix-unrated', 'mix-recent']) {
+        node(id).click();
+        assert.equal(node('mix-save').disabled, false);
+        node(id).click();
+        assert.equal(node('mix-save').disabled, true);
+    }
+    node('mix-tune').value = 'Discovery';
+    node('mix-tune').dispatchEvent(new window.Event('change'));
+    assert.equal(node('mix-play').disabled, false);
 });
 
 test('Custom Local explains the mode fallback and restores tuning per preset on Home and Library', async t => {
@@ -1338,9 +1457,12 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
     node('mix-unrated').click();
     node('mix-all').click();
     choose(node('mix-tune'), 'Newly Released');
+    const name = reopened.querySelector('[aria-label="Mix name"]');
+    name.value = 'Releases';
+    name.dispatchEvent(new window.Event('input'));
     node('mix-play').click();
     await tick();
-    assert.equal(saved.activePreset, null);
+    assert.equal(saved.activePreset, 'Releases');
     assert.equal(saved.tuneMode, 'Newly Released');
     assert.deepEqual(structuredClone(saved.smart), { preferUnrated: true });
     assert.equal(starts, 1);
@@ -1457,6 +1579,10 @@ test('the editor opens a legacy local-all mix as Custom with all eligible statio
     assert.deepEqual(Array.from(source.options, option => option.value), ['pandora', 'custom']);
     assert.equal(source.value, 'custom');
     assert.equal(dialog.querySelectorAll('input[type="checkbox"]:checked').length, 1);
+    const name = dialog.querySelector('[aria-label="Mix name"]');
+    assert.equal(s.node('mix-save').disabled, true);
+    name.value = 'Everything';
+    name.dispatchEvent(new s.window.Event('input'));
     s.node('mix-save').click();
     await tick();
     assert.deepEqual(s.calls, [['custom', 'station-1']]);
@@ -2096,6 +2222,15 @@ test('manual edits cancel pending imports and Save and play submits once', async
     release(['station-2']);
     await tick();
     assert.equal(choose('.mix-options input:checked'), null);
+    node('mix-import').click();
+    const name = choose('.mix-presets input');
+    name.value = 'Copied';
+    name.dispatchEvent(new window.Event('input'));
+    assert.equal(node('mix-save').disabled, true);
+    release(['station-2']);
+    await tick();
+    assert.equal(choose('.mix-options input:checked').value, 'station-2');
+    assert.equal(node('mix-save').disabled, false);
     node('mix-all').click();
     node('mix-play').click();
     node('mix-play').click();

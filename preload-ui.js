@@ -5,6 +5,12 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Development builds only. Expand the array to compare the other eligible songs.
+ipcRenderer.on('UI:SHUFFLE_PICK', (_, { phase, picked, candidates }) => {
+    const { recent, rating } = candidates[picked - 1];
+    console.log(`[Smart Shuffle] ${phase} picked #${picked} of ${candidates.length} · recent=${recent} · rating=${rating}`, candidates);
+});
+
 // ============================================================================
 // Exposed API via Context Bridge
 // ============================================================================

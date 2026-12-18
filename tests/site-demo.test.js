@@ -187,7 +187,10 @@ test('the sample editor separates Save from play and keeps draft changes local',
     d.getElementById('mix-import').click();
     await tick();
     assert.equal(editor.querySelectorAll('input:checked').length, 3);
-    editor.querySelector('[aria-label="Mix name"]').value = 'Study';
+    assert.equal(d.getElementById('mix-save').disabled, true);
+    const name = editor.querySelector('[aria-label="Mix name"]');
+    name.value = 'Study';
+    name.dispatchEvent(new s.w.Event('input'));
     d.getElementById('mix-save').click();
     await tick();
     assert.equal(s.state.playbackGeneration, generation);
@@ -203,7 +206,8 @@ test('the sample editor separates Save from play and keeps draft changes local',
     await tick();
     assert.equal(s.state.isShuffle, true);
     const round = [s.state.artist];
-    await content.saveMix({ mode: 'custom', ids: ['deep-space'], presets: [] });
+    const preset = { name: 'Space', ids: ['deep-space'] };
+    await content.saveMix({ mode: 'custom', ids: preset.ids, presets: [preset], activePreset: preset.name });
     for (let i = 0; i < 2; i++) { await s.w.api.player.next(); round.push(s.state.artist); }
     assert.deepEqual(round.sort(), ['Northbound', 'Paper Skies', 'Stillwater']);
     await content.playShuffle();

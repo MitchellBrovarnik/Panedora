@@ -1684,6 +1684,8 @@ app.whenReady().then(async () => {
             for (const key of ['recent', 'unrated', 'preload']) document.getElementById('mix-' + key).click();
             document.querySelector('.mix-options input[value="fixture-station"]').click();
             document.querySelector('.mix-options input[value="removable-station"]').click();
+            document.querySelector('.mix-presets input').value = 'Smart mix';
+            document.querySelector('.mix-presets input').dispatchEvent(new Event('input'));
             document.getElementById('mix-play').click()`);
         await waitFor(() => run("AppState.playerState.trackToken === 'smart-first' && document.querySelector('audio').currentTime > 0"), 'first unthumbed track');
         const original = await run('AppState.playerState.stationId');
@@ -2133,6 +2135,8 @@ app.whenReady().then(async () => {
         const source = document.querySelector('#mix-editor select');
         source.value = 'custom';
         source.dispatchEvent(new Event('change'));
+        document.querySelector('.mix-presets input').value = 'Sample mix';
+        document.querySelector('.mix-presets input').dispatchEvent(new Event('input'));
         document.getElementById('mix-import').click();
     }`);
     await waitFor(() => demoRun("document.querySelectorAll('#mix-editor input:checked').length === 3"), 'sample station selection');

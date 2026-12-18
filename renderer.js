@@ -705,8 +705,8 @@ async function editLocalMix(fresh = false) {
             <button type="button"><selectedcontent></selectedcontent></button>
             <option value="">New mix</option>
           </select>
-          <input type="text" placeholder="Optional mix name" aria-label="Mix name" maxlength="40">
-          <button type="button" id="mix-delete" disabled>Remove mix</button></div>
+          <input type="text" placeholder="Mix name (required)" aria-label="Mix name" maxlength="40">
+          <button type="button" id="mix-delete" hidden disabled>Remove mix</button></div>
           <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
           <button type="button" id="mix-none">Clear selection</button>
           <button type="button" id="mix-import">Copy from Pandora</button></div>
@@ -738,7 +738,7 @@ async function editLocalMix(fresh = false) {
             ? 'Artist Only is saved. Using <strong>My Station</strong> until Premium returns.'
             : fallbackHelp;
     }
-    tune.onchange = updateTuneHelp;
+    tune.onchange = () => { updateTuneHelp(); updateActions(); };
     for (const label of mixListeningModes) {
         if (label === 'Artist Only' && !AppState.premium) continue;
         tune.add(new Option(label, label));
@@ -774,7 +774,7 @@ async function editLocalMix(fresh = false) {
         for (const [key, box] of Object.entries(choices)) box.checked = options?.[key] === true;
         describeSmart();
     }
-    smart.onchange = describeSmart;
+    smart.onchange = () => { describeSmart(); updateActions(); };
     const boxes = [];
     const list = find('.mix-options');
     for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
@@ -808,7 +808,10 @@ async function editLocalMix(fresh = false) {
         find('#mix-all').textContent = query ? 'Select matches' : 'Select all';
         find('#mix-none').textContent = query ? 'Clear matches' : 'Clear selection';
     };
-    const presets = settings.presets || [];
+    const presets = [...(settings.presets || [])];
+    const editableIds = boxes.map(box => box.value);
+    const editable = new Set(editableIds);
+    const checkedIds = () => boxes.filter(box => box.checked).map(box => box.value);
     const picker = find('.mix-presets select'), name = find('.mix-presets input');
     const listPresets = () => {
         picker.length = 1;
@@ -834,28 +837,62 @@ async function editLocalMix(fresh = false) {
         const index = presets.findIndex(item => item.name === picker.value);
         if (index < 0) return;
         presets.splice(index, 1);
-        name.value = '';
-        selectTune();
-        selectSmart();
         listPresets();
-        update();
-        status.textContent = 'Save to confirm removal.';
+        // Keep the active mix when deleting another one. Removing the active
+        // mix must still allow Save without creating a new, empty mix.
+        const active = presets.find(item => item.name === selectedMixName(savedMix));
+        picker.value = active?.name || '';
+        select.value = active ? 'custom' : 'pandora';
+        picker.onchange();
+        status.textContent = active ? 'Save to confirm removal.' : 'Save to remove this mix and use Pandora Shuffle.';
     };
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
-    let draftRevision = 0;
+    let pendingImport = null;
     let saving = false;
+    function conflict(title, ids) {
+        const original = presets.find(item => item.name === picker.value);
+        const others = presets.filter(item => item !== original);
+        if (title !== original?.name && others.some(item => item.name.toLowerCase() === title.toLowerCase())) {
+            return 'That mix name is taken. Choose a different name.';
+        }
+        // Hidden members survive edits. Compare the entire mix, regardless of station order.
+        const members = new Set(ids);
+        for (const id of original?.ids || []) if (!editable.has(id)) members.add(id);
+        const matches = item => (item.tuneMode || '') === tune.value &&
+            Object.entries(choices).every(([key, box]) => !!item.smart?.[key] === box.checked) &&
+            item.ids.length === members.size && item.ids.every(id => members.has(id));
+        // Existing duplicates from older versions must still be playable and removable.
+        const duplicate = original && matches(original) ? null : others.find(matches);
+        return duplicate ? 'Already saved as “' + duplicate.name + '”. Change stations or settings.' : '';
+    }
+    function updateActions() {
+        if (pendingImport) return;
+        const custom = select.value === 'custom';
+        const ids = checkedIds(), title = name.value.trim();
+        let issue = '';
+        if (custom) {
+            if (!title && !ids.length) issue = 'Enter a mix name and select at least one station.';
+            else if (!title) issue = ids.length + ' selected · Enter a mix name to save.';
+            else if (!ids.length) issue = 'Select at least one station to save.';
+            else issue = conflict(title, ids);
+        }
+        status.textContent = issue || (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
+        find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
+        return !issue;
+    }
     function update() {
-        draftRevision++;
+        pendingImport = null;
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[select.value];
         find('#mix-tune-field').hidden = !custom;
         modeHelp.hidden = !custom;
         find('section').hidden = !custom;
-        removeMix.disabled = !picker.value;
-        const count = boxes.filter(box => box.checked).length;
-        status.textContent = custom ? count + ' selected · Applies next time you start Shuffle' : 'Applies next time you start Shuffle';
-        find('#mix-play').disabled = find('#mix-save').disabled = saving || (custom && !count);
+        name.required = custom;
+        removeMix.hidden = !custom || !picker.value;
+        removeMix.disabled = saving || removeMix.hidden;
+        updateActions();
     }
+    name.oninput = updateActions;
     select.onchange = update;
     for (const box of boxes) box.onchange = update;
     update();
@@ -864,34 +901,41 @@ async function editLocalMix(fresh = false) {
         update();
     };
     find('#mix-import').onclick = async () => {
-        const revision = ++draftRevision;
         status.textContent = 'Copying from Pandora…';
         find('#mix-play').disabled = find('#mix-save').disabled = true;
-        const ids = await window.api.content.importMix().catch(() => null);
-        if (!dialog.open || request !== mixRequest || revision !== draftRevision) return;
+        const pending = pendingImport = window.api.content.importMix().catch(() => null);
+        const ids = await pending;
+        if (!dialog.open || request !== mixRequest || pending !== pendingImport) return;
         if (ids?.length) for (const box of boxes) box.checked = ids.includes(box.value);
         update();
         if (!ids?.length) status.textContent = 'Pandora did not return a selection. Your choices are unchanged.';
     };
     find('#mix-cancel').onclick = () => dialog.close();
     for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
-        if (saving || !dialog.open || request !== mixRequest) return;
+        if (saving || pendingImport || !dialog.open || request !== mixRequest || !updateActions()) return;
+        const ids = checkedIds();
+        const activePreset = select.value === 'custom' ? name.value.trim() : null;
+        const renamedFrom = activePreset && picker.value && picker.value !== activePreset ? picker.value : undefined;
         saving = true;
         update();
-        const ids = boxes.filter(box => box.checked).map(box => box.value);
-        const activePreset = select.value === 'custom' ? name.value.trim() || null : null;
-        const saved = presets.filter(item => item.name !== activePreset);
+        const saved = presets.filter(item => item.name !== (renamedFrom || activePreset));
         // A station can return to the collection while the editor is open.
         const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
         const options = select.value === 'custom' ? smartOptions() : {};
-        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds: boxes.map(box => box.value) });
-        const ok = await window.api.content.saveMix({ mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset }).catch(() => false);
+        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds });
+        const ok = await window.api.content.saveMix({ mode: select.value, ids, tuneMode, ...options,
+            presets: saved, activePreset, renamedFrom }).catch(() => false);
         if (!dialog.open || request !== mixRequest) return;
         if (!ok) {
             saving = false;
             update();
             status.textContent = 'Could not save your mix. Check the selected stations.';
             return;
+        }
+        if (renamedFrom) {
+            const playing = AppState.playerState.shuffleMix;
+            if (playing?.name === renamedFrom) AppState.playerState.shuffleMix = { ...playing, name: activePreset };
+            window.RadioHome?.renameMixShortcut(renamedFrom, activePreset);
         }
         dialog.close();
         void window.RadioHome?.refreshMix();
@@ -4503,7 +4547,7 @@ function initAPIListeners() {
                 if (warmed) {
                     console.log('[Smart Shuffle] Using preloaded audio');
                 } else {
-                    if (state.preloadTransition) console.log('[Smart Shuffle] Falling back to normal playback');
+                    if (state.preloadTransition) console.log('[Smart Shuffle] Falling back to normal playback · ' + state.preloadReason);
                     currentAudio.src = state.audioURL;
                 }
                 window.visualizer?.setNormalizationTrack?.(state.trackToken);
@@ -4541,10 +4585,10 @@ function initAPIListeners() {
             lastDiscordPosition = 0;
             cancelRecovery();
             currentAudio.pause();
-            if (state.preparingId) {
-                currentAudio.removeAttribute('src');
-                currentAudio.load();
-            } else currentAudio.src = '';
+            // Assigning an empty URL triggers a spurious media error during a
+            // normal station switch, including a Smart Shuffle fallback.
+            currentAudio.removeAttribute('src');
+            currentAudio.load();
             window.visualizer?.setNormalizationTrack?.(null);
         }
 

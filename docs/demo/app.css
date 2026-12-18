@@ -4450,6 +4450,8 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
     gap: 8px;
     margin-bottom: 12px;
 }
+#mix-editor .mix-presets:has(#mix-delete[hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#mix-editor #mix-delete[hidden] { display: none; }
 #mix-editor :is(.mix-selection-actions, .mix-actions) { display: flex; flex-wrap: wrap; gap: 8px; }
 #mix-editor .mix-actions { justify-content: flex-end; }
 #mix-editor #mix-cancel { margin-inline-end: auto; }
@@ -4459,6 +4461,7 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 
 @media (max-width: 480px) {
     #mix-editor .mix-presets { grid-template-columns: minmax(0, 1fr) auto; }
+    #mix-editor .mix-presets:has(#mix-delete[hidden]) { grid-template-columns: minmax(0, 1fr); }
     #mix-editor .mix-presets input { grid-area: 2 / 1 / 3 / -1; }
 }
 

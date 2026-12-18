@@ -1951,7 +1951,8 @@ test('a saved mode applies on recovery and the next station, without changing th
     s.api.getPlaylist = async () => ({ tracks: [track(0, 'mode-' + current)] });
     await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
     assert.equal(s.getCurrentState().trackToken, 'mode-3');
-    assert.equal(save({ mode: 'custom', ids: draft.ids, tuneMode: 'Newly Released', presets }), true);
+    const releases = { name: 'Releases', ids: draft.ids, tuneMode: 'Newly Released' };
+    assert.equal(save({ mode: 'custom', ids: draft.ids, activePreset: releases.name, presets: [...presets, releases] }), true);
     assert.equal(saved.tuneMode, 'Newly Released');
     assert.equal(saved.presets[0].tuneMode, 'Deep Cuts');
     current = 0;
@@ -2161,7 +2162,8 @@ test('stations beyond the first page reach the library, import, named mixes and 
     assert.equal(saved.activePreset, preset.name);
     assert.deepEqual(Array.from(saved.presets[0].ids), ids);
     assert.equal(s.started.length, 0);
-    assert.equal(save(event, { mode: 'custom', ids: ['station-264'], presets: [preset] }), true);
+    const last = { name: 'Last', ids: ['station-264'] };
+    assert.equal(save(event, { mode: 'custom', ids: last.ids, presets: [preset, last], activePreset: last.name }), true);
     await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
     assert.equal(s.getCurrentState().stationId, 'station-264');
 });
@@ -2210,7 +2212,8 @@ test('editing a preset changes visible members, honors deletion and never import
     assert.equal(save(edits), true);
     assert.deepEqual(Array.from(saved.ids), ['hidden', 'station-2']);
     assert.deepEqual(structuredClone(saved.presets), [{ name: 'Night', ids: ['hidden', 'station-2'] }]);
-    assert.equal(save([]), true);
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'pandora', ids: [], presets: [] }), true);
     assert.equal(saved.presets.length, 0);
     assert.equal(saved.activePreset, null);
     assert.equal(save(edits), true);
@@ -2218,6 +2221,25 @@ test('editing a preset changes visible members, honors deletion and never import
     saved = { presets: [{ name: 'Night', ids: ['second-account-only'] }] };
     assert.equal(save(edits), true);
     assert.deepEqual(Array.from(saved.ids), ['second-account-only', 'station-2']);
+});
+
+test('rename preserves unavailable stations and changes the playing name without restarting playback', async () => {
+    const preset = { name: 'Evening', ids: ['missing', 'station-1'] };
+    let saved = { mode: 'custom', ids: preset.ids, presets: [preset], activePreset: preset.name };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; } });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const before = s.getCurrentState();
+    const save = options => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, options);
+    const ids = ['station-1'];
+    const rename = { mode: 'custom', ids, activePreset: 'Night', renamedFrom: 'Evening',
+        presets: [{ name: 'Night', ids, editableIds: ids }] };
+    assert.equal(save({ ...rename, renamedFrom: 'Unknown' }), false);
+    assert.equal(save({ ...rename, presets: [preset, ...rename.presets] }), false);
+    assert.equal(save(rename), true);
+    assert.deepEqual(structuredClone(saved.presets), [{ name: 'Night', ids: preset.ids }]);
+    assert.equal(s.getCurrentState().shuffleMix.name, 'Night');
+    assert.equal(s.getCurrentState().trackToken, before.trackToken);
+    assert.equal(s.started.length, 1);
 });
 
 test('a station returning mid-edit is kept until the user can explicitly uncheck it', async () => {
@@ -2295,12 +2317,15 @@ test('mix editing rejects invalid station selections and imports only known ids'
     const event = {sender:s.window.webContents};
     const save = s.handlers.get('MIX:SAVE');
     assert.equal(save(event,{mode:'custom',ids:['bad'],presets:[]}),false);
-    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets:[]}),true);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets:[]}),false);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],activePreset:null,presets:[]}),false);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],activePreset:'   ',presets:[{name:'   ',ids:['station-1']}]}),false);
+    assert.equal(saved.length,0);
     const presets = [{ name: 'Test 1', ids: ['station-1'] }, { name: 'Test 2', ids: ['station-1'] }];
     assert.equal(save(event,{mode:'custom',ids:['station-1'],presets,activePreset:'Test 1'}),true);
     assert.equal(saved.at(-1).activePreset, 'Test 1');
-    assert.equal(save(event,{mode:'custom',ids:['station-2'],presets,activePreset:'Test 1'}),true);
-    assert.equal(saved.at(-1).activePreset, null);
+    assert.equal(save(event,{mode:'custom',ids:['station-2'],presets,activePreset:'Test 1'}),false);
+    assert.equal(saved.at(-1).activePreset, 'Test 1');
     assert.equal(save(event,{mode:'all',ids:[],presets:[]}),false);
     assert.equal(save({},{mode:'custom',ids:['station-1'],presets:[]}),false);
     s.api.getShuffleStation = async () => ({shuffleStationIds:['station-1','absent']});
@@ -2716,6 +2741,10 @@ test('a failed background read is quiet and falls back once, including stream co
         assert.equal(s.started.length, 2);
         assert.equal(s.started[1][1], 'live-2');
         assert.equal(s.prompts.length, 0);
+        const reason = s.messages.at(-1).data.preloadReason;
+        if (response.streamConflict) assert.match(reason, /another stream/);
+        else if (response.tracks) assert.match(reason, /empty playlist/);
+        else assert.match(reason, /request failed/);
     }
 });
 
@@ -2819,6 +2848,7 @@ test('a different desired mode waits until the station switch before changing an
     assert.equal(s.reads.length, 1);
     await s.skipTrack();
     assert.ok(s.calls.some(([op, id, mode]) => op === 'setMode' && id === next && mode === 0));
+    assert.match(s.messages.at(-1).data.preloadReason, /listening mode change/);
     assert.equal(s.getCurrentState().stationId, next);
 });
 
@@ -2941,5 +2971,6 @@ test('stalled or failed audio preloads and stale ready signals use normal statio
         assert.equal(s.reads.length, 3, reason);
         assert.equal(s.reads[2].start, true);
         assert.equal(s.getCurrentState().trackToken, 'live-3');
+        assert.match(s.messages.at(-1).data.preloadReason, reason === 'bad-url' ? /failed to buffer/ : /not ready yet/);
     }
 });

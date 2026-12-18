@@ -182,7 +182,8 @@
             getMix: async () => copy(savedMix),
             importMix: async () => stationIds().slice(0, 3),
             saveMix: async draft => {
-                if (draft.presets.length > 50 || (draft.mode === 'custom' && !draft.ids.length)) return false;
+                if (draft.presets.length > 50 || (draft.mode === 'custom' &&
+                    (!draft.ids.length || !draft.activePreset?.trim() || !draft.presets.some(p => p.name === draft.activePreset)))) return false;
                 savedMix = copy(draft);
                 return true;
             },

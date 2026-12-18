@@ -216,6 +216,16 @@ window.RadioHome = (() => {
     }
 
     const shortcutLimit = 4;
+    function renameMixShortcut(from, to) {
+        if (!shortcutsKey) return;
+        try {
+            const names = JSON.parse(localStorage.getItem(shortcutsKey));
+            if (Array.isArray(names) && names.includes(from)) {
+                localStorage.setItem(shortcutsKey, JSON.stringify(names.map(name => name === from ? to : name)));
+            }
+        } catch { /* A shortcut preference must not interrupt a successful save. */ }
+    }
+
     function mixShortcuts(presets) {
         // The editor appends a preset on both Save and Save and play.
         const latest = presets.slice().reverse();
@@ -506,7 +516,7 @@ window.RadioHome = (() => {
         }
     }
 
-    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, sync, pinnedFirst, addPin, image };
+    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, renameMixShortcut, sync, pinnedFirst, addPin, image };
 })();
 
 // The main process owns the Premium queue. All entry points reflect the same list.

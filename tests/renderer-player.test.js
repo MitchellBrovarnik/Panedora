@@ -62,6 +62,8 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard } = {}) {
             audio = {
                 ...element(), paused: true, currentTime: 0, plays: 0, error: null, ended: false, readyState: 4,
                 get src() { return this._src || ''; },
+                removeAttribute(name) { if (name === 'src') delete this._src; },
+                load() { this.currentTime = 0; this.error = null; this.ended = false; },
                 set src(value) { this._src = value; this.currentTime = 0; this.error = null; this.ended = false; this.paused = true; },
                 play() {
                     this.plays++; this.paused = false; this.dispatch('play');
@@ -438,6 +440,7 @@ test('conflicts stop buffered audio and saved thumbs survive source and partial 
     s.state({ audioURL: null, streamBlocked: true });
     assert.equal(s.audio.paused, true);
     assert.equal(s.audio.src, '');
+    assert.equal(s.audio._src, undefined, 'clearing playback removes the URL instead of requesting an empty URL');
     const plays = s.audio.plays;
     s.node('play-pause-btn').dispatch('click');
     assert.equal(s.audio.plays, plays, 'Reopening the listening choice must not start audio');

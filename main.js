@@ -56,7 +56,8 @@ let currentStations = [];
 let accountRevision = 0;
 let currentStation = null;
 let activeMix = null;
-const recentSongs = new SmartShuffle.RecentSongs();
+const recentSongs = new SmartShuffle.RecentSongs(app.isPackaged ? null :
+    selection => sendToUI('UI:SHUFFLE_PICK', selection));
 let historySession = null;
 let mixPreparation = null;
 let preparationId = 0;
@@ -1004,24 +1005,38 @@ async function prepareMix(expected) {
         selection: selectionRevision, session: api.loginGeneration, abort: new AbortController(),
         expires: Date.now() + MIX_PRELOAD_TTL
     };
+    // Carry only a short, fixed reason to the next transition. Raw Pandora
+    // errors can contain account details or signed playback URLs.
+    const stop = reason => {
+        if (mixPreparation === slot) mix.preloadReason = reason;
+        return null;
+    };
     slot.timer = setTimeout(() => {
-        if (mixPreparation === slot) cancelMixPreparation();
+        if (mixPreparation === slot) {
+            stop('The preload expired');
+            cancelMixPreparation();
+        }
     }, MIX_PRELOAD_TTL);
     slot.timer.unref?.();
     const isCurrent = () => preparationCurrent(slot);
     const options = { isCurrent, background: true, signal: slot.abort.signal };
     try {
         const offer = await api.getStationModes(stationId, options);
-        if (!isCurrent()) return null;
+        if (!isCurrent()) return stop('Playback changed during the mode check');
         if (offer.streamConflict) mix.preloadBlocked = true;
-        if (!matchesMixMode(mix, offer)) return null;
+        if (!offer.success || offer.cancelled) return stop('Could not verify the next station’s listening mode');
+        if (!matchesMixMode(mix, offer)) {
+            if (offer.available && offer.currentModeId == null) return stop('Pandora did not report the current listening mode');
+            return stop('The next station needs a listening mode change');
+        }
         // Only ask for a continuation fragment. A station start can reset its mode.
         const result = await api.getPlaylist(stationId, false, null, options);
-        if (!isCurrent()) return null;
+        if (!isCurrent()) return stop('Playback changed during the playlist request');
         if (result.streamConflict) mix.preloadBlocked = true;
-        if (result.error || result.streamConflict || !Array.isArray(result.tracks)) return null;
-        const song = result.tracks[recentSongs.pick(result.tracks, 0, mix.smart)];
-        if (!SmartShuffle.isSong(song) || !/^https:\/\//i.test(song.audioURL)) return null;
+        if (result.error || result.streamConflict || !Array.isArray(result.tracks)) return stop('The background playlist request failed');
+        if (!result.tracks.length) return stop('Pandora returned an empty playlist');
+        const song = result.tracks[recentSongs.pick(result.tracks, 0, mix.smart, Date.now(), 'Preload')];
+        if (!SmartShuffle.isSong(song) || !/^https:\/\//i.test(song.audioURL)) return stop('No eligible song to buffer');
         const artwork = PandoraAPI.getArtUrls(song.albumArt);
         slot.tracks = result.tracks;
         slot.mode = offer.currentModeId;
@@ -1029,7 +1044,7 @@ async function prepareMix(expected) {
             artwork, expires: slot.expires };
     } catch {
         // A foreground request will use the usual login and error handling.
-        return null;
+        return stop('The background request failed');
     } finally {
         if (mixPreparation === slot && !slot.tracks) cancelMixPreparation();
     }
@@ -1151,6 +1166,15 @@ async function playStation(stationId, startingAtTrackId = null, mix = null, prep
     const previousStationId = currentStation?.stationId;
     // Only a move within the same mix can be a preload hit or fallback.
     const preloadTransition = mix?.smart?.preload && mix === activeMix && stationId !== previousStationId;
+    let preloadReason;
+    if (preloadTransition) {
+        if (mix.preloadBlocked) preloadReason = 'Pandora reported another stream';
+        else if (prepared) preloadReason = 'The prepared playlist no longer matched the station, mode or session';
+        else if (mixPreparation) preloadReason = mixPreparation.ready ? 'Playback changed before the switch' :
+            mixPreparation.tracks ? 'Audio was not ready yet' : 'The background request was still pending';
+        else preloadReason = mix.preloadReason || 'No active preload at the switch';
+        delete mix.preloadReason;
+    }
     const previousMode = stationModes.status === 'ready' ? stationModes.currentModeId : null;
     if (mix && !activeMix && previousMode != null && (previousMode > MY_STATION_MODE_ID || mix.tuneMode) &&
         mixCandidates(mix.all ? null : mix.ids).includes(previousStationId) &&
@@ -1206,7 +1230,8 @@ async function playStation(stationId, startingAtTrackId = null, mix = null, prep
         if (!isPaused) api.trackStarted(stationId, currentPlaylist[0].trackToken);
     }
     sendPlayerState({ ...getCurrentState(), preparedId: result.preparedId,
-        ...(preloadTransition ? { preloadTransition: true } : {}) });
+        ...(preloadTransition ? { preloadTransition: true,
+            preloadReason: result.preparedId ? 'The buffered audio no longer matched or was unavailable' : preloadReason } : {}) });
     return getCurrentState();
 }
 
@@ -1805,7 +1830,10 @@ ipcMain.handle('PLAYER:PREPARE_MIX', (event, expected) =>
 ipcMain.handle('PLAYER:MIX_BUFFER', (event, id, ready) => {
     const slot = mixPreparation;
     if (!isAppRenderer(event) || !slot?.tracks || slot.id !== id || typeof ready !== 'boolean') return;
-    if (!ready || !preparationCurrent(slot)) cancelMixPreparation();
+    if (!ready || !preparationCurrent(slot)) {
+        slot.mix.preloadReason = ready ? 'Playback changed while buffering' : 'The audio failed to buffer';
+        cancelMixPreparation();
+    }
     else slot.ready = true;
 });
 ipcMain.handle('PLAYER:SHUFFLE_HISTORY', (event, session, rows) => {
@@ -2066,6 +2094,9 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
     const previous = new Map((config.getLocalMix?.()?.presets || []).map(preset => [preset.name, preset.ids]));
+    const { renamedFrom } = options;
+    if (renamedFrom !== undefined && (options.mode !== 'custom' || !previous.has(renamedFrom) ||
+        previous.has(options.activePreset) || options.presets.some(item => item?.name === renamedFrom))) return false;
     const eligible = new Set(mixCandidates(null));
     const presets = [];
     let activePreset = null;
@@ -2077,13 +2108,18 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         const name = item.name.trim();
         const visible = mixCandidates(item.ids);
         const editable = item.editableIds ? new Set(item.editableIds) : eligible;
-        const preset = { name, ids: updatePresetMembers(previous.get(name), visible, editable, item.ids),
+        if (presets.some(item => item.name === name)) return false;
+        const original = name === options.activePreset && renamedFrom ? renamedFrom : name;
+        const preset = { name, ids: updatePresetMembers(previous.get(original), visible, editable, item.ids),
             ...SmartShuffle.options(item.smart) };
         if (item.tuneMode) preset.tuneMode = item.tuneMode;
         presets.push(preset);
         if (options.mode === 'custom' && name === options.activePreset && visible.length === ids.length &&
             visible.every((id, index) => id === ids[index])) activePreset = preset;
     }
+    // Older unnamed selections can still be read, but new local saves must
+    // match a named preset and its playable stations.
+    if (options.mode === 'custom' && !activePreset) return false;
     // Playback filters against current eligibility each time it draws a station.
     const tuneMode = activePreset ? activePreset.tuneMode : options.tuneMode;
     const mix = { mode: options.mode, ids: activePreset?.ids ?? ids, presets, activePreset: activePreset?.name ?? null };
@@ -2091,7 +2127,9 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         if (tuneMode) mix.tuneMode = tuneMode;
         Object.assign(mix, SmartShuffle.options((activePreset || options).smart));
     }
-    return config.setLocalMix(mix);
+    const saved = config.setLocalMix(mix);
+    if (saved && renamedFrom && activeMix?.name === renamedFrom) activeMix.name = activePreset.name;
+    return saved;
 });
 
 async function playShuffle(expectedPause = null) {

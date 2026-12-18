@@ -46,7 +46,8 @@ function thumbPenalty(track) {
 }
 
 class RecentSongs {
-    constructor() {
+    constructor(reportSelection = null) {
+        this.reportSelection = reportSelection;
         this.played = new Map();
         this.saved = new Map();
     }
@@ -90,19 +91,29 @@ class RecentSongs {
 
     // Choose from this fragment only. Ties preserve Pandora's order and a
     // non-song entry ends the search. Never loop, send skips or write feedback.
-    pick(tracks, start, smart, now = Date.now()) {
-        if (!smart?.avoidRecent && !smart?.preferUnrated) return start;
+    pick(tracks, start, smart, now = Date.now(), phase = 'Playback') {
+        const report = this.reportSelection && (smart?.avoidRecent || smart?.preferUnrated || smart?.preload);
+        if (!report && !smart?.avoidRecent && !smart?.preferUnrated) return start;
+        const candidates = report ? [] : null;
         let best = start, lowest = Infinity;
         for (let i = start; i < tracks.length && isSong(tracks[i]); i++) {
             const song = tracks[i];
             const recentlyPlayed = smart.avoidRecent && this.isRecent(song, now);
-            const penalty = (recentlyPlayed ? 3 : 0) + (smart.preferUnrated ? thumbPenalty(song) : 0);
+            const thumb = smart.preferUnrated ? thumbPenalty(song) : 0;
+            const penalty = (recentlyPlayed ? 3 : 0) + thumb;
+            // Only report the criteria used. Never pass track data, tokens or URLs to the console.
+            if (candidates) candidates.push({
+                position: i - start + 1,
+                recent: smart.avoidRecent ? (recentlyPlayed ? 'yes' : 'no') : 'off',
+                rating: smart.preferUnrated ? ['unthumbed', 'unknown', 'thumbed'][thumb] : 'off'
+            });
             if (penalty < lowest) {
                 best = i;
                 lowest = penalty;
-                if (!penalty) break;
+                if (!penalty && !candidates) break;
             }
         }
+        if (candidates?.length) this.reportSelection({ phase, picked: best - start + 1, candidates });
         return best;
     }
 

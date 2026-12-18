@@ -17,6 +17,30 @@ test('Smart Shuffle is opt-in and keeps only recognized boolean flags', () => {
     assert.deepEqual(options({ preload: true, authToken: 'unused' }), { smart: { preload: true } });
 });
 
+test('DevTools explains a preload and its playback pick without sharing track details', () => {
+    const reports = [];
+    const recent = new RecentSongs(report => reports.push(report));
+    const tracks = [song(1, 0), song(2, 1), song(3, 0), song(4, undefined), { isAd: true }, song(5, 0)];
+    recent.remember(tracks[0]);
+    const smart = { ...both, preload: true };
+    assert.equal(recent.pick(tracks, 0, smart, Date.now(), 'Preload'), 2);
+    assert.deepEqual(reports[0], { phase: 'Preload', picked: 3, candidates: [
+        { position: 1, recent: 'yes', rating: 'unthumbed' },
+        { position: 2, recent: 'no', rating: 'thumbed' },
+        { position: 3, recent: 'no', rating: 'unthumbed' },
+        { position: 4, recent: 'no', rating: 'unknown' }
+    ] });
+    recent.prioritize(tracks, 0, both);
+    assert.deepEqual(reports[1], { ...reports[0], phase: 'Playback' });
+    assert.equal(tracks[0].pandoraId, 'TR:3');
+    recent.pick(tracks, 1, avoid);
+    assert.equal(reports[2].candidates[0].rating, 'off');
+    recent.pick(tracks, 0, prefer);
+    assert.equal(reports[3].candidates[0].recent, 'off');
+    recent.pick(tracks, 0, {});
+    assert.equal(reports.length, 4);
+});
+
 test('the same recording on another station stays recent for exactly 12 hours', () => {
     const recent = new RecentSongs();
     const tracks = [song(42, 0, 'another-station'), song(43, 1)];
