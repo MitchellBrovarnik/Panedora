@@ -1857,8 +1857,36 @@ app.whenReady().then(async () => {
     })()`), true, 'Pause and resume preserve the station sleeve');
     await capture('radio-home');
     const radioSize = win.getSize();
+    const checkStationCovers = async () => {
+        const sizes = await run(`(() => {
+            const state = AppState.playerState;
+            const history = state.history;
+            try {
+                return [0, 1, 2, 3, 4].map(count => {
+                    state.history = Array.from({ length: count }, (_, i) => ({
+                        trackToken: 'replay-' + i, catalogId: 'TR:' + i, songTitle: 'Recent ' + i,
+                        artistName: 'Artist', coverArt: 'assets/icon.png'
+                    }));
+                    window.RadioHome.sync();
+                    const thumb = document.querySelector('.radio-thumb').getBoundingClientRect();
+                    const recent = document.querySelector('.radio-recent');
+                    return [thumb.width, thumb.height, getComputedStyle(document.querySelector('.radio-title')).position,
+                        recent.hidden, recent.querySelectorAll('.radio-song').length];
+                });
+            } finally {
+                state.history = history;
+                window.RadioHome.sync();
+            }
+        })()`);
+        const [width, height, position] = sizes[0];
+        assert.ok(width > 0 && height > 0);
+        sizes.forEach((size, count) => assert.deepEqual(size, [width, height, position, !count, count],
+            'Play again can move the grid, but must not resize covers or change label placement'));
+    };
+    await checkStationCovers();
     win.setSize(900, 600);
     await waitFor(() => run('innerHeight <= 600'), 'compact desktop window');
+    await checkStationCovers();
     assert.equal(await run(`(() => {
         const home = document.getElementById('radio-home');
         const saved = home.mix;

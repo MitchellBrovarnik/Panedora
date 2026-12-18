@@ -2712,6 +2712,50 @@ test('stale preloads expire and a new login or a mode change forces a fresh play
     }
 });
 
+test('a local mix recovers its preferred mode when the station offers it again, even after preloading My Station', async () => {
+    for (const tuneMode of ['Artist Only', 'Discovery']) {
+        for (const preload of [false, true]) {
+            const s = await smartMix({ preload }, { tuneMode });
+            const original = s.getCurrentState().stationId;
+            const other = original === 'station-1' ? 'station-2' : 'station-1';
+            const current = new Map([[original, 0], [other, 0]]);
+            const target = tuneMode === 'Artist Only' ? 5 : 47;
+            let available = true;
+            s.api.hasPremiumAccess = () => true;
+            s.api.getStationModes = async id => ({
+                success: true, available: true, currentModeId: current.get(id),
+                modes: [{ id: 0, name: 'My Station', available: true },
+                    { id: target, name: tuneMode, available: id === original || available }]
+            });
+            s.api.setStationMode = async (id, mode) => {
+                assert.ok(mode === 0 || id === original || available);
+                current.set(id, mode);
+                return s.api.getStationModes(id);
+            };
+            s.api.getPlaylist = async id => ({ tracks: [track(0, id + '-' + current.get(id))] });
+            const next = async (id, mode) => {
+                await s.skipTrack();
+                assert.equal(s.getCurrentState().trackToken, id + '-' + mode);
+                assert.equal(s.getCurrentState().shuffleMix.tuneMode, tuneMode);
+                assert.equal(s.saved.tuneMode, tuneMode);
+            };
+            await next(other, target);
+            await next(original, target);
+            available = false;
+            await next(other, 0);
+            await next(original, target);
+            if (preload) {
+                const fallback = await s.prepare();
+                assert.equal(fallback.trackToken, other + '-0');
+                s.invoke('PLAYER:MIX_BUFFER', fallback.id, true);
+            }
+            available = true;
+            await next(other, target);
+            assert.equal(s.messages.at(-1).data.preparedId, undefined);
+        }
+    }
+});
+
 test('a different desired mode waits until the station switch before changing anything', async () => {
     const s = await smartMix();
     const next = s.getCurrentState().stationId === 'station-1' ? 'station-2' : 'station-1';

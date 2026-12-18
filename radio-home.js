@@ -306,7 +306,7 @@ window.RadioHome = (() => {
         const stack = source.querySelector('.radio-stack');
         for (const station of members.slice(0, 3)) stack.append(image(station.image));
         if (!stack.childElementCount) stack.innerHTML = icon('shuffle');
-        const tuneName = settings.tuneMode === 'Artist Only' && !premium ? 'My Station' : settings.tuneMode;
+        const tuneName = settings.tuneMode === 'Artist Only' && !premium ? 'My Station (Artist Only saved)' : settings.tuneMode;
         source.querySelector('small').textContent = count
             ? count + (count === 1 ? ' station' : ' stations') + (local ? ' · ' + (tuneName || 'Local') : '')
             : local ? 'Local mix' : 'Pandora account mix';
@@ -482,7 +482,9 @@ window.RadioHome = (() => {
             home.gridKey = gridKey;
             drawTiles(home.querySelector('.radio-grid'), visible);
         }
-        const songs = premium && showRecent() ? getPastSongs(state.history).filter(t => t.catalogId).slice(0, 4) : [];
+        const replaysEnabled = premium && showRecent();
+        home.classList.toggle('radio-with-replays', replaysEnabled);
+        const songs = replaysEnabled ? getPastSongs(state.history).filter(t => t.catalogId).slice(0, 4) : [];
         const songKey = JSON.stringify(songs.map(t => t.trackToken));
         if (home.songKey !== songKey) {
             home.songKey = songKey;

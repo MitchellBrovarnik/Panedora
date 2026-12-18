@@ -1349,6 +1349,28 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
     events.Collection([{ id: 'shuffle', isShuffle: true, name: 'Shuffle', lastPlayed: '2026-01-01T00:00:00Z' }, station]);
     await open('library');
     assert.equal(node('mix-tune').querySelector('[value="Artist Only"]'), null);
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+
+    // Editing an existing mix while Premium is unavailable must not erase
+    // the saved preference, or offer Artist Only as a new selection.
+    const preset = { name: 'Artists', ids, tuneMode: 'Artist Only' };
+    saved = { mode: 'custom', ids, activePreset: preset.name, tuneMode: preset.tuneMode, presets: [preset] };
+    const limited = await open('library');
+    assert.equal(node('mix-tune').value, 'Artist Only');
+    assert.ok(node('mix-tune').selectedOptions[0].disabled);
+    assert.match(node('mix-mode-help').textContent, /Premium/);
+    node('mix-recent').click();
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.tuneMode, 'Artist Only');
+    assert.equal(saved.presets[0].tuneMode, 'Artist Only');
+    assert.equal(saved.smart.avoidRecent, true);
+    limited.dispatchEvent(new window.Event('close'));
+    await open('library');
+    choose(node('mix-tune'), '');
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.presets[0].tuneMode, undefined, 'explicitly selecting My Station still works');
 });
 
 test('switching mixes on New Home carries the tune and distinguishes a saved change from current playback', async t => {

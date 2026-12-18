@@ -1584,7 +1584,7 @@ async function editLocalMix(fresh = false) {
           </label>
         </div>
         <p class="mix-explanation"><span id="mix-source-description"></span>
-          <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> instead.</span></p>
+          <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> for now.</span></p>
         <section><div class="mix-presets">
           <select aria-label="Saved mixes">
             <button type="button"><selectedcontent></selectedcontent></button>
@@ -1616,13 +1616,32 @@ async function editLocalMix(fresh = false) {
         custom: 'One song per station each round. Saved on this device.'
     };
     const tune = find('#mix-tune');
+    const modeHelp = find('#mix-mode-help');
+    const fallbackHelp = modeHelp.innerHTML;
+    function updateTuneHelp() {
+        modeHelp.innerHTML = tune.value === 'Artist Only' && !AppState.premium
+            ? 'Artist Only is saved. Using <strong>My Station</strong> until Premium returns.'
+            : fallbackHelp;
+    }
+    tune.onchange = updateTuneHelp;
     for (const label of mixListeningModes) {
         if (label === 'Artist Only' && !AppState.premium) continue;
         tune.add(new Option(label, label));
     }
     function selectTune(mode) {
+        // Keep an existing Premium preference through unrelated edits.
+        // A disabled option can be displayed but can't be chosen for a new mix.
+        if (!AppState.premium) {
+            tune.querySelector('[value="Artist Only"]')?.remove();
+            if (mode === 'Artist Only') {
+                const saved = new Option('Artist Only (saved)', mode);
+                saved.disabled = true;
+                tune.add(saved);
+            }
+        }
         tune.value = mode || '';
         if (tune.selectedIndex < 0) tune.selectedIndex = 0;
+        updateTuneHelp();
     }
     const smart = find('.mix-smart');
     // The static site plays samples and has no station fragments.
@@ -1715,7 +1734,7 @@ async function editLocalMix(fresh = false) {
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[select.value];
         find('#mix-tune-field').hidden = !custom;
-        find('#mix-mode-help').hidden = !custom;
+        modeHelp.hidden = !custom;
         find('section').hidden = !custom;
         removeMix.disabled = !picker.value;
         const count = boxes.filter(box => box.checked).length;
