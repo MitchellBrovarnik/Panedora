@@ -1930,11 +1930,17 @@ app.whenReady().then(async () => {
         if (![source, tune, presets].every(field => getComputedStyle(field, '::picker(select)').appearance === 'base-select') ||
             presets.querySelector('selectedcontent').textContent !== longName || presets.offsetHeight !== fieldHeight ||
             presets.scrollWidth > presets.clientWidth + 1) return false;
-        editor.querySelector('.mix-smart').open = true;
+        const smart = editor.querySelector('.mix-smart');
+        const hints = [...smart.querySelectorAll('.mix-help')];
+        if (hints.length !== 3 || smart.open || hints.some(hint => hint.checkVisibility())) return false;
+        smart.querySelector('summary').click();
+        if (hints.some(hint => !hint.checkVisibility() || hint.scrollWidth > hint.clientWidth + 1 ||
+            hint.getBoundingClientRect().bottom > editor.querySelector('[role=status]').getBoundingClientRect().top)) return false;
         const list = editor.querySelector('.mix-options');
         const filter = document.getElementById('mix-filter');
         const top = filter.getBoundingClientRect().top;
         const fits = editor.scrollHeight <= editor.clientHeight + 1 && list.scrollHeight > list.clientHeight &&
+            list.clientHeight >= list.querySelector('label').offsetHeight &&
             document.querySelector('#mix-play').getBoundingClientRect().bottom <= innerHeight;
         filter.value = 'Station 233';
         filter.dispatchEvent(new Event('input'));

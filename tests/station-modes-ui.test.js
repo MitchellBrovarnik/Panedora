@@ -1433,10 +1433,29 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
     assert.equal(tune.value, '');
     choose(tune, 'Deep Cuts');
     assert.equal(editor.querySelector('.mix-smart summary span').textContent, 'Off');
-    const recent = node('mix-recent');
-    assert.match(recent.parentElement.textContent, /^Avoid recent repeats /);
-    assert.match(recent.parentElement.title, /12 hours.*can repeat/);
-    assert.equal(recent.getAttribute('aria-description'), recent.parentElement.title);
+    const smart = editor.querySelector('.mix-smart');
+    assert.equal(smart.open, false);
+    smart.querySelector('summary').click();
+    assert.equal(smart.open, true);
+    for (const [id, name, scope, explanation] of [
+        ['mix-recent', 'Avoid recent repeats', 'This session', /12 hours/],
+        ['mix-unrated', 'Prefer unthumbed songs', 'Per station', /unrated.*thumbed up.*still play/i],
+        ['mix-preload', 'Preload next station', 'Experimental', /buffers.*skips.*transitions/i]
+    ]) {
+        const box = node(id);
+        const label = box.closest('label');
+        const help = label.querySelector('.mix-help');
+        assert.equal(node(box.getAttribute('aria-labelledby')).textContent, name);
+        assert.equal(label.querySelector('small').textContent, scope);
+        assert.match(help.textContent, explanation);
+        assert.doesNotMatch(help.textContent, /favorites/i);
+        assert.deepEqual(box.getAttribute('aria-describedby').split(' ').map(node), [label.querySelector('small'), help]);
+        help.click();
+        assert.equal(box.checked, true);
+        assert.equal(smart.querySelector('summary span').textContent, '1 on');
+        help.click();
+        assert.equal(box.checked, false);
+    }
     node('mix-recent').click();
     node('mix-preload').click();
     assert.equal(editor.querySelector('.mix-smart summary span').textContent, '2 on');

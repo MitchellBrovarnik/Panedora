@@ -680,7 +680,14 @@ async function editLocalMix(fresh = false) {
     if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
     if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
     const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined, smart: undefined } : savedMix;
-    const repeatHelp = 'Prefers songs you haven’t heard in the last 12 hours. Songs can repeat if choices are limited.';
+    const historyScope = archive && archive.days !== 'off' ? 'Uses saved History' : 'This session';
+    const smartChoice = (id, name, scope, help) => `
+        <label>
+          <input type="checkbox" id="${id}" aria-labelledby="${id}-name" aria-describedby="${id}-scope ${id}-help">
+          <span id="${id}-name">${name}</span>
+          <small id="${id}-scope">${scope}</small>
+          <span id="${id}-help" class="mix-help">${help}</span>
+        </label>`;
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
@@ -714,9 +721,12 @@ async function editLocalMix(fresh = false) {
           <div class="mix-options"></div>
           <details class="mix-smart">
             <summary>Smarter Shuffle <span></span></summary>
-            <label title="${repeatHelp}"><input type="checkbox" id="mix-recent" aria-description="${repeatHelp}">Avoid recent repeats <small>${archive && archive.days !== 'off' ? 'Uses saved History' : 'This session'}</small></label>
-            <label><input type="checkbox" id="mix-unrated">Prefer unthumbed songs <small>Per station</small></label>
-            <label><input type="checkbox" id="mix-preload">Preload next station <small>Experimental</small></label>
+            ${smartChoice('mix-recent', 'Avoid recent repeats', historyScope,
+                'Prioritizes songs you haven’t heard in the last 12 hours.')}
+            ${smartChoice('mix-unrated', 'Prefer unthumbed songs', 'Per station',
+                'Favors unrated songs. Songs you’ve thumbed up can still play.')}
+            ${smartChoice('mix-preload', 'Preload next station', 'Experimental',
+                'Buffers the next song for faster skips and smoother transitions.')}
           </details></section>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
