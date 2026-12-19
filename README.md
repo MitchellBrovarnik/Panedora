@@ -70,7 +70,9 @@ On the Shuffle Stations card, choose **Edit mix** to save named mixes on this co
 
 **Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. Experimental preloading can speed up transitions, but it may use extra data and isn’t required for either preference. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
 
-Rate songs with thumbs up or down. Select **Replay** to restart the current station song, or replay eligible tracks from **Recently played** in Now Playing or the classic mini player. **History** is a separate listening log.
+On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available for the first 10 seconds if Pandora allows the preceding song to be replayed. It then switches to **Replay**. To go back later, restart the current song with **Replay**, then select **Previous track**.
+
+With Plus or Premium, you can also replay eligible songs and rate them in **Recently played** in Now Playing or the classic mini player. **History** is a separate listening log.
 
 ### Search and the Premium queue
 

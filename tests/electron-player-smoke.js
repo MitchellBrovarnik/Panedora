@@ -2464,6 +2464,35 @@ x11.XCloseDisplay(display)
         await waitFor(() => run("document.querySelector('audio').readyState >= 3 && !document.querySelector('audio').paused"), 'shortcut fixture audio');
         await exerciseKeyboardShortcuts();
     }
+    const backControlIs = label => run(`['prev-btn', 'classic-prev'].every(id => {
+        const button = document.getElementById(id);
+        return button.title === '${label}' && button.getAttribute('aria-label') === '${label}' && !button.disabled;
+    })`);
+    // A station uses recent replay rights, even without Premium catalog IDs.
+    stressTracks = tracks.map((song, i) => ({ ...song, trackToken: 'radio-back-' + i,
+        rights: i === 2 ? [] : ['allowReplay'] }));
+    freshTracks = tracks;
+    activeMode = 0; canStream = true;
+    const playingRadio = i => run(`AppState.playerState.trackToken === 'radio-back-${i}' &&
+        !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1`);
+    await run("window.api.content.playItem({type:'station', id:'fixture-station'})");
+    await waitFor(() => playingRadio(0), 'replayable station song');
+    await run('nextPlayerTrack()');
+    await waitFor(() => playingRadio(1), 'next station song');
+    assert.ok(await backControlIs('Previous track'), 'Both players offer Previous for an eligible recent song');
+    await run("document.querySelector('audio').currentTime = 9");
+    await waitFor(() => backControlIs('Replay current song'), 'station controls switch to Replay after ten seconds');
+    await run("document.getElementById('prev-btn').click()");
+    assert.ok(await backControlIs('Previous track'), 'Restart restores station Previous');
+    await run("document.getElementById('prev-btn').click()");
+    await waitFor(() => playingRadio(0), 'Previous plays the prior station song');
+    await run('nextPlayerTrack()');
+    await waitFor(() => playingRadio(2), 'station playback continues with the original next song');
+    await run('nextPlayerTrack()');
+    await waitFor(() => playingRadio(3), 'song after a restricted station track');
+    assert.ok(await backControlIs('Replay current song'), 'Previous cannot jump over a restricted song');
+    stressTracks = freshTracks = null;
+
     // Drive the normal Search rows through Chromium's actual audio element.
     await search('catalog');
     await waitFor(() => run("!!document.querySelector('#search-albums .card')"), 'Premium album results');
@@ -2489,25 +2518,21 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'single recording stops at its end');
     await run("document.querySelector('#search-albums .card').click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (studio)' && document.querySelector('audio').currentTime > 0.1"), 'first album track');
-    const albumControlIs = label => run(`['prev-btn', 'classic-prev'].every(id => {
-        const button = document.getElementById(id);
-        return button.title === '${label}' && button.getAttribute('aria-label') === '${label}' && !button.disabled;
-    })`);
-    assert.ok(await albumControlIs('Replay current song'), 'First track starts with Replay');
+    assert.ok(await backControlIs('Replay current song'), 'First track starts with Replay');
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime > 0.1"), 'album naturally advances to the second recording');
-    assert.ok(await albumControlIs('Previous track'), 'Second track starts with Previous');
+    assert.ok(await backControlIs('Previous track'), 'Second track starts with Previous');
     await run("document.querySelector('audio').currentTime = 9");
-    await waitFor(() => albumControlIs('Replay current song'), 'album switches to Replay during playback');
+    await waitFor(() => backControlIs('Replay current song'), 'album switches to Replay during playback');
     await run("document.getElementById('prev-btn').click()");
-    assert.ok(await albumControlIs('Previous track'), 'Restart immediately restores Previous');
+    assert.ok(await backControlIs('Previous track'), 'Restart immediately restores Previous');
     assert.equal(await run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime < 2"), true);
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'album finishes');
-    assert.ok(await albumControlIs('Replay current song'));
+    assert.ok(await backControlIs('Replay current song'));
     await run("document.getElementById('prev-btn').click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1 && document.querySelector('audio').currentTime < 5"), 'Replay restarts the final recording, not track one');
-    assert.ok(await albumControlIs('Previous track'));
+    assert.ok(await backControlIs('Previous track'));
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'replayed recording finishes');
     // Queue from an idle player, then add another song during playback.

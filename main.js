@@ -79,6 +79,9 @@ let songHistory = []; // Track played songs for history display
 const replaySources = new WeakMap();
 let pendingReplay = null;
 let replaySequence = 0;
+// Each successful Previous moves its target to the end of Recently Played.
+// Step past the displaced songs on successive presses (C → B → A).
+let stationBackSteps = 0;
 let isMiniPlayer = false;
 let savedBounds = null; // Save window position/size before entering mini mode
 let classicMiniActive = false; // True while the classic mini player is the open window
@@ -461,6 +464,7 @@ function getCurrentState() {
         catalogCanSeek: !!track?.interactions?.includes('SEEK'),
         albumPlayback: !!catalogSession?.selection.album,
         catalogCanPrevious: !!catalogSession && catalogSession.position > 0 && !!track?.interactions?.includes('PREVIOUS'),
+        stationCanPrevious: !!previousStationSong(),
         canRestart: !!track && (catalogSession ? !!track.interactions?.includes('SEEK') :
             SmartShuffle.isSong(track) && stationReplayRight(track) !== false),
         ...queueState(),
@@ -497,6 +501,16 @@ function getCurrentState() {
 
 function recentHistory(track) {
     return songHistory.slice(track && songHistory.at(-1)?.trackToken === track.trackToken ? -21 : -20);
+}
+
+function previousStationSong() {
+    const track = currentPlaylist[currentTrackIndex];
+    if (!currentStation || catalogSession || !SmartShuffle.isSong(track) ||
+        songHistory.at(-1)?.trackToken !== track.trackToken) return;
+    // Only the adjacent song is a candidate. Never jump over a restricted
+    // recording or use Premium on-demand playback as a fallback.
+    const item = recentHistory(track).at(-2 - stationBackSteps);
+    if (item && replayKind(item) === 'station') return item;
 }
 
 // The radio playlist uses rights. Some playback items expose interactions.
@@ -537,6 +551,7 @@ function feedbackForTrack(track) {
 
 function rememberTrack(track) {
     if (!track || songHistory[songHistory.length - 1]?.trackToken === track.trackToken) return;
+    stationBackSteps = 0;
     const feedback = feedbackForTrack(track);
     songHistory.push({
         songTitle: track.songTitle,
@@ -1703,8 +1718,9 @@ function changeStationMode(stationId, modeId) {
 // interrupt a skip, a pause, a new station, a mode change or another login.
 function findReplay(token, expected) {
     if (!expected?.trackToken || !matchesCurrentTrack(expected) || !currentStation || catalogSession ||
-        stationLoading || streamReclaimed || pendingSelection || stationModeChange || skipOperation ||
-        expected.trackToken === token || typeof token !== 'string') return;
+        stationLoading || streamReclaimed || pendingSelection || stationModeChange || skipOperation) return;
+    if (expected.previous === true) return token === null ? previousStationSong() : undefined;
+    if (expected.trackToken === token || typeof token !== 'string') return;
     const item = recentHistory(currentPlaylist[currentTrackIndex]).findLast(row => row.trackToken === token);
     if (item && replayKind(item) === 'station') return item;
 }
@@ -1714,7 +1730,7 @@ ipcMain.handle('PLAYER:PREPARE_REPLAY', (event, token, expected) => {
     const item = findReplay(token, expected);
     if (!item) return null;
     const id = ++replaySequence;
-    pendingReplay = { id, item, expected, selectionRevision, pauseRevision, expires: Date.now() + 15000 };
+    pendingReplay = { id, item, token, expected, selectionRevision, pauseRevision, expires: Date.now() + 15000 };
     return { id, audioURL: replaySources.get(item).track.audioURL };
 });
 
@@ -1725,7 +1741,7 @@ ipcMain.handle('PLAYER:REPLAY', async (event, id) => {
     const { item, expected } = request;
     const valid = () => request.id === replaySequence && request.expires > Date.now() &&
         request.selectionRevision === selectionRevision && request.pauseRevision === pauseRevision &&
-        findReplay(item.trackToken, expected) === item;
+        findReplay(request.token, expected) === item;
     if (!valid()) return false;
     if (isPaused) {
         const result = await api.playbackResumed(false);
@@ -1747,6 +1763,7 @@ ipcMain.handle('PLAYER:REPLAY', async (event, id) => {
         rating, songRating: rating, feedbackId: item.feedbackId };
     songHistory.splice(songHistory.indexOf(item), 1);
     songHistory.push(item);
+    stationBackSteps = expected.previous === true ? stationBackSteps + 1 : 0;
     isPaused = false;
     api.trackStarted(source.stationId, item.trackToken);
     sendPlayerState({ ...getCurrentState(), replayId: id });
@@ -1885,8 +1902,8 @@ ipcMain.handle('SETTINGS:AFTER_PLAYBACK', (event, value) => {
 });
 ipcMain.handle('TRAY:GET', event => isAppRenderer(event) ? desktopTray?.status() : null);
 ipcMain.handle('TRAY:PREVIOUS', (event, report) => {
-    if (isAppRenderer(event) && catalogSession?.selection.album && typeof report?.previous === 'boolean' &&
-        matchesCurrentTrack(report)) desktopTray?.setPrevious(report.previous);
+    if (isAppRenderer(event) && typeof report?.previous === 'boolean' && matchesCurrentTrack(report) &&
+        (catalogSession?.selection.album || previousStationSong())) desktopTray?.setPrevious(report.previous);
 });
 ipcMain.handle('TRAY:SET', (event, key, value) => isAppRenderer(event) ? desktopTray?.change(key, value) : null);
 ipcMain.handle('SETTINGS:GET_VOLUME', event => isAppRenderer(event) ? config.getVolumeSettings() : null);
@@ -2036,6 +2053,7 @@ ipcMain.handle('AUTH:LOGOUT', async () => {
     streamReclaimed = false;
     isPaused = true;
     songHistory = [];
+    stationBackSteps = 0;
     songQueue.length = 0;
     currentTrackIndex = -1;
     sendPlayerState(getCurrentState());

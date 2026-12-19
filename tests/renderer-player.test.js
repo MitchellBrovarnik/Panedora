@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Run the actual renderer listeners with a small DOM/audio stand-in. These
 // checks verify playback ordering; native Electron fixtures cover real media.
-function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix } = {}) {
+function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix, prepareReplay, replay } = {}) {
     function element() {
         const listeners = new Map();
         const classes = new Set();
@@ -80,7 +80,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
     const api = {
         tray: { setPrevious: report => trayReports.push({ ...report }) },
         player: { play: async () => { resumeRequests++; return { success: true }; },
-            heard, prepareMix,
+            heard, prepareMix, prepareReplay, replay,
             pause: async () => { pauseRequests++; return { success: true }; },
             catalogEvent: value => catalogReports.push(value),
             recoverAudio: async expected => { recoveryRequests.push(expected); return { success: true }; },
@@ -418,6 +418,75 @@ test('successful playback and explicit station changes each reset the recovery b
         assert.equal(s.recoveryRequests.length, 2);
         assert.equal(s.toasts.length, 0);
     }
+});
+
+test('station and Shuffle Previous use the displayed action and the existing radio replay path', async () => {
+    for (const isShuffle of [false, true]) {
+        const attempts = [];
+        let release;
+        const s = setup({ prepareReplay: (token, expected) => {
+            attempts.push({ token, ...expected });
+            return new Promise(resolve => { release = resolve; });
+        } });
+        const play = { isPlaying: true, stationCanPrevious: true, canRestart: true, isShuffle };
+        s.state(play);
+        const button = s.node('prev-btn');
+        const classic = s.node('classic-prev');
+        const check = label => {
+            for (const b of [button, classic]) {
+                assert.equal(b.title, label);
+                assert.equal(b.getAttribute('aria-label'), label);
+            }
+        };
+        check('Previous track');
+        s.audio.currentTime = 9.999;
+        s.audio.dispatch('timeupdate');
+        check('Previous track');
+        s.audio.currentTime = 10;
+        s.audio.dispatch('timeupdate');
+        check('Replay current song');
+        s.action('previoustrack');
+        assert.equal(s.audio.currentTime, 0);
+        check('Previous track');
+        assert.deepEqual(s.trayReports.map(r => r.previous), [true, false, true]);
+        s.audio.currentTime = 4;
+        s.action('previoustrack');
+        button.dispatch('click');
+        assert.equal(button.disabled, true);
+        assert.equal(classic.disabled, true);
+        assert.deepEqual(attempts, [{ token: null, trackToken: 'saved-track', playbackGeneration: 1, previous: true }]);
+        assert.equal(s.previousRequests.length, 0, 'station Previous never requests a catalog track');
+        assert.equal(s.audio.currentTime, 4, 'loading a replay leaves the current song running');
+        s.state({ ...play, stationCanPrevious: false, trackToken: 'new', playbackGeneration: 2 });
+        release({ id: 4, audioURL: 'https://fixture.invalid/stale' });
+        await new Promise(resolve => setImmediate(resolve));
+        check('Replay current song');
+        assert.equal(button.disabled, false);
+        assert.equal(s.toasts.length, 0);
+        assert.equal(s.audio.src, 'https://fixture.invalid/buffer.wav');
+    }
+});
+
+test('a failed station Previous preserves playback and respects restart restrictions', async () => {
+    const s = setup({ prepareReplay: async () => null });
+    s.state({ stationCanPrevious: true, isPlaying: true, canRestart: false });
+    const button = s.node('prev-btn');
+    assert.equal(button.disabled, false);
+    s.audio.currentTime = 3;
+    button.dispatch('click');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(s.toasts[0].textContent, /no longer available/);
+    assert.equal(s.audio.currentTime, 3);
+    assert.equal(s.audio.paused, false);
+    s.audio.currentTime = 11;
+    s.audio.dispatch('timeupdate');
+    assert.equal(button.title, 'Replay current song');
+    assert.equal(button.disabled, true);
+    s.state({ stationCanPrevious: false, canRestart: true, isPlaying: true });
+    s.audio.currentTime = 1;
+    s.audio.dispatch('seeking');
+    assert.equal(button.title, 'Replay current song');
+    assert.equal(button.disabled, false);
 });
 
 test('the footer and classic mini player follow the same 10-second album window', () => {
