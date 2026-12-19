@@ -1,17 +1,48 @@
 # Panedora
 
-[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](LICENSE.md)
+[![Download Panedora](https://img.shields.io/badge/Download-Latest%20release-7254C7?style=for-the-badge&logo=github&logoColor=white)](https://github.com/MitchellBrovarnik/Panedora/releases/latest)
+[![Try the demo](https://img.shields.io/badge/Try_the_demo-panedora.app-287A8C?style=for-the-badge)](https://panedora.app/#demo-frame)
+[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-555555?style=for-the-badge)](LICENSE.md)
 
-Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux**. Build a Shuffle mix for work, keep the mini player above your other windows, or switch to fullscreen lyrics without interrupting the song.
+An unofficial Pandora desktop player for **Windows, macOS and Linux**, with customizable themes, station mixes, mini players and synchronized lyrics.
 
-**[Download Panedora](https://github.com/MitchellBrovarnik/Panedora/releases/latest)** · [Try the interactive demo](https://panedora.app/#demo-frame) · [Release notes](https://github.com/MitchellBrovarnik/Panedora/releases)
+> [!TIP]
+> **An active Pandora Plus or Premium subscription is required.** Free Pandora accounts are not supported. Playback requires an internet connection.
+>
+> Both paid plans support stations. Premium also supports eligible on-demand songs, albums and the song queue. You can try the silent [interactive website demo](https://panedora.app/#demo-frame) without an account.
 
-> [!IMPORTANT]
-> Listening requires an internet connection and a **Pandora Plus or Premium** subscription. Both plans support stations. Premium adds on-demand playback and a song queue for eligible recordings. The silent website demo uses sample data and needs no account.
-
-[Getting started](#getting-started) · [New Home (Beta)](#new-home-beta) · [Listening features](#listening-features) · [Architecture](#architecture) · [Development and testing](#development-and-testing) · [Privacy](#privacy-and-local-data) · [Support](#support)
+[What's new](#whats-new-in-20) · [Getting started](#getting-started) · [New Home](#new-home-beta) · [Listening features](#listening-features) · [Privacy](#privacy-and-local-data) · [Development](#development-and-testing) · [Support](#support)
 
 ![Panedora desktop window with station artwork, sidebar navigation and playback controls](screenshot.png?v=2)
+
+## What's new in 2.0
+
+| Feature | What you can do |
+| --- | --- |
+| **New Home (Beta)** | Pin stations, access saved mixes and enjoy a larger player. Classic remains the default. |
+| **Custom Shuffle** | Create and save up to 50 station mixes with their own listening modes, without changing Pandora Shuffle. |
+| **Smarter Shuffle** | Favor unrated songs and tracks you haven’t heard in the last 12 hours, with optional preloading for faster transitions. |
+| **Song Replay** | Replay eligible songs directly from Recently Played on Plus and Premium. |
+| **Premium Queue** | Queue and reorder songs, resume interrupted albums and choose what happens after on-demand playback ends. |
+| **Listening History & Wrapped** | Save your listening history locally, explore your top artists and songs, and export yearly recaps. |
+| **Adaptive+ & Fullscreen** | Enjoy dynamic two-tone artwork colors, cinematic layouts and synchronized lyrics. |
+| **Equalizer** | Fine-tune your sound with five frequency bands and presets. |
+| **Redesigned Settings** | Find controls with search, browse visual previews and reset individual categories. |
+| **System Tray & Startup** | Keep music playing in the background, launch at sign-in or start minimized. |
+
+[Full release notes and changelog →](https://github.com/MitchellBrovarnik/Panedora/releases)
+
+## Player highlights
+
+- **Two mini player layouts** — Keep playback controls on top of other windows. Each layout remembers its own position.
+- **Ten themes, plus background effects** — Personalize colors, visualizers and lyric highlighting.
+- **Tune your station** — Switch between the available Pandora station modes.
+- **Discord Rich Presence** — Optionally show what you're listening to on your Discord profile.
+- **Media keys and custom shortcuts** — Control playback without leaving your current app.
+
+![Panedora wide mini player](docs/assets/mini-wide.png)
+
+---
 
 ## Getting started
 
@@ -28,7 +59,7 @@ Choose your operating system’s installer from the [latest release](https://git
 3. Click the artwork in the bottom player bar to open **Now Playing**. Change station modes, rate tracks or revisit recent songs here.
 
 <details>
-<summary>Installation warnings, updates and Windows uninstall options</summary>
+<summary><strong>Installation warnings, updates and Windows uninstall options</strong></summary>
 
 Windows SmartScreen and macOS Gatekeeper may flag an unfamiliar or unsigned build. Check that the download came from this repository’s Releases page. If macOS reports a damaged disk image, download a fresh copy for your Mac before trying again.
 
@@ -39,6 +70,11 @@ The Windows uninstaller keeps your settings and saved sign-in by default. Select
 </details>
 
 ## New Home (Beta)
+
+Pin favorite stations, put saved mixes within easy reach and open a larger player. Enable it in **Settings → Appearance → Home layout** whenever you're ready. Classic remains available.
+
+<details>
+<summary><strong>How to preview, switch layouts and manage your pins</strong></summary>
 
 **Classic** remains the default. It shows up to six recent stations under **Jump Back In** and the next six under **More from Your Collection**.
 
@@ -54,9 +90,16 @@ In **Your Library**, all your pins appear just below **Shuffle Stations**, newes
 
 The upgrade dialog appears after sign-in when the main window is visible. **Got it** dismisses it for this release. Signing out or restarting ends an unsaved preview. Both layouts remain available in Settings. Fresh installations skip the dialog.
 
+</details>
+
 ## Listening features
 
+Expand any section for detailed instructions and playback behavior.
+
 ### Stations, Shuffle and feedback
+
+<details>
+<summary><strong>Station modes, custom mixes, Smarter Shuffle and replay controls</strong></summary>
 
 On **Now Playing**, open **Tune your station** to see the modes Pandora offers for that station and account. Options can include Discovery, Deep Cuts and Artist Only. Artist Only requires Premium. A successful change starts the first song in the new mode, even if playback was paused. A failed change leaves the current song and playback state in place.
 
@@ -83,7 +126,12 @@ On an album, the button shows **Previous** for the first 10 seconds of a track, 
 
 If Pandora is already playing on another device, **Let me listen** moves playback here. **Let them listen** keeps Panedora paused.
 
+</details>
+
 ### Search and the Premium queue
+
+<details>
+<summary><strong>How search, on-demand playback and the queue work</strong></summary>
 
 Search for artists, songs or albums. With Plus, selecting an artist starts their station. With Premium, you can browse an artist’s top songs and albums, play an eligible recording or start artist radio. Choose **Start radio** on a song result to create a station from it.
 
@@ -95,9 +143,12 @@ Playback stops by default after the last on-demand song or album track. In **Set
 
 Pandora determines [subscription and playback availability](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/). Individual recordings can be unavailable even with Premium.
 
+</details>
+
 ### Mini player, fullscreen and lyrics
 
-![Wide mini player with artwork, ratings, transport and volume controls](docs/assets/mini-wide.png)
+<details>
+<summary><strong>Mini player layouts, fullscreen controls and synced lyrics</strong></summary>
 
 Click **Mini Player** to keep a floating controller above your work. For a taller, artwork-first window, enable **Use legacy miniplayer** in **Settings → General** before opening it again. Each mini player remembers where you left it, including on a second monitor. The wide player also remembers its width.
 
@@ -105,7 +156,12 @@ Press **F11** for fullscreen. Choose **Cinematic** for a clock and large artwork
 
 The **Lyrics** button opens lyrics in Now Playing. Timed lines follow playback automatically. When only plain text is available, scroll manually.
 
+</details>
+
 ### Settings and history
+
+<details>
+<summary><strong>Settings categories, listening history, statistics and Wrapped</strong></summary>
 
 Settings reopens on the last category you selected. Use the search box to find a control by name. Try “EQ” or “tray.” Press **Esc** in the search box to return to your previous category. **Reset to defaults** lists the affected preferences and asks for confirmation before resetting that category.
 
@@ -121,9 +177,16 @@ Settings reopens on the last category you selected. Use the search box to find a
 
 **History** is off by default. Open the sidebar clock to keep plays for 30, 90 or 365 days, or indefinitely. Filter by station or date, search songs, export JSON or clear the archive. **Statistics** and **Wrapped** use only plays saved on this device. Choose **Save recap as PNG** to export a yearly card. Nothing is posted automatically.
 
+</details>
+
 ## Architecture
 
-Panedora uses Electron, vanilla JavaScript, HTML and CSS. The main process selects tracks. The renderer owns the audio element and reports when playback actually starts. That distinction matters when a stream is buffering, the listener changes stations, or Discord needs an accurate playback position.
+Built with Electron, vanilla JavaScript, HTML and CSS.
+
+<details>
+<summary><strong>Technical overview, playback state, audio processing and integrations</strong></summary>
+
+The main process selects tracks. The renderer owns the audio element and reports when playback actually starts. That distinction matters when a stream is buffering, the listener changes stations, or Discord needs an accurate playback position.
 
 ```mermaid
 flowchart TD
@@ -177,7 +240,14 @@ Dragging the playhead forward two minutes should never add two minutes to Wrappe
 
 If Discord closes, the controller retries in the background with increasing delays. Playback continues independently. [Discord setup and testing](docs/discord.md) covers the connection lifecycle and how to check the information shown on a profile.
 
+</details>
+
 ## Development and testing
+
+For contributors exploring the source, setup and test instructions are below.
+
+<details>
+<summary><strong>Developer setup, automated tests and release builds</strong></summary>
 
 Panedora is a personal, educational project exploring desktop interface design, streaming audio and Electron application development. For development, use Node.js 24 with npm to match the test and packaging workflows. The minimum Node.js version is 22.12.0.
 
@@ -210,7 +280,11 @@ Run `npm run prepare-dist` to assemble the application files under `dist/`. Use 
 
 The [release workflow](.github/workflows/release.yml) takes the version from the release tag and builds on separate Windows, macOS and Linux runners. Each runner uploads its artifacts. Once all builds succeed, the upload job collects the installers and attaches them to the GitHub release, preserving existing release notes.
 
+</details>
+
 ## Privacy and local data
+
+**Listening history and Discord sharing are optional and off by default.** Panedora includes no analytics or advertising trackers.
 
 - **Sign-in.** Panedora authenticates directly with Pandora. Saved passwords use Electron’s `safeStorage` when available, with an application-level encryption fallback. Sign out from the bottom of the sidebar to end the session. Signing out clears the queue and the current session’s Recently Played list. When you sign back in on this device, Panedora restores your local mixes, station order and **After on-demand playback** setting for that account. Device preferences also survive sign-out.
 - **Listening history.** The optional archive stores track metadata, ratings and approximate listening time locally. It excludes credentials, stream URLs, playback tokens and audio. Signing out leaves the archive on disk. Anyone with access to the local profile may be able to read it.
@@ -218,6 +292,8 @@ The [release workflow](.github/workflows/release.yml) takes the version from the
 - **Discord.** Sharing is off by default. To enable it, open Discord on the same computer, allow activity sharing and turn on **Settings → Integrations → Share what I’m listening to on Discord**. Discord receives song and artist information, album details, the artwork URL and playback timestamps. Pausing keeps the song visible with a Paused label and removes the progress timestamps.
 
 ## Support
+
+If you enjoy Panedora, consider giving the project a ⭐ on GitHub. Feedback and feature suggestions are always welcome!
 
 After an interrupted session, Panedora may offer **Review log** on the next launch. You can also open **Settings → Support → Submit diagnostic log**. Review the local report and choose **Copy log** to share it manually. Opening the report does not send it anywhere.
 
