@@ -295,7 +295,13 @@ body.pop #demo figcaption { visibility: hidden; }
     .tone .systems { flex-direction: column; gap: 1px; font-size: 12.5px; }
     .systems b { display: none; }
     .bar { top: 0; width: 100%; border-radius: 0; border: 0; }
-    body.pop .viewport { top: 47px; width: 100vw; height: calc(100dvh - 47px); border: 0; border-radius: 0; }
+    body.pop .viewport {
+        top: 47px;
+        width: 100vw;
+        height: calc(100dvh - 47px - env(safe-area-inset-bottom, 0px));
+        border: 0;
+        border-radius: 0;
+    }
     #demo .fine, .pop #tapDemo { display: none; position: absolute; inset: 0; }
     .feature-list { grid-template-columns: 1fr; margin-top: 22px; }
     .feature-list p { max-width: none; margin-top: 8px; }

@@ -35,11 +35,18 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     #mix-editor p, #mix-editor .mix-options { margin-block: 7px; }
     #mix-editor .mix-options { max-height: 20vh; }
 }
+/* Expanding the demo changes the frame width. Only animate hover effects, not layout. */
+.player-footer .now-playing-art { transition-property: transform, box-shadow; }
+.player-footer .control-btn { transition-property: color, background-color, transform; }
+@media (min-width: 701px) and (max-width: 1024px) {
+    /* Leave room for the track and lyrics button on either side of the timeline. */
+    .player-footer { grid-template-columns: 1fr 1.4fr 1fr; column-gap: 8px; padding-inline: 14px; }
+}
 @media (max-width: 860px) {
     .mini-thumbs { display: none; }
 }
 @media (max-width: 700px) {
-    :root { --sidebar-collapsed: 54px; --sidebar-expanded: 220px; --gap: 8px; --r-lg: 14px; --player-h: 114px; }
+    :root { --sidebar-collapsed: 54px; --sidebar-expanded: 220px; --gap: 8px; --r-lg: 14px; }
     .sidebar-logo { padding: 14px 10px; }
     .sidebar-logo img { width: 30px; height: 30px; }
     .sidebar:not(.demo-nav-open):not(:has(:focus-visible)) { width: var(--sidebar-collapsed); }
@@ -62,20 +69,24 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .swatch-preview { height: 64px; }
     .theme-swatch { overflow-wrap: anywhere; }
     .settings-section { min-width: 0; }
-    .player-footer { grid-template-columns: 1fr auto; grid-template-rows: 1fr auto; padding: 10px 12px; row-gap: 7px; }
-    .now-playing { grid-column: 1; grid-row: 1; }
-    .now-playing-art { width: 36px; height: 36px; }
-    .now-playing-info { max-width: 170px; }
-    .now-playing-title { font-size: 12px; }
-    .now-playing-artist { font-size: 10px; }
+    .player-footer {
+        height: auto;
+        grid-template-columns: minmax(0, 1fr) auto;
+        padding: 12px 14px 8px;
+        gap: 6px 8px;
+    }
+    .now-playing { grid-column: 1; grid-row: 1; gap: 10px; overflow: visible; }
+    .now-playing-art { width: 44px; height: 44px; }
     .mini-thumbs, #heart-btn { display: none; }
     .player-controls { display: contents; }
-    .control-buttons { grid-column: 2; grid-row: 1; gap: 3px; }
-    .control-btn { width: 28px; height: 34px; }
-    .play-pause-btn { width: 34px; height: 34px; }
-    .progress-container { grid-column: 1 / -1; grid-row: 2; gap: 7px; }
+    .control-buttons { grid-column: 2; grid-row: 1; gap: 2px; }
+    .control-buttons .control-btn { width: 44px; height: 44px; }
+    .control-buttons .control-btn svg { width: 18px; height: 18px; }
+    .progress-container { grid-column: 1 / -1; grid-row: 2; max-width: none; min-height: 24px; gap: 10px; }
+    .progress-time { min-width: 0; font-size: 11px; color: var(--text-2); }
+    .progress-bar { height: 4px; background: rgba(255, 255, 255, .18); }
+    .progress-bar::before { inset: -10px 0; }
     .volume-controls { display: none; }
-    .progress-bar { touch-action: none; }
     .np-content { gap: 20px; }
     .np-left, .np-right { flex-basis: 100%; min-width: 0; }
     .np-artwork { width: min(230px, 100%); height: auto; aspect-ratio: 1; margin-inline: auto; }
@@ -104,8 +115,6 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
 @media (max-width: 430px) {
     .titlebar-drag { display: none; }
     .demo-toolbar { width: 100%; justify-content: space-between; padding-inline: 10px; gap: 5px; }
-    .now-playing-info { max-width: 105px; }
-    .now-playing { gap: 7px; }
     .main-scroll { padding: 18px 10px; }
     .card-grid { gap: 7px; }
     .card { padding-inline: 7px; }
@@ -140,6 +149,8 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .radio-feature { min-height: 325px; }
     .radio-browse { container-type: inline-size; }
     .radio-grid { grid-template-rows: auto; }
+    /* The stacked Home scrolls. A desktop height cap clips the last row above the player. */
+    .radio-with-replays .radio-grid { max-height: none; }
     .radio-start { height: auto; }
     .radio-thumb { width: 100%; }
 }

@@ -2309,14 +2309,37 @@ app.whenReady().then(async () => {
         await captureDemo('website-demo-search-width-' + width);
         await demoRun("renderPage('home')");
     };
-    for (const width of [320, 375, 768]) {
-        site.setContentSize(width, 900);
+    const checkDemoPlayerLayout = async width => {
+        const layout = await demoRun(`(() => {
+            const rect = selector => document.querySelector(selector).getBoundingClientRect();
+            const footer = rect('.player-footer');
+            const duration = rect('#total-time');
+            const controls = ['#prev-btn', '#play-pause-btn', '#next-btn'].map(rect);
+            const grid = document.querySelector('.radio-grid');
+            return {
+                fits: footer.bottom < innerHeight && footer.left >= 0 && footer.right <= innerWidth
+                    && controls.every(r => r.top >= footer.top && r.bottom <= footer.bottom && r.right <= footer.right)
+                    && rect('.now-playing-title').right <= controls[0].left,
+                timeline: innerWidth <= 700
+                    ? controls.every(r => r.width >= 40 && r.height >= 40 && r.bottom <= duration.top)
+                        && duration.bottom <= footer.bottom - 10 && duration.right >= footer.right - 24
+                    : duration.right <= rect('#lyrics-btn').left,
+                stations: grid.scrollHeight <= grid.clientHeight + 1
+            };
+        })()`);
+        assert.equal(layout.fits, true, 'Expanded demo player fits at ' + width);
+        assert.equal(layout.timeline, true, 'Timeline clears the playback controls and edges at ' + width);
+        assert.equal(layout.stations, true, 'Last station row can scroll fully above the player at ' + width);
+    };
+    for (const [width, height] of [[320, 900], [375, 900], [394, 727], [615, 490], [768, 900]]) {
+        site.setContentSize(width, height);
         await waitFor(() => siteRun(`innerWidth === ${width}`), 'website viewport ' + width);
         await siteRun('window.scrollTo({top: 0, behavior: "instant"})');
         await captureSite('website-width-' + width);
         await siteRun("document.getElementById('demo-frame').scrollIntoView({behavior:'instant'})");
         await openMobileDemo(width);
         assert.equal(await demoRun("document.getElementById('radio-home').scrollWidth <= document.getElementById('radio-home').clientWidth + 1"), true, 'New Home fits at ' + width);
+        await checkDemoPlayerLayout(width);
         await captureDemo('website-demo-width-' + width);
         await checkDemoSearchLayout(width);
         await closeMobileDemo();
