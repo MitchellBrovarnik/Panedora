@@ -43,22 +43,24 @@ test('website links the stable release installers and labels a single macOS arch
     }
 });
 
-test('Premium playback is released and only a stable 2.0 or later marks preview features as available', async t => {
+test('downloads show the current stable release without a hard-coded preview label', async t => {
     for (const [tag, preview, released] of [
-        ['v1.2.8', false, false], ['v1.2.10', false, false], ['v2.0.0-beta.1', false, false],
-        ['v2.0.0', true, false], ['v2.0.0', false, true], ['2.1.0', false, true], ['v10.0.0', false, true]
+        ['v1.2.8', false, true], ['v2.0.1-beta.1', false, false], ['v2.0.1', true, false],
+        ['v2.0.0', false, true], ['v2.0.1', false, true], ['2.1.0', false, true], ['v10.0.0', false, true]
     ]) {
         const s = await setup(t, () => ({ ok: true, json: async () => ({
             tag_name: tag, draft: false, prerelease: preview, assets: []
         }) }));
-        assert.equal(s.node('highlights-version').textContent.includes('Preview'), !released, tag);
-        assert.equal(s.node('highlights-availability').textContent.includes('Available in'), released, tag);
+        assert.equal(s.node('latest-release-label').textContent, released ? 'Latest release: ' + tag : '');
+        assert.equal(s.window.document.querySelector('.release-tag').hidden, !released);
+        assert.equal(s.window.document.querySelector('.release-notes').href, releasePage);
         assert.match(s.node('download').textContent, /Premium[\s\S]+eligible songs and albums on demand/);
-        assert.doesNotMatch(s.window.document.body.textContent, /1\.2\.9|Exact song playback is not supported/);
-        assert.match(s.node('privacy').textContent, /local mixes stay on the device/);
+        assert.doesNotMatch(s.window.document.body.textContent, /Panedora 2\.0|1\.2\.9|Exact song playback is not supported/);
+        assert.match(s.node('privacy').textContent, /local mixes stay on the device/i);
     }
     const offline = await setup(t, () => { throw new Error('offline'); });
-    assert.match(offline.node('highlights-version').textContent, /Preview/);
+    assert.equal(offline.window.document.querySelector('.release-tag').hidden, true);
+    assert.equal(offline.window.document.querySelector('.release-notes').href, releasePage);
     assert.equal(offline.node('download-win').href, releasePage);
 });
 
@@ -77,7 +79,7 @@ test('the local interactive demo activates only after its own ready message', as
     }) }));
     const document = s.window.document;
     const demo = document.getElementById('panedora-demo');
-    assert.equal(demo.src, 'https://panedora.app/demo/index.html?v=4');
+    assert.equal(demo.src, 'https://panedora.app/demo/index.html?v=5');
     assert.equal(demo.hidden, true);
     assert.equal(document.getElementById('demo-fallback').hidden, false);
     const send = (source, origin) => s.window.dispatchEvent(new s.window.MessageEvent('message', {
@@ -98,7 +100,7 @@ test('demo theme messages update only its surrounding glow and require its own w
     const s = await setup(t, () => ({ ok: false }));
     const document = s.window.document;
     const demo = s.node('panedora-demo'), frame = s.node('demo-frame');
-    const pageStyles = [document.documentElement, document.body, document.querySelector('.site-header'), document.querySelector('.btn')]
+    const pageStyles = [document.documentElement, document.body, document.querySelector('.glassnav'), document.querySelector('.cta .primary')]
         .map(node => [node, node.getAttribute('style')]);
     const send = (accent, source = demo.contentWindow, origin = 'https://panedora.app', type = 'panedora-demo-theme') =>
         s.window.dispatchEvent(new s.window.MessageEvent('message', { source, origin, data: { type, accent } }));
@@ -131,4 +133,23 @@ test('release failures, preview releases and foreign asset URLs keep safe downlo
         for (const id of ['download-win', 'download-mac', 'download-linux']) assert.equal(s.node(id).href, releasePage);
         assert.equal(s.node('latest-release-label').textContent, '');
     }
+});
+
+test('mobile navigation toggles from the icon and Escape closes the expanded demo', async t => {
+    const s = await setup(t, () => ({ ok: false }));
+    const document = s.window.document;
+    const click = selector => document.querySelector(selector).dispatchEvent(new s.window.MouseEvent('click', { bubbles: true }));
+    const escape = () => document.dispatchEvent(new s.window.KeyboardEvent('keydown', { key: 'Escape' }));
+    click('#menu svg');
+    assert.equal(s.node('menu').getAttribute('aria-expanded'), 'true');
+    escape();
+    assert.equal(s.node('menu').getAttribute('aria-expanded'), 'false');
+    const trigger = document.querySelector('.cta [data-open]');
+    trigger.focus();
+    trigger.click();
+    assert.equal(document.activeElement, s.node('dismiss'));
+    assert.equal(document.querySelector('.overlay').hidden, false);
+    escape();
+    assert.equal(document.querySelector('.overlay').hidden, true);
+    assert.equal(document.activeElement, trigger);
 });

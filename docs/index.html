@@ -7,7 +7,7 @@
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="-1">
     <title>Panedora — Pandora, on your desktop</title>
-    <meta name="description" content="Listen to Pandora stations on Windows, macOS and Linux with Plus or Premium. Play eligible songs and albums on demand with Premium. Try the silent demo.">
+    <meta name="description" content="Listen to Pandora stations on Windows, macOS and Linux with Plus or Premium. Play eligible songs and albums on demand with Premium. Try the interactive demo.">
     <link rel="canonical" href="https://panedora.app/">
     <meta property="og:title" content="Panedora — Pandora, on your desktop">
     <meta property="og:description" content="Keep your stations close with mini-players, lyrics, themes, and optional Discord Rich Presence. Pandora Plus or Premium required.">
@@ -18,142 +18,135 @@
     <link rel="apple-touch-icon" href="assets/panedora-mark.png">
     <link rel="preload" href="assets/InterVariable.woff2" as="font" type="font/woff2" crossorigin>
     <link href="assets/boxicons.min.css" rel="stylesheet">
-    <link rel="stylesheet" href="styles.css?v=10">
+    <link rel="stylesheet" href="styles.css?v=11">
 </head>
-<body>
-    <a class="skip-link" href="#main">Skip to content</a>
-    <header class="site-header">
-        <nav class="container nav-container" aria-label="Main navigation">
-            <a href="#top" class="logo" aria-label="Panedora home"><img src="assets/panedora-mark.png" alt="" width="34" height="34"><span>Panedora</span></a>
-            <div class="nav-links">
-                <a href="#demo-frame">Demo</a><a href="#features">Features</a><a href="#privacy">Privacy</a>
-                <a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer" class="nav-github">GitHub <i class="bx bx-link-external" aria-hidden="true"></i></a>
-                <a href="#download" class="btn btn-small">Download</a>
-            </div>
-        </nav>
-    </header>
-    <main id="main">
-        <section id="top" class="hero container" aria-labelledby="hero-title">
-            <p class="feature-announcement">Station tuning <span aria-hidden="true">·</span> Discord Rich Presence</p>
-            <div class="hero-intro">
-                <h1 id="hero-title">Pandora, on<br>your desktop.</h1>
-                <div class="hero-copy">
-                    <p>Listen to your stations, keep a mini-player above your other windows, and follow along with lyrics.</p>
-                    <div class="hero-cta">
-                        <a href="#download" class="btn"><i class="bx bx-download" aria-hidden="true"></i> Download Panedora</a>
-                        <a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer" class="text-link">View on GitHub <span aria-hidden="true">↗</span></a>
+<body class="tone">
+<a class="skip" href="#intro">Skip to content</a>
+<div id="top"></div>
+<header class="glassnav"><nav class="bound" aria-label="Main">
+    <a href="#top" class="brand" aria-label="Panedora home"><img src="assets/panedora-mark.png" alt="">Panedora</a>
+    <div class="links" id="navlinks">
+        <a href="#demo">Demo</a><a href="#features">Features</a><a href="#privacy">Privacy</a>
+        <a href="https://github.com/MitchellBrovarnik/Panedora" class="github" target="_blank" rel="noopener noreferrer">GitHub <i data-i="out"></i></a>
+    </div>
+    <a href="#download" class="headDL"><i data-i="download"></i>Download</a>
+    <button id="menu" aria-label="Toggle navigation" aria-controls="navlinks" aria-expanded="false"><i data-i="menu"></i></button>
+</nav></header>
+<main id="main">
+    <section class="entry">
+        <div class="lights" aria-hidden="true"><div class="bloom"></div><div class="grain"></div></div>
+        <div class="bound">
+            <div id="intro">
+                <div class="hgroup">
+                    <h1>Pandora, on<br> <span class="line">your desktop.</span></h1>
+                </div>
+                <div class="heroCopy">
+                    <p class="pitch">Mix your favorite stations, follow synced lyrics, and keep a mini player on top while you work.</p>
+                    <div class="cta">
+                        <a href="#download" class="primary"><i data-i="download"></i>Download Panedora</a>
+                        <button class="secondary" data-open><i data-i="play"></i>Try the demo</button>
                     </div>
-                    <p class="requirements">Windows, macOS &amp; Linux. Pandora Plus or Premium required.</p>
-                    <p class="unofficial-note">An unofficial client, not affiliated with Pandora.</p>
+                    <div class="systems"><span>Windows, macOS &amp; Linux</span><b>·</b><span>Pandora Plus or Premium required</span></div>
                 </div>
             </div>
-            <figure class="app-preview">
-                <div class="demo-frame" id="demo-frame" aria-busy="true">
-                    <img id="demo-fallback" src="screenshot.png" alt="New Home with Night Drive Radio playing, pinned stations and a custom Shuffle mix" width="1200" height="810" fetchpriority="high">
-                    <iframe id="panedora-demo" data-src="demo/index.html?v=4" title="Interactive Panedora demo with sample stations and no audio" sandbox="allow-scripts allow-same-origin" referrerpolicy="no-referrer" hidden></iframe>
+            <figure id="demo">
+                <noscript>Enable JavaScript to try the interactive demo.</noscript>
+                <div class="rim glass">
+                    <div id="demo-frame" class="viewport" role="group" aria-label="Interactive demo" aria-busy="true">
+                        <img id="demo-fallback" src="screenshot.png" alt="Panedora’s New Home with a station playing and a custom Shuffle mix" width="1200" height="810" fetchpriority="high">
+                        <iframe id="panedora-demo" data-src="demo/index.html?v=5" title="Interactive Panedora demo with sample stations and no audio" sandbox="allow-scripts allow-same-origin" allow="fullscreen" referrerpolicy="no-referrer" hidden></iframe>
+                        <button type="button" id="tapDemo" data-open aria-label="Open interactive demo"></button>
+                    </div>
                 </div>
-                <figcaption><span>Interactive preview · Sample data · No audio</span><span>Try a station or edit a Shuffle mix. Switch layouts in Settings → Appearance → Home layout.</span></figcaption>
+                <figcaption><span><i data-i="mute"></i>Interactive demo<span class="fine"> · Sample songs, no sign-in or audio</span></span><button data-open><i data-i="full"></i>Expand demo</button></figcaption>
             </figure>
-        </section>
-        <section id="features" class="section container" aria-labelledby="players-title">
-            <div class="section-heading">
-                <p class="eyebrow">Mini-players</p><h2 id="players-title">Two mini-player layouts.</h2>
-                <p>Keep the music above your other windows with the compact bar, or choose the classic layout for larger artwork and recently played songs.</p>
-            </div>
-            <div class="player-previews">
-                <figure class="wide-player-preview">
-                    <figcaption><h3>The compact bar</h3><p>Just the essentials, with room left for everything else on your screen.</p></figcaption>
-                    <div class="wide-player-stage"><img src="assets/mini-wide.png" alt="The wide Panedora mini-player, with artwork, song details, thumbs, playback controls, and volume" width="680" height="80" loading="lazy"></div>
-                    <ul class="player-details"><li>Always on top</li><li>Quick thumbs up and down</li><li>Playback and volume controls</li></ul>
-                </figure>
-                <figure class="classic-player-preview">
-                    <figcaption><h3>The classic layout</h3><p>See the cover up close and look back at songs you just heard.</p></figcaption>
-                    <div class="classic-player-stage"><img src="assets/mini-classic.png" alt="The classic Panedora mini-player, with a large cover, song details, seek bar, playback controls, and history button" width="280" height="500" loading="lazy"></div>
-                </figure>
-            </div>
-            <p class="preview-note">Mini-player previews use sample song details.</p>
-        </section>
-        <section id="discord" class="section section-tint" aria-labelledby="discord-title">
-            <div class="container discord-layout">
-                <div class="section-heading">
-                    <p class="eyebrow">Discord Rich Presence</p><h2 id="discord-title">Show what’s playing.</h2>
-                    <p>Show the song, artist, album artwork, and playback progress in your Discord listening activity.</p>
-                    <p>Sharing is off by default. Turn it on in Panedora’s Discord settings, with the Discord desktop app running and activity sharing enabled.</p>
-                </div>
-                <figure class="discord-preview">
-                    <div class="activity-card">
-                        <div class="activity-heading"><span class="activity-dot" aria-hidden="true"></span> Listening to Panedora <i class="bx bxl-discord-alt" aria-hidden="true"></i></div>
-                        <div class="activity-track"><img src="assets/preview-cover.svg" alt="Illustrated record cover for the example activity" width="84" height="84" loading="lazy"><div><strong>After Hours</strong><span>Panedora Preview</span><span>Evening Mix</span></div></div>
-                        <div class="activity-progress" aria-hidden="true"><span></span></div>
-                        <div class="activity-times" aria-hidden="true"><span>1:24</span><span>3:42</span></div>
-                    </div>
-                    <figcaption>Example listening activity. Appearance may vary with Discord.</figcaption>
-                </figure>
-            </div>
-        </section>
-        <section id="customization" class="section container" aria-labelledby="customization-title">
-            <div class="section-heading"><p class="eyebrow">Features</p><h2 id="customization-title">Themes, lyrics,<br>and station tuning.</h2><p>Choose your colors, follow the lyrics, and adjust your station’s mix.</p></div>
-            <div class="feature-list">
-                <article><span class="feature-number" aria-hidden="true">01</span><h3>Tune Your Station</h3><p>Switch to available Pandora modes like Discovery or Deep Cuts from Now Playing.</p></article>
-                <article><span class="feature-number" aria-hidden="true">02</span><h3>Thumbs up and down</h3><p>Shape your stations as you listen, and see your feedback alongside recently played songs.</p></article>
-                <article><span class="feature-number" aria-hidden="true">03</span><h3>Lyrics as you listen</h3><p>Follow the current song, with line highlighting when synchronized lyrics are available.</p></article>
-                <article><span class="feature-number" aria-hidden="true">04</span><h3>Themes and backgrounds</h3><p>Choose a color theme, or let Adaptive pick colors from the album artwork. Add waves, particles, or a background that reacts to the music.</p></article>
-                <article><span class="feature-number" aria-hidden="true">05</span><h3>Search and start radio</h3><p>With Plus or Premium, search for an artist or song to start a station. Pandora picks the songs that play.</p></article>
-                <article><span class="feature-number" aria-hidden="true">06</span><h3>Play on demand with Premium</h3><p>Pick an eligible song, play an album in order or browse an artist’s top songs. Choose Start radio to keep listening to similar music.</p></article>
-            </div>
-        </section>
-        <section id="desktop-highlights" class="section container" aria-labelledby="highlights-title">
-            <div class="section-heading">
-                <p class="eyebrow" id="highlights-version">Panedora 2.0 · Preview</p>
-                <h2 id="highlights-title">Make it yours.</h2>
-                <p id="highlights-availability">These features are planned for 2.0. The interactive demo previews some of them. Check the <a href="https://github.com/MitchellBrovarnik/Panedora/releases/latest">latest release notes</a> for what’s in the download.</p>
-            </div>
-            <div class="feature-list">
-                <article><h3>Custom Shuffle</h3><p>Save named mixes on this device and hear one song from each selected station per round. In the demo, switch between your mixes and Sample Shuffle.</p></article>
-                <article><h3>Cinematic fullscreen</h3><p>Press F11 to put the artwork and clock front and center, with room for lyrics alongside them.</p></article>
-                <article><h3>History and Wrapped</h3><p>Turn on local listening history to find past plays and build a yearly recap. Only plays you save on this device count.</p></article>
-                <article><h3>Five-band equalizer</h3><p>Adjust the bass, mids and treble and save your preferred sound.</p></article>
-                <article><h3>Adaptive+</h3><p>Carry two colors from the album cover across the player. Pick Static for color without animation.</p></article>
-                <article><h3>After the last song</h3><p>On Premium, choose what happens when on-demand playback ends and the queue is empty. Stop, return to your station or start radio from the last song.</p></article>
-            </div>
-        </section>
-        <section id="about" class="section section-tint" aria-labelledby="about-title">
-            <div class="container about-layout">
-                <div class="section-heading"><p class="eyebrow">About Panedora</p><h2 id="about-title">About the project.</h2></div>
-                <div class="about-copy"><p>Panedora is an independent project by Mitchell Brovarnik. It brings Pandora station listening into a desktop app, with themes, lyrics, mini-players, and optional Discord sharing.</p><p>The source is available on GitHub, along with release notes, discussions, and a place to report issues or suggest improvements.</p><a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer" class="text-link">Visit the project <span aria-hidden="true">↗</span></a></div>
-            </div>
-        </section>
-        <section id="privacy" class="section container" aria-labelledby="privacy-title">
-            <div class="section-heading"><p class="eyebrow">Privacy</p><h2 id="privacy-title">No analytics.<br>No ad trackers.</h2></div>
-            <div class="privacy-layout">
-                <div><h3>Your login stays between you and Pandora</h3><p>The app signs in directly with Pandora. Panedora does not run a separate server that receives your credentials.</p><p>Saved credentials are encrypted locally using your operating system’s secure storage when available, with an app encryption fallback. Signing out clears authentication data. In 2.0, local mixes stay on the device for the next time you sign in to the same account.</p></div>
-                <div><h3>The services the app talks to</h3><p>Lyrics use LRCLIB, which receives the song title and artist. Update checks and this website’s download links use GitHub. Those services receive network information such as your IP address, but not your Pandora credentials.</p><p>If you enable Discord sharing, listening details and the artwork URL go to your local Discord client for display on your profile. Pandora credentials, session tokens, and audio URLs are never included.</p></div>
-            </div>
-        </section>
-        <section id="download" class="section section-tint download" aria-labelledby="download-title">
-            <div class="container">
-                <div class="section-heading"><p class="eyebrow">Get Panedora</p><h2 id="download-title">Pick your desktop.</h2><p>The desktop app requires Pandora Plus or Premium and an internet connection. You can try the silent demo without an account.</p></div>
-                <div class="download-grid">
-                    <a id="download-win" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for Windows"><i class="bx bxl-windows" aria-hidden="true"></i><h3>Windows</h3><span class="download-btn">Download .exe <span aria-hidden="true">↗</span></span></a>
-                    <a id="download-mac" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for macOS"><i class="bx bxl-apple" aria-hidden="true"></i><h3>macOS</h3><span class="download-btn">Download .dmg <span aria-hidden="true">↗</span></span></a>
-                    <a id="download-linux" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for Linux"><i class="bx bxl-tux" aria-hidden="true"></i><h3>Linux</h3><span class="download-btn">Download AppImage <span aria-hidden="true">↗</span></span></a>
-                </div>
-                <p class="download-note" id="latest-release-label" aria-live="polite"></p>
-                <div class="install-help">
-                    <details><summary>Can I play a specific song?</summary><p>With Pandora Premium, you can play eligible songs and albums on demand in Panedora <a href="https://github.com/MitchellBrovarnik/Panedora/releases/tag/v1.2.6">v1.2.6</a> and later. Pandora determines which recordings are available. With Plus, selecting a song starts a station inspired by it.</p></details>
-                    <details><summary>Will the demo change my Pandora account?</summary><p>No. The demo uses fictional music and keeps your choices in this tab. Reset or reload it to start over.</p></details>
-                    <details><summary>Windows installation note</summary><p>SmartScreen may show “Windows protected your PC” because the app does not have a code signing certificate. If you have downloaded Panedora from this project and choose to install it, select “More info,” then “Run anyway.” The <a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer">source is available on GitHub</a>.</p></details>
-                    <details><summary>macOS installation note</summary><p>If macOS says “Panedora is damaged and can’t be opened,” open Terminal and run <code>xattr -cr ~/Downloads/YOUR_FILE.dmg</code>, replacing <code>YOUR_FILE.dmg</code> with the downloaded file’s name, then reopen the .dmg.</p><p>If you see “unidentified developer,” right-click the app, choose “Open,” then “Open” again.</p></details>
-                </div>
-            </div>
-        </section>
-    </main>
-    <footer class="site-footer">
-        <div class="container">
-            <div class="footer-top"><a href="#top" class="logo"><img src="assets/panedora-mark.png" alt="" width="30" height="30"><span>Panedora</span></a><div class="footer-links"><a href="#about">About</a><a href="https://github.com/MitchellBrovarnik/Panedora/discussions" target="_blank" rel="noreferrer">Discussions</a><a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer">GitHub</a><a href="https://creativecommons.org/licenses/by-nc-nd/4.0/" target="_blank" rel="noreferrer">CC BY-NC-ND 4.0</a></div></div>
-            <p class="legal-note">Panedora is a source-available, unofficial third-party client created for personal, non-commercial use and educational purposes. It is not affiliated with, endorsed by, or sponsored by Pandora Media, LLC or Sirius XM Holdings Inc. “Pandora” is a registered trademark of Pandora Media, LLC. No proprietary Pandora assets or code are included in this repository. The developer takes no responsibility for any actions taken against your account by using this unofficial software.</p>
         </div>
-    </footer>
-    <script src="script.js?v=8"></script>
+    </section>
+    <section id="features" class="bound featureSection">
+        <div class="bodyIntro">
+            <div><p class="eyebrow">Mini players</p><h2>Keep your music in reach.</h2></div>
+            <p>Pin the compact bar above your work or switch to Classic for larger artwork and recently played songs. Each player remembers its position.</p>
+        </div>
+        <div class="minis glass" inert>
+            <div class="playerLabel"><i data-i="mini"></i>Compact bar</div>
+            <div role="group" aria-label="Compact mini player" class="sim" data-wide></div>
+            <div class="playerLabel"><i data-i="mini"></i>Classic</div>
+            <div role="group" aria-label="Classic mini player" class="sim" data-tall></div>
+        </div>
+    </section>
+    <section id="listen" class="bound featureSection">
+        <div class="bodyIntro"><div><p class="eyebrow">Listening features</p><h2>More ways to listen.</h2></div></div>
+        <div class="feature-list">
+            <article><i data-i="shuffle"></i><h3>Custom Shuffle</h3><p>Save up to 50 station mixes on your device. Smarter Shuffle can favor unrated songs and reduce repeats from the last 12 hours.</p></article>
+            <article><i data-i="tune"></i><h3>Tune your station</h3><p>Choose Discovery, Deep Cuts or another available Pandora mode. You can also set a listening mode for each custom mix.</p></article>
+            <article><i data-i="lyrics"></i><h3>Fullscreen lyrics</h3><p>Press F11 for a fullscreen view of the artwork. Follow the lyrics line by line when synced lyrics are available.</p></article>
+            <article><i data-i="sound"></i><h3>Five-band equalizer</h3><p>Choose a preset or adjust the bass, mids and treble to suit your speakers or headphones.</p></article>
+            <article><i data-i="history"></i><h3>History and Wrapped</h3><p>Turn on local listening history to find a past song, see your top artists and download a yearly recap.</p></article>
+            <article><i data-i="replay"></i><h3>Replay and queue</h3><p>Replay eligible songs from Recently Played with Plus or Premium. Premium also lets you queue songs and drag them into order.</p></article>
+        </div>
+    </section>
+    <section id="discord" class="section section-tint" aria-labelledby="discord-title">
+        <div class="container discord-layout">
+            <div class="section-heading">
+                <p class="eyebrow">Discord Rich Presence</p><h2 id="discord-title">Show what’s playing.</h2>
+                <p>Show the song, artist, album artwork, and playback progress in your Discord listening activity.</p>
+                <p>Sharing is off by default. Turn it on in Panedora’s Discord settings, with the Discord desktop app running and activity sharing enabled.</p>
+            </div>
+            <figure class="discord-preview">
+                <div class="activity-card">
+                    <div class="activity-heading"><span class="activity-dot" aria-hidden="true"></span> <span class="activity-status">Listening to Panedora</span> <i class="bx bxl-discord-alt" aria-hidden="true"></i></div>
+                    <div class="activity-track"><img src="assets/covers/cover-0.webp" alt="" width="84" height="84" loading="lazy"><div><strong>After Hours</strong><span>Northbound</span><span>Night Drive Radio</span></div></div>
+                    <div class="activity-progress" aria-hidden="true"><span></span></div>
+                    <div class="activity-times" aria-hidden="true"><span>0:44</span><span>3:12</span></div>
+                </div>
+                <figcaption>Example listening activity. Appearance may vary with Discord.</figcaption>
+            </figure>
+        </div>
+    </section>
+
+    <section id="about" class="section section-tint" aria-labelledby="about-title">
+        <div class="container about-layout">
+            <div class="section-heading"><p class="eyebrow">About Panedora</p><h2 id="about-title">Built for Pandora listeners.</h2></div>
+            <div class="about-copy"><p>Panedora is an independent project by Mitchell Brovarnik. You can explore the source code, read release notes, report bugs and suggest new features on GitHub.</p><a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer" class="text-link">Visit the project <span aria-hidden="true">↗</span></a></div>
+        </div>
+    </section>
+    <section id="privacy" class="section container" aria-labelledby="privacy-title">
+        <div class="section-heading"><p class="eyebrow">Privacy</p><h2 id="privacy-title">No analytics.<br>No ad trackers.</h2></div>
+        <div class="privacy-layout">
+            <div><h3>Your login stays between you and Pandora</h3><p>The app signs in directly with Pandora. Panedora does not run a separate server that receives your credentials.</p><p>Saved credentials are encrypted locally using your operating system’s secure storage when available, with an app encryption fallback. Signing out clears authentication data. Your local mixes stay on the device for the next time you sign in to the same account.</p></div>
+            <div><h3>The services the app talks to</h3><p>Lyrics use LRCLIB, which receives the song title and artist. Update checks and this website’s download links use GitHub. Those services receive network information such as your IP address, but not your Pandora credentials.</p><p>If you enable Discord sharing, listening details and the artwork URL go to your local Discord client for display on your profile. Pandora credentials, session tokens, and audio URLs are never included.</p></div>
+        </div>
+    </section>
+    <section id="download" class="section section-tint download" aria-labelledby="download-title">
+        <div class="container">
+            <div class="section-heading"><p class="eyebrow">Get Panedora</p><h2 id="download-title">Pick your desktop.</h2><p>The desktop app requires Pandora Plus or Premium and an internet connection. Try the demo without signing in.</p></div>
+            <div class="download-grid">
+                <a id="download-win" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for Windows"><i class="bx bxl-windows" aria-hidden="true"></i><h3>Windows</h3><span class="download-btn">Download .exe <span aria-hidden="true">↗</span></span></a>
+                <a id="download-mac" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for macOS"><i class="bx bxl-apple" aria-hidden="true"></i><h3>macOS</h3><span class="download-btn">Download .dmg <span aria-hidden="true">↗</span></span></a>
+                <a id="download-linux" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noreferrer" class="download-card" aria-label="Download Panedora for Linux"><i class="bx bxl-tux" aria-hidden="true"></i><h3>Linux</h3><span class="download-btn">Download AppImage <span aria-hidden="true">↗</span></span></a>
+            </div>
+            <p class="download-note" id="release-row" aria-live="polite">
+                <span class="release-tag" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 3h9l9 9-9 9-9-9Z"/><circle cx="8" cy="8" r="1.2"/></svg><span id="latest-release-label"></span></span>
+                <a class="release-notes" href="https://github.com/MitchellBrovarnik/Panedora/releases/latest" target="_blank" rel="noopener noreferrer">Release notes <i data-i="out"></i></a>
+            </p>
+            <div class="install-help">
+                <details><summary>Can I try Panedora without signing in?</summary><p>Yes. The demo uses sample stations and songs without audio. It never connects to your Pandora account. To listen in the desktop app, you need Pandora Plus or Premium.</p></details>
+                <details><summary>Can I keep Classic Home?</summary><p>Yes. You can switch between Classic and New Home (Beta) in Settings.</p></details>
+                <details><summary>Can I play a specific song?</summary><p>With Premium, you can play eligible songs and albums on demand. With Plus, picking a song starts a station inspired by it.</p></details>
+                <details><summary>Windows installation note</summary><p>SmartScreen may show “Windows protected your PC” because the app does not have a code signing certificate. If you have downloaded Panedora from this project and choose to install it, select “More info,” then “Run anyway.” The <a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer">source is available on GitHub</a>.</p></details>
+                <details><summary>macOS installation note</summary><p>If macOS says “Panedora is damaged and can’t be opened,” open Terminal and run <code>xattr -cr ~/Downloads/YOUR_FILE.dmg</code>, replacing <code>YOUR_FILE.dmg</code> with the downloaded file’s name, then reopen the .dmg.</p><p>If you see “unidentified developer,” right-click the app, choose “Open,” then “Open” again.</p></details>
+            </div>
+        </div>
+    </section>
+</main>
+<footer class="site-footer">
+    <div class="container">
+        <div class="footer-top"><a href="#top" class="logo"><img src="assets/panedora-mark.png" alt="" width="30" height="30"><span>Panedora</span></a><div class="footer-links"><a href="#about">About</a><a href="https://github.com/MitchellBrovarnik/Panedora/discussions" target="_blank" rel="noreferrer">Discussions</a><a href="https://github.com/MitchellBrovarnik/Panedora" target="_blank" rel="noreferrer">GitHub</a><a href="https://creativecommons.org/licenses/by-nc-nd/4.0/" target="_blank" rel="noreferrer">CC BY-NC-ND 4.0</a></div></div>
+        <p class="legal-note">Panedora is a source-available, unofficial third-party client created for personal, non-commercial use and educational purposes. It is not affiliated with, endorsed by, or sponsored by Pandora Media, LLC or Sirius XM Holdings Inc. “Pandora” is a registered trademark of Pandora Media, LLC. No proprietary Pandora assets or code are included in this repository. The developer takes no responsibility for any actions taken against your account by using this unofficial software.</p>
+    </div>
+</footer>
+<div class="overlay" hidden><div class="bar"><strong>Interactive demo</strong><button id="dismiss" aria-label="Close demo"><i data-i="x"></i></button></div></div>
+
+<script src="script.js?v=11"></script>
 </body>
 </html>

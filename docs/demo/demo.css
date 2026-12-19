@@ -159,3 +159,28 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .np-toolbar .back-btn { padding-inline: 5px; font-size: 11px; white-space: nowrap; }
     .radio-choose .station-mode-menu { left: -34px; min-width: 0; width: 170px; }
 }
+
+/* Demo palettes share the artwork colors used in the mini players. */
+.history-item:has(.history-replay:not([hidden])) { cursor: pointer; }
+.demo-toolbar #kit-palette { display: inline-flex; gap: 7px; align-items: center; justify-content: center; font-weight: 600; border-radius: 7px; min-height: 28px; background: #0d0b2188; color: #f5f3ff; }
+#kit-palette[aria-pressed=true]::before { content: ""; width: 17px; height: 17px; border: 1px solid #ffffff66; border-radius: 99px; background: linear-gradient(109deg, var(--palette-a) 24%, var(--palette-b) 78%); }
+.adaptive-plus body { --accent: color-mix(in srgb, var(--palette-a) 52%, white); --plus-highlight: color-mix(in srgb, var(--palette-b) 57%, white); }
+.adaptive-plus body::before { background: linear-gradient(112deg, color-mix(in srgb, var(--palette-a) 82%, #090817), #0c0d20 50%, color-mix(in srgb, var(--palette-b) 79%, #070618)); }
+.adaptive-plus .custom-titlebar { background: linear-gradient(96deg, color-mix(in srgb, var(--palette-a) 36%, #060818), color-mix(in srgb, var(--palette-b) 32%, #080719)); }
+.adaptive-plus #bg-effects { opacity: .66; }
+.adaptive-plus .main-content { background: linear-gradient(110deg, color-mix(in srgb, var(--palette-a) 30%, #101022), #14142690 42%, color-mix(in srgb, var(--palette-b) 26%, #0c0d20)); }
+.adaptive-plus .main-content:has(#radio-home) { background: none; }
+.adaptive-plus .radio-feature { background: linear-gradient(135deg, color-mix(in srgb, var(--palette-a) 74%, #080819) 0%, #100e23bb 49%, color-mix(in srgb, var(--palette-b) 55%, #090717) 103%); }
+.adaptive-plus .radio-shuffle { background: linear-gradient(125deg, color-mix(in srgb, var(--palette-a) 40%, #0a071b), #0a091aba); }
+.adaptive-plus .radio-browse { background: linear-gradient(128deg, #181429c2, #0c09189c 44%, color-mix(in srgb, var(--palette-b) 52%, #0d0717) 106%); }
+.adaptive-plus body:not(.mini-mode) .player-footer { background: linear-gradient(102deg, color-mix(in srgb, var(--palette-a) 57%, #060717), #131329 52%, color-mix(in srgb, var(--palette-b) 53%, #080614)); }
+.adaptive-plus .play-pause-btn { color: #100e1a; }
+.adaptive-plus .radio-feature h1, .adaptive-plus .radio-live, .adaptive-plus .radio-shuffle h2, .adaptive-plus .radio-browse h2 { text-shadow: 0 1px 10px #0b071e6e; }
+@media (max-width: 530px) { .titlebar-drag { display: none; } .demo-toolbar { width: 100%; justify-content: space-between; gap: 4px; padding-inline: 6px; } }
+@media (max-width: 383px) { .demo-toolbar span { font-size: 0; } .demo-toolbar span::after { font-size: 10px; content: "No audio"; } .demo-toolbar button, .demo-toolbar #kit-palette { padding: 3px 5px; font-size: 10px; gap: 3px; } }
+@media (max-width: 275px) { .demo-toolbar span { display: none; } }
+
+:root.adaptive-plus { transition: none; }
+:root.adaptive-plus[data-ready] { transition: --palette-a .35s ease, --palette-b .35s ease; }
+.adaptive-plus #play-pause-btn svg, .adaptive-plus .np-play-btn svg { fill: #0f0d1c; color: #0f0d1c; }
+@media (prefers-reduced-motion: reduce) { :root.adaptive-plus[data-ready] { transition: none; } }
