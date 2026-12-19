@@ -1,10 +1,12 @@
 # Panedora
 
-[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](LICENSE.md)
+[![Download latest release](https://img.shields.io/badge/Download-Latest%20Release-7050C7?style=for-the-badge&logo=github&logoColor=white)](https://github.com/MitchellBrovarnik/Panedora/releases/latest)
 
-Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux**. It is not affiliated with, endorsed by, or sponsored by Pandora Media, LLC or Sirius XM Holdings Inc. Build a Shuffle mix for work, keep the mini player above your other windows, or switch to fullscreen lyrics without interrupting the song.
+Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux**, with customizable themes, station mixes, mini players and synchronized lyrics.
 
-**[Download Panedora](https://github.com/MitchellBrovarnik/Panedora/releases/latest)** · [Try the interactive demo](https://panedora.app/#demo-frame) · [Release notes](https://github.com/MitchellBrovarnik/Panedora/releases)
+**Independent, unofficial project:** Panedora is not affiliated with, endorsed by, or sponsored by Pandora Media, LLC or its parent company, Sirius XM Holdings Inc.
+
+[Try the interactive demo](https://panedora.app/#demo-frame) · [Release notes](https://github.com/MitchellBrovarnik/Panedora/releases)
 
 > [!IMPORTANT]
 > Listening requires an internet connection and a **Pandora Plus or Premium** subscription. Both plans support stations. Premium adds on-demand playback and a song queue for eligible recordings. The silent website demo uses sample data and needs no account.
@@ -180,6 +182,8 @@ After an interrupted session, Panedora may offer **Review log** on the next laun
 If Panedora makes listening on your desktop a little better, consider [starring the repo](https://github.com/MitchellBrovarnik/Panedora).
 
 ## License and disclaimer
+
+[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](LICENSE.md)
 
 ### A note to developers
 
