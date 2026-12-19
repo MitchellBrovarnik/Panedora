@@ -79,7 +79,7 @@
             stationId: catalog ? null : shuffling ? 'demo-shuffle' : station.id,
             stationName: catalog ? null : shuffling ? 'Shuffle Stations' : station.name,
             stationModes: catalog || shuffling ? { status: 'ready', available: false, modes: [] } : modes(),
-            isShuffle: shuffling, stationLoading: false, streamBlocked: false,
+            isShuffle: shuffling, shuffleMix: playingMix?.local ?? null, stationLoading: false, streamBlocked: false,
             isPlaying: playing, feedback: ratings.get(song.id) || null, history: [...history],
             time, duration: song.duration, volume, upcomingArtwork: [], audioURL: null });
         if (['adaptive','adaptivePlus'].includes(AppState.currentTheme)) applyTheme(AppState.currentTheme);
@@ -100,7 +100,7 @@
     }
     async function togglePlay() {
         if (playing) return pause();
-        if (playingMix && !playingMix.length) return;
+        if (playingMix && !playingMix.order.length) return;
         if (AppState.playerState.time >= currentSong().duration) seekToFraction(0);
         playing = true;
         updatePlayerUI({ isPlaying: true });
@@ -117,16 +117,17 @@
             rememberSong();
             songIndex = song.songIndex;
         } else {
-            if (playingMix && !playingMix.length) {
+            if (playingMix && !playingMix.order.length) {
                 pause();
                 return Promise.resolve({ error: 'Choose another mix or reset the demo.' });
             }
             rememberSong();
             let advanceSong = true;
             if (playingMix) {
-                const current = playingMix.indexOf(stations[stationIndex].id);
-                const position = (current + direction + playingMix.length) % playingMix.length;
-                stationIndex = stations.findIndex(station => station.id === playingMix[position]);
+                const { order } = playingMix;
+                const current = order.indexOf(stations[stationIndex].id);
+                const position = (current + direction + order.length) % order.length;
+                stationIndex = stations.findIndex(station => station.id === order[position]);
                 // Each pass visits every selected station before moving to its next sample.
                 advanceSong = direction > 0 ? position === 0 : current === 0;
             }
@@ -185,13 +186,19 @@
                 if (draft.presets.length > 50 || (draft.mode === 'custom' &&
                     (!draft.ids.length || !draft.activePreset?.trim() || !draft.presets.some(p => p.name === draft.activePreset)))) return false;
                 savedMix = copy(draft);
+                if (draft.renamedFrom && playingMix?.local?.name === draft.renamedFrom) {
+                    playingMix.local.name = draft.activePreset;
+                }
                 return true;
             },
             playShuffle: async () => {
-                const ids = stationIds().filter(id => savedMix.mode === 'pandora' || savedMix.ids.includes(id));
-                if (!ids.length) return { error: 'Choose another mix or reset the demo.' };
-                // Changes in the editor take effect the next time Shuffle starts.
-                playingMix = ids;
+                const order = stationIds().filter(id => savedMix.mode === 'pandora' || savedMix.ids.includes(id));
+                if (!order.length) return { error: 'Choose another mix or reset the demo.' };
+                // Home compares the saved station order, while playback cycles through the sample collection.
+                const local = savedMix.mode === 'custom' ? {
+                    name: savedMix.activePreset, ids: savedMix.ids, tuneMode: savedMix.tuneMode, all: false
+                } : null;
+                playingMix = { order, local };
                 catalog = null;
                 modeId = modes().modes.find(mode => mode.name === savedMix.tuneMode)?.id ?? 0;
                 playing = true;
@@ -199,8 +206,8 @@
             },
             removeStation: async id => {
                 AppState.stations = AppState.stations.filter(s => s.id !== id);
-                if (playingMix?.includes(id)) {
-                    playingMix = playingMix.filter(member => member !== id);
+                if (playingMix?.order.includes(id)) {
+                    playingMix.order = playingMix.order.filter(member => member !== id);
                     if (stations[stationIndex].id === id) await next();
                 }
                 const scroll = document.getElementById('main-scroll');
@@ -306,8 +313,8 @@
     const nativeLibrary = renderLibraryPage;
     renderLibraryPage = () => { nativeLibrary(); enhanceCards(); };
     const openEditor = editLocalMix;
-    editLocalMix = async () => {
-        await openEditor();
+    editLocalMix = async (fresh = false) => {
+        await openEditor(fresh);
         const editor = document.getElementById('mix-editor');
         if (!editor?.open) return;
         const source = editor.querySelector('select');

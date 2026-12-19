@@ -189,6 +189,77 @@ test('artist browsing, album order, song radio and Reset use the silent sample c
     assert.equal(s.forbidden(), 0);
 });
 
+test('New local mix opens a blank custom editor while sample Shuffle keeps playing', async t => {
+    const s = await setup(t), d = s.document;
+    d.querySelector('.radio-play-mix').click();
+    await tick();
+    const generation = s.state.playbackGeneration;
+    assert.equal(d.querySelector('.radio-play-mix').title, 'New local mix');
+    d.querySelector('.radio-play-mix').click();
+    await tick();
+    assert.equal(d.querySelector('#mix-editor select').value, 'custom');
+    assert.equal(d.querySelector('[aria-label="Mix name"]').value, '');
+    assert.equal(d.querySelectorAll('.mix-options input:checked').length, 0);
+    assert.equal(d.getElementById('mix-play').disabled, true);
+    d.getElementById('mix-cancel').click();
+    assert.equal(s.state.playbackGeneration, generation);
+    assert.equal((await s.w.api.content.getMix()).mode, 'pandora');
+});
+
+test('New Home tracks the playing sample mix separately from the next selection', async t => {
+    const s = await setup(t), d = s.document;
+    const badge = () => d.querySelector('.radio-badge')?.textContent;
+    const name = () => d.querySelector('[aria-label="Mix name"]');
+    const setName = value => {
+        name().value = value;
+        name().dispatchEvent(new s.w.Event('input'));
+    };
+    d.querySelector('.radio-edit').click();
+    await tick();
+    const source = d.querySelector('#mix-editor select');
+    source.value = 'custom';
+    source.dispatchEvent(new s.w.Event('change'));
+    d.getElementById('mix-tune').value = 'Discovery';
+    d.getElementById('mix-import').click();
+    await tick();
+    setName('Road Trip');
+    d.getElementById('mix-play').click();
+    await tick();
+    assert.equal(badge(), 'Road Trip');
+    assert.equal(d.querySelector('.radio-play-mix').title, 'New local mix');
+    d.querySelector('.radio-play-mix').click();
+    await tick();
+    assert.equal(name().value, '');
+    assert.equal(d.querySelectorAll('.mix-options input:checked').length, 0);
+    assert.equal(d.getElementById('mix-tune').value, '');
+    setName('Space');
+    d.querySelector('.mix-options input[value="deep-space"]').click();
+    d.getElementById('mix-save').click();
+    await tick();
+    await s.w.api.player.next();
+    assert.equal(badge(), 'Road Trip');
+    assert.equal(d.querySelector('.radio-play-mix').title, 'Play Space');
+    d.querySelector('.radio-play-mix').click();
+    await tick();
+    assert.equal(badge(), 'Space');
+    d.querySelector('.radio-edit').click();
+    await tick();
+    assert.equal(name().value, 'Space');
+    setName('Orbit');
+    d.getElementById('mix-save').click();
+    await tick();
+    await s.w.api.player.next();
+    assert.equal(badge(), 'Orbit');
+    d.getElementById('radio-mix').click();
+    d.querySelector('#radio-mix-menu [value=pandora]').click();
+    await tick();
+    assert.equal(badge(), 'Orbit');
+    d.querySelector('.radio-play-mix').click();
+    await tick();
+    assert.equal(badge(), 'Pandora Shuffle');
+    assert.equal(s.forbidden(), 0);
+});
+
 test('the sample editor separates Save from play and keeps draft changes local', async t => {
     const s = await setup(t), d = s.document, content = s.w.api.content;
     s.api.renderPage('library');
