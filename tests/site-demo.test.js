@@ -58,10 +58,33 @@ test('the website demo snapshot matches the current desktop interface', () => {
     assert.doesNotMatch(html, /titlebar-minimize/);
 });
 
+test('New Home is the demo default and Settings can switch both ways', async t => {
+    const s = await setup(t), d = s.document;
+    const openPage = page => d.querySelector(`.nav-item[data-page="${page}"]`).click();
+    function setLayout(value) {
+        openPage('settings');
+        d.querySelector('#home-layout').click();
+        d.querySelector(`#home-layout-picker [value="${value}"]`).click();
+        openPage('home');
+    }
+    assert.ok(d.getElementById('radio-home'));
+    const track = s.state.track;
+    setLayout('classic');
+    assert.equal(d.querySelectorAll('#home-recent .card').length, 6);
+    assert.equal(s.state.track, track);
+    setLayout('radio');
+    assert.ok(d.getElementById('radio-home'));
+    assert.equal(s.state.track, track);
+    setLayout('classic');
+    d.getElementById('demo-reset').click();
+    assert.ok(d.getElementById('radio-home'));
+    assert.equal(s.forbidden(), 0);
+});
+
 test('sample stations, library filtering, search and reset work without services', async t => {
     const s = await setup(t), d = s.document;
-    assert.equal(d.querySelectorAll('#home-recent .card').length, 6);
-    d.querySelector('#home-recent [data-id="focus"]').click();
+    assert.equal(d.querySelectorAll('#radio-home .radio-tile').length, 5);
+    d.querySelector('#radio-home [data-id="focus"] .radio-start').click();
     assert.equal(s.state.stationName, 'Focus Radio');
     assert.equal(s.state.track, 'Quiet Current');
     s.api.renderPage('library');
@@ -306,9 +329,9 @@ test('confirmed station removal immediately updates Library, Home, Search and th
     assert.equal(d.querySelector('.library-count').textContent, '5 of 5 stations');
     assert.equal(d.getElementById('main-scroll').scrollTop, 77);
     s.api.renderPage('home');
-    assert.equal(d.querySelector('#home-recent [data-id="evening-mix"]'), null);
+    assert.equal(d.querySelector('#radio-home [data-id="evening-mix"]'), null);
     await confirm(d.querySelector('#stations-list [data-id="focus"] .delete-btn'));
-    assert.equal(d.querySelector('#home-recent [data-id="focus"]'), null);
+    assert.equal(d.querySelector('#radio-home [data-id="focus"]'), null);
     assert.equal(d.querySelector('#stations-list [data-id="focus"]'), null);
     s.api.renderPage('search');
     d.getElementById('search-input').value = 'Coastline';
@@ -322,7 +345,7 @@ test('confirmed station removal immediately updates Library, Home, Search and th
         await s.w.api.player.next();
     }
     d.getElementById('demo-reset').click();
-    assert.equal(d.querySelectorAll('#home-recent .card').length, 6);
+    assert.ok(d.getElementById('radio-home'));
     assert.equal(d.querySelectorAll('#stations-list .station-item:not(.special-action)').length, 6);
     assert.equal(s.forbidden(), 0);
 });

@@ -77,7 +77,7 @@ test('the local interactive demo activates only after its own ready message', as
     }) }));
     const document = s.window.document;
     const demo = document.getElementById('panedora-demo');
-    assert.equal(demo.src, 'https://panedora.app/demo/index.html?v=3');
+    assert.equal(demo.src, 'https://panedora.app/demo/index.html?v=4');
     assert.equal(demo.hidden, true);
     assert.equal(document.getElementById('demo-fallback').hidden, false);
     const send = (source, origin) => s.window.dispatchEvent(new s.window.MessageEvent('message', {
