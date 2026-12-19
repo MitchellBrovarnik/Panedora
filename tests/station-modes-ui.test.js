@@ -566,7 +566,57 @@ test('Exit preview returns to What’s new without changing playback or the save
     assert.equal(node('try-new-home').hidden, false);
 });
 
-test('only Got it acknowledges the update after repeated previews and mini mode', t => {
+test('fresh profiles start on New Home and remember an explicit Classic choice across logins', async t => {
+    const { node, events, ui, window } = setup(t);
+    const login = () => events.LoginStatus({ isLoggedIn: true, defaultHomeLayout: 'radio', historyKey: 'listener' });
+    login();
+    assert.ok(node('radio-home'));
+    assert.equal(node('use-new-home'), null);
+    assert.equal(node('whats-new').open, false);
+    ui.render('settings');
+    assert.equal(node('home-layout').value, 'radio');
+    node('home-layout').click();
+    node('home-layout-menu').querySelector('[value=classic]').click();
+    events.LoginStatus({ isLoggedIn: false });
+    login();
+    assert.ok(node('home-recent'));
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'classic');
+    window.Element.prototype.getAnimations = () => [];
+    window.visualizer = { stop() {} };
+    ui.render('settings');
+    node('settings-appearance').querySelector('.settings-reset').click();
+    assert.match(node('settings-confirm').textContent, /Restore New Home/);
+    node('settings-restore').click();
+    await tick();
+    assert.equal(node('home-layout').value, 'radio');
+    ui.render('home');
+    assert.ok(node('radio-home'));
+});
+
+test('Use New Home saves the preview in place and acknowledges the update once', t => {
+    let shown = 0;
+    const { node, events, window, ui } = setup(t, { updates: { whatsNewShown: async () => shown++ } });
+    const login = () => events.LoginStatus({ isLoggedIn: true, defaultHomeLayout: 'classic',
+        whatsNew: { version: '2.0.0', pending: !shown } });
+    login();
+    node('try-new-home').click();
+    const home = node('radio-home');
+    assert.equal(shown, 0);
+    node('use-new-home').click();
+    assert.equal(node('radio-home'), home);
+    assert.equal(node('exit-home-preview'), null);
+    assert.equal(node('use-new-home'), null);
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'radio');
+    assert.equal(ui.state.playerState.trackToken, 'current');
+    assert.equal(shown, 1);
+    events.LoginStatus({ isLoggedIn: false });
+    login();
+    assert.ok(node('radio-home'));
+    assert.equal(node('whats-new').open, false);
+    assert.equal(node('exit-home-preview'), null);
+});
+
+test('Got it acknowledges the update after repeated previews and mini mode', t => {
     let acknowledgements = 0;
     const { node, events, window } = setup(t, { updates: { whatsNewShown: async () => acknowledgements++ } });
     const dialog = node('whats-new');
@@ -1992,7 +2042,7 @@ test('idle Home falls back for unavailable members and supports Pandora Shuffle 
     assert.ok(choose('.radio-cover svg'));
 });
 
-test('Home layout offers Classic by default and recognizes an existing New Home (Beta) preference', t => {
+test('Home layout preserves implicit Classic for upgrades and recognizes an existing New Home (Beta) preference', t => {
     const { ui, window, node } = setup(t);
     ui.render('settings');
     const label = () => node('home-layout').textContent.trim();

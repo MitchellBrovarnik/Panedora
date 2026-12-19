@@ -2216,7 +2216,7 @@ function bindSettingsReset(resets) {
     const cancel = document.getElementById('settings-cancel');
     const confirm = document.getElementById('settings-restore');
     const descriptions = {
-        appearance: 'Restore Classic Home, Midnight Violet, Waves at normal speed and Text Glow. Your pins and Shuffle mixes stay saved.',
+        appearance: `Restore ${window.RadioHome?.defaultLayoutName ?? 'Classic Home'}, Midnight Violet, Waves at normal speed and Text Glow. Your pins and Shuffle mixes stay saved.`,
         general: 'Use the standard mini player and turn off system tray and startup options.',
         playback: 'Turn off volume normalization and the equalizer, clear custom EQ levels and stop after on-demand playback. Your volume stays the same.',
         shortcuts: 'Clear your custom key bindings and turn on background shortcuts. Default media keys stay available.',
@@ -3195,6 +3195,12 @@ function resumeWhatsNew() {
     showPendingWhatsNew();
 }
 
+function acknowledgeWhatsNew() {
+    if (!whatsNew) return;
+    whatsNew = null;
+    void window.api.updates.whatsNewShown().catch(() => {});
+}
+
 function initWhatsNew() {
     const dialog = document.getElementById('whats-new');
     if (!dialog || !window.api.updates?.whatsNewShown) return;
@@ -3205,9 +3211,8 @@ function initWhatsNew() {
     });
     dialog.querySelector('.release-done').addEventListener('click', () => {
         if (!dialog.open || !whatsNew) return;
-        whatsNew = null;
+        acknowledgeWhatsNew();
         dialog.close();
-        void window.api.updates.whatsNewShown().catch(() => {});
     });
     const more = dialog.querySelector('details');
     more.addEventListener('toggle', () => {

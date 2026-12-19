@@ -4,10 +4,13 @@
 window.RadioHome = (() => {
     const layoutKey = 'panedora-home-layout';
     const recentKey = 'panedora-home-play-again';
-    // The upgrade preview follows navigation within this session. Only Settings
-    // changes the preference that survives a reload.
+    // A saved preference always takes priority over the installation default.
+    let defaultLayout = 'classic';
     let previewing = false;
-    const savedLayout = () => localStorage.getItem(layoutKey) === 'radio' ? 'radio' : 'classic';
+    const savedLayout = () => {
+        const layout = localStorage.getItem(layoutKey);
+        return layout === 'classic' || layout === 'radio' ? layout : defaultLayout;
+    };
     const enabled = () => previewing || savedLayout() === 'radio';
     const showRecent = () => localStorage.getItem(recentKey) !== 'off';
     const idOf = station => String(station.stationId ?? station.id);
@@ -31,6 +34,7 @@ window.RadioHome = (() => {
     let premium = false;
 
     function login(status) {
+        defaultLayout = status.defaultHomeLayout === 'radio' ? 'radio' : 'classic';
         previewing = false;
         pinKey = status.isLoggedIn && status.historyKey ? 'panedora-pins-' + status.historyKey : null;
         shortcutsKey = pinKey && 'panedora-mix-shortcuts-' + status.historyKey;
@@ -81,8 +85,9 @@ window.RadioHome = (() => {
         const layout = savedLayout();
         row.hidden = layout !== 'radio' || !premium;
         const setLayout = bindThemedPicker(picker, layout, value => {
-            finishPreview();
             localStorage.setItem(layoutKey, value);
+            if (previewing && value === 'radio') acknowledgeWhatsNew();
+            finishPreview();
             row.hidden = value !== 'radio' || !premium;
             onChange?.();
         }, positionSettingsMenus);
@@ -92,8 +97,8 @@ window.RadioHome = (() => {
             finishPreview();
             localStorage.removeItem(layoutKey);
             localStorage.removeItem(recentKey);
-            setLayout('classic');
-            row.hidden = true;
+            setLayout(defaultLayout);
+            row.hidden = defaultLayout !== 'radio' || !premium;
             recent.checked = true;
         };
     }
@@ -169,7 +174,10 @@ window.RadioHome = (() => {
                 <section class="radio-shortcuts">
                     <div class="radio-line"><h2>Jump back in</h2>
                         <button class="radio-link radio-all">All stations ${icon('arrow')}</button>
-                        ${previewing ? `<button id="exit-home-preview" type="button" title="Return to Classic Home (Esc)">${icon('close')} Exit preview</button>` : ''}
+                        ${previewing ? `<div class="home-preview-actions">
+                            <button id="exit-home-preview" type="button" title="Return to Classic Home (Esc)">Exit preview</button>
+                            <button id="use-new-home" type="button">Use New Home</button>
+                        </div>` : ''}
                     </div>
                     <div class="radio-grid"></div>
                 </section>
@@ -181,6 +189,14 @@ window.RadioHome = (() => {
             </div>
         </div>`;
         const home = document.getElementById('radio-home');
+        const keep = home.querySelector('#use-new-home');
+        if (keep) keep.onclick = () => {
+            localStorage.setItem(layoutKey, 'radio');
+            previewing = false;
+            keep.closest('.home-preview-actions').remove();
+            home.querySelector('.radio-all').focus({ preventScroll: true });
+            acknowledgeWhatsNew();
+        };
         const exit = home.querySelector('#exit-home-preview');
         if (exit) exit.onclick = () => {
             previewing = false;
@@ -547,7 +563,9 @@ window.RadioHome = (() => {
         }
     }
 
-    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, renameMixShortcut, sync, pinnedFirst, addPin, image };
+    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, renameMixShortcut, sync, pinnedFirst, addPin, image,
+        get defaultLayoutName() { return defaultLayout === 'radio' ? 'New Home (Beta)' : 'Classic Home'; }
+    };
 })();
 
 // The main process owns the Premium queue. All entry points reflect the same list.

@@ -19,7 +19,7 @@ function modes(currentModeId = 0) {
 
 function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {} }, timers = { setTimeout, clearTimeout }) {
     const shuffleReturnModes = new Map();
-    config = { getStationRecency: () => ({}), rememberStationPlayed() {}, forgetStationRecency() {},
+    config = { getDefaultHomeLayout: () => 'classic', getStationRecency: () => ({}), rememberStationPlayed() {}, forgetStationRecency() {},
         getClassicMiniBounds: () => null, setClassicMiniBounds() {},
         getWideMiniBounds: () => null, setWideMiniBounds() {},
         getShuffleReturnMode: id => shuffleReturnModes.get(id) ?? null,

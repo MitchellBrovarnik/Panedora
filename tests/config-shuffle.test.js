@@ -28,6 +28,22 @@ test('the installed version survives restart and sign-out without marking an emp
     assert.equal(reopen().getWhatsNewVersion(), '1.3.0');
 });
 
+test('only new profiles start on New Home, even if the app restarts before first login', t => {
+    const fresh = setup(t);
+    const config = fresh();
+    assert.equal(config.getDefaultHomeLayout(), 'radio');
+    config.setWhatsNewVersion('2.0.0');
+    assert.equal(fresh().getDefaultHomeLayout(), 'radio');
+    fresh().clearAll();
+    assert.equal(fresh().getDefaultHomeLayout(), 'radio');
+
+    const upgraded = setup(t);
+    fs.writeFileSync(upgraded.file, '{}');
+    assert.equal(upgraded().getDefaultHomeLayout(), 'classic');
+    upgraded().setWhatsNewVersion('2.0.0');
+    assert.equal(upgraded().getDefaultHomeLayout(), 'classic');
+});
+
 test('update snooze survives app restart and account changes without storing account details', t => {
     const reopen = setup(t);
     const first = reopen();

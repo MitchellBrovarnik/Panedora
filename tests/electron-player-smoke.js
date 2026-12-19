@@ -2056,8 +2056,12 @@ app.whenReady().then(async () => {
         assert.equal(await demoRun('document.querySelectorAll("audio").length'), 0, 'The preview never creates audio');
         await captureSite(name);
     };
-    assert.equal(await demoRun("document.querySelectorAll('#home-recent .card').length"), 6);
+    assert.equal(await demoRun("document.querySelectorAll('#radio-home .radio-tile').length"), 5);
     await captureDemo('website-demo-home');
+    await demoRun(`renderPage('settings'); document.querySelector('[data-category=appearance]').click();
+        document.getElementById('home-layout').click();
+        document.querySelector('#home-layout-menu [value=classic]').click(); renderPage('home')`);
+    assert.equal(await demoRun("document.querySelectorAll('#home-recent .card').length"), 6);
     await demoRun("document.querySelector('#home-recent [data-id=\"focus\"]').click()");
     assert.equal(await demoRun('AppState.playerState.stationName'), 'Focus Radio');
     await demoRun(`(() => {
@@ -2181,7 +2185,7 @@ app.whenReady().then(async () => {
     assert.equal(await demoRun("!!document.querySelector('#library-cards [data-id=\"evening-mix\"], #stations-list [data-id=\"evening-mix\"]')"), false, 'Library and sidebar update immediately');
     await demoRun("renderPage('home'); document.querySelector('#stations-list [data-id=\"focus\"] .delete-btn').click(); document.getElementById('station-remove-confirm').click()");
     await waitFor(() => demoRun("!document.getElementById('station-remove-dialog').open"), 'demo sidebar removal confirmed');
-    assert.equal(await demoRun("!!document.querySelector('#home-recent [data-id=\"focus\"], #stations-list [data-id=\"focus\"]')"), false, 'Sidebar removal also updates Home immediately');
+    assert.equal(await demoRun("!!document.querySelector('#radio-home [data-id=\"focus\"], #stations-list [data-id=\"focus\"]')"), false, 'Sidebar removal also updates Home immediately');
     await captureDemo('website-demo-station-removed');
     await demoRun("applyBgEffect('reactive-bars'); document.getElementById('demo-motion').click()");
     assert.equal(await demoRun('window.visualizer.isVisualizing'), false, 'Pause motion stops the simulated renderer');
@@ -2211,6 +2215,7 @@ app.whenReady().then(async () => {
         await siteRun('window.scrollTo({top: 0, behavior: "instant"})');
         await captureSite('website-width-' + width);
         await siteRun("document.getElementById('demo-frame').scrollIntoView({behavior:'instant'})");
+        assert.equal(await demoRun("document.getElementById('radio-home').scrollWidth <= document.getElementById('radio-home').clientWidth + 1"), true, 'New Home fits at ' + width);
         await captureDemo('website-demo-width-' + width);
         await checkDemoSearchLayout(width);
     }

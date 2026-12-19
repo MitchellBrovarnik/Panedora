@@ -384,7 +384,11 @@ function sendLoginStatus(isLoggedIn, account) {
         songNotifications?.dispose();
     }
     const status = { isLoggedIn };
-    if (isLoggedIn) status.appVersion = app.getVersion();
+    if (isLoggedIn) {
+        status.appVersion = app.getVersion();
+        // The development preview simulates an upgrade on an empty profile.
+        status.defaultHomeLayout = !app.isPackaged && whatsNew?.pending ? 'classic' : config.getDefaultHomeLayout();
+    }
     if (isLoggedIn && api?.hasPremiumAccess?.()) status.premium = true;
     if (isLoggedIn && whatsNew) status.whatsNew = { ...whatsNew };
     if (isLoggedIn && account) {
