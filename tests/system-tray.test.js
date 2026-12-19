@@ -123,6 +123,58 @@ test('tray follows the radio and album Replay/Previous actions and their restric
     assert.equal(back().enabled, false);
 });
 
+test('station and Shuffle tray actions follow the renderer even when the tray opens mid-song', () => {
+    const { tray, calls } = create({ options: { minimize: true } });
+    const station = { trackToken: 'song', playbackGeneration: 1, stationCanPrevious: true };
+    const back = () => tray.tray.items[3];
+    tray.update(station);
+    tray.setPrevious(false);
+    tray.minimize();
+    const replay = back();
+    assert.equal(replay.label, 'Replay current song');
+    replay.click();
+    tray.setPrevious(true);
+    const previous = back();
+    assert.equal(previous.label, 'Previous track');
+    assert.equal(previous.enabled, true);
+    previous.click();
+    replay.click(); // A stale Replay must not go back a track.
+    assert.deepEqual(calls, ['prev', 'prev']);
+
+    // The same recording can start again with a different preceding song.
+    tray.update({ ...station, isShuffle: true, playbackGeneration: 2 });
+    previous.click();
+    assert.equal(calls.length, 2);
+    const shufflePrevious = back();
+    assert.equal(shufflePrevious.label, 'Previous track');
+    shufflePrevious.click();
+    tray.setPrevious(false);
+    shufflePrevious.click();
+    assert.equal(back().label, 'Replay current song');
+    assert.equal(calls.length, 3);
+});
+
+test('tray checks station Previous and current replay permissions independently', () => {
+    const { tray, calls } = create({ options: { minimize: true } });
+    const station = { trackToken: 'restricted', stationCanPrevious: true, canRestart: false };
+    tray.update(station);
+    tray.minimize();
+    const back = () => tray.tray.items[3];
+    assert.equal(back().label, 'Previous track');
+    assert.equal(back().enabled, true);
+    for (const reason of [{ stationLoading: true }, { streamBlocked: true }, { stationCanPrevious: false }, { onDemand: true }]) {
+        tray.update({ ...station, ...reason });
+        assert.equal(back().enabled, false);
+        back().click();
+    }
+    tray.update(station);
+    tray.setPrevious(false);
+    assert.equal(back().label, 'Replay current song');
+    assert.equal(back().enabled, false);
+    back().click();
+    assert.deepEqual(calls, []);
+});
+
 test('missing icon and unknown preferences never trap a hidden window', () => {
     const {window,tray} = create({fail:true, options:{ close:true, minimize:true }});
     assert.equal(tray.change('unknown',true),null);

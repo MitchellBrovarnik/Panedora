@@ -216,26 +216,28 @@ function catalogPosition() {
 const REPLAY_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7a7 7 0 1 1-7 7H3a9 9 0 1 0 9-9Z"/></svg>';
 const PREVIOUS_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>';
 
-const ALBUM_PREVIOUS_SECONDS = 10;
+const PREVIOUS_SECONDS = 10;
 let showingPrevious = false;
-let trayAlbumControl = null;
+let trayBackControl = null;
+let pendingPrevious = null;
 
 function syncReplayControl(elapsed = document.querySelector('audio')?.currentTime ?? 0) {
     const state = AppState.playerState;
     // Keep the displayed action until the next audio update. A click between
     // timeupdate events at 0:10 should still do what the visible icon says.
-    showingPrevious = !!(state.albumPlayback && state.catalogCanPrevious &&
-        (!state.catalogCanSeek || elapsed < ALBUM_PREVIOUS_SECONDS));
+    const albumPrevious = state.albumPlayback && state.catalogCanPrevious;
+    const canGoBack = albumPrevious || (!state.onDemand && state.stationCanPrevious);
+    showingPrevious = !!(canGoBack && (elapsed < PREVIOUS_SECONDS || (albumPrevious && !state.catalogCanSeek)));
     // The tray follows the actual button, including paused seeks. Send changes
-    // only at album track boundaries or when the button switches actions.
-    if (!state.albumPlayback || !state.catalogCanPrevious) trayAlbumControl = null;
-    else if (trayAlbumControl?.previous !== showingPrevious || trayAlbumControl.playbackGeneration !== state.playbackGeneration ||
-        trayAlbumControl.trackToken !== state.trackToken) {
-        trayAlbumControl = { previous: showingPrevious, playbackGeneration: state.playbackGeneration, trackToken: state.trackToken };
-        window.api.tray?.setPrevious?.(trayAlbumControl);
+    // only at track boundaries or when the button switches actions.
+    if (!canGoBack) trayBackControl = null;
+    else if (trayBackControl?.previous !== showingPrevious || trayBackControl.playbackGeneration !== state.playbackGeneration ||
+        trayBackControl.trackToken !== state.trackToken) {
+        trayBackControl = { previous: showingPrevious, playbackGeneration: state.playbackGeneration, trackToken: state.trackToken };
+        window.api.tray?.setPrevious?.(trayBackControl);
     }
     const label = showingPrevious ? 'Previous track' : 'Replay current song';
-    const disabled = !!(state.stationLoading || state.streamBlocked ||
+    const disabled = !!(state.stationLoading || state.streamBlocked || pendingPrevious?.() ||
         (!showingPrevious && (state.canRestart === false || (state.onDemand && !state.catalogCanSeek))));
     for (const button of [DOM.prevBtn, document.getElementById('classic-prev')]) {
         if (!button) continue;
@@ -250,11 +252,12 @@ function syncReplayControl(elapsed = document.querySelector('audio')?.currentTim
 
 function replayOrPrevious() {
     const state = AppState.playerState;
-    if (state.streamBlocked || state.stationLoading) return;
+    if (state.streamBlocked || state.stationLoading || pendingPrevious?.()) return;
     if (window.api.platform === 'demo') return seekToFraction(0);
     const audio = document.querySelector('audio');
     if (!audio) return;
     if (showingPrevious) {
+        if (!state.onDemand && state.stationCanPrevious) return replayRecent({ replay: 'previous' });
         // A local restart shouldn't consume the next press. Only throttle network requests.
         if (rateLimitOk('prev')) window.api.player.prev(catalogPosition());
         return;
@@ -2508,14 +2511,19 @@ let replayRequest = 0;
 // Check the short-lived radio URL in a silent, detached element. An expired
 // song should never interrupt the one playing or trigger automatic Next.
 async function replayRecent(track, button) {
-    if (button.disabled || !track.replay) return;
-    button.disabled = true;
+    if (button?.disabled || !track.replay) return;
+    if (button) button.disabled = true;
     const { trackToken, playbackGeneration } = AppState.playerState;
     let slot;
     const revision = ++replayRequest;
     const current = () => revision === replayRequest && AppState.isLoggedIn &&
         trackToken === AppState.playerState.trackToken &&
         playbackGeneration === AppState.playerState.playbackGeneration;
+    const previous = track.replay === 'previous';
+    if (previous) {
+        pendingPrevious = current;
+        syncReplayControl();
+    }
     try {
         replayBuffer?.cancel();
         if (track.replay === 'catalog') {
@@ -2523,7 +2531,12 @@ async function replayRecent(track, button) {
             if (result?.error) showErrorToast(result.error);
             return;
         }
-        const candidate = await window.api.player.prepareReplay(track.trackToken, { trackToken, playbackGeneration });
+        // The main process resolves Previous against the live station session,
+        // including any earlier presses, and checks rights again at commit.
+        const expected = { trackToken, playbackGeneration };
+        const candidate = previous
+            ? await window.api.player.prepareReplay(null, { ...expected, previous: true })
+            : await window.api.player.prepareReplay(track.trackToken, expected);
         if (!current()) return;
         if (!candidate) throw new Error();
         const audio = document.createElement('audio');
@@ -2549,7 +2562,11 @@ async function replayRecent(track, button) {
         if (slot && replayBuffer === slot) slot.cancel();
         if (current()) showErrorToast('This song is no longer available for replay.');
     } finally {
-        button.disabled = false;
+        if (button) button.disabled = false;
+        if (pendingPrevious === current) {
+            pendingPrevious = null;
+            syncReplayControl();
+        }
     }
 }
 
@@ -4509,7 +4526,7 @@ function initAPIListeners() {
                 applyVolume(currentVolume, currentAudio);
 
                 listen('seeking', () => {
-                    if (AppState.playerState.albumPlayback) syncReplayControl(currentAudio.currentTime);
+                    if (AppState.playerState.albumPlayback || AppState.playerState.stationCanPrevious) syncReplayControl(currentAudio.currentTime);
                     if (currentAudio.seeking) window.visualizer?.beginNormalizationSeek?.();
                 });
                 const finishNormalizationSeek = () => {
@@ -4548,7 +4565,7 @@ function initAPIListeners() {
                 // Sync time with UI
                 listen('playing', reportCatalogPlayback);
                 listen('timeupdate', () => {
-                    if (AppState.playerState.albumPlayback) syncReplayControl(currentAudio.currentTime);
+                    if (AppState.playerState.albumPlayback || AppState.playerState.stationCanPrevious) syncReplayControl(currentAudio.currentTime);
                     reportCatalogPlayback();
                     // A queued media event can be handled after the source/readiness
                     // changed. Actual progress also proves playback, so one missed
@@ -4693,7 +4710,7 @@ function initAPIListeners() {
                 }
                 window.visualizer?.setNormalizationTrack?.(state.trackToken);
                 if (state.resumeAt > 0 && state.catalogCanSeek) currentAudio.currentTime = state.resumeAt;
-                if (state.albumPlayback) syncReplayControl(state.resumeAt || 0);
+                if (state.albumPlayback || state.stationCanPrevious) syncReplayControl(state.resumeAt || 0);
                 if (state.isPlaying !== false) void playAudio();
 
                 // Update OS media session metadata (shows in Windows taskbar, lock screen, etc.)

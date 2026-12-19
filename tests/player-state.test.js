@@ -91,7 +91,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             return require(name);
         },
         __dirname: path.join(__dirname, '..'), process, AbortController,
-        setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
+        setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, Date: timers.Date ?? Date,
         console: { log() {}, error() {} }
     });
     return { ...module.exports, api, handlers, prompts, window, messages, calls, started, playlists, electron };
@@ -101,6 +101,8 @@ function radioReplay(s) {
     const event = { sender: s.window.webContents };
     return {
         prepare: token => s.handlers.get('PLAYER:PREPARE_REPLAY')(event, token, s.getCurrentState()),
+        preparePrevious: (expected = s.getCurrentState()) =>
+            s.handlers.get('PLAYER:PREPARE_REPLAY')(event, null, { ...expected, previous: true }),
         play: id => s.handlers.get('PLAYER:REPLAY')(event, id)
     };
 }
@@ -113,19 +115,22 @@ for (const premium of [false, true]) {
         const first = { ...track(1, 'first'), rights: ['allowReplay'], pandoraId: 'TR:11' };
         s.playlists.push({ tracks: [first, track(0, 'second'), track(0, 'third'), track(0, 'fourth')] });
         await s.playStation('station-1');
+        assert.equal(s.getCurrentState().stationCanPrevious, false);
         assert.equal(replay.prepare('first'), null);
         await s.skipTrack();
+        assert.equal(s.getCurrentState().stationCanPrevious, true);
         const recent = s.getCurrentState().history[0];
         assert.equal(recent.replay, 'station');
         assert.equal(recent.audioURL, undefined);
         const queue = s.handlers.get('CONTENT:QUEUE');
         if (premium) await queue({ sender: s.window.webContents }, 'add', { id: 'TR:900', title: 'Manual' });
-        const pending = replay.prepare('first');
+        const pending = replay.preparePrevious();
         assert.equal(pending.audioURL, first.audioURL);
         assert.equal(s.getCurrentState().trackToken, 'second');
         assert.equal(await replay.play(pending.id), true);
         assert.equal(await replay.play(pending.id), false);
         assert.equal(s.getCurrentState().trackToken, 'first');
+        assert.equal(s.getCurrentState().stationCanPrevious, false, 'already at the first song');
         assert.equal(s.getCurrentState().feedback, 'thumbUp');
         assert.deepEqual(s.started.at(-1), ['station-1', 'first']);
         assert.equal(s.getCurrentState().history.at(-1).replay, undefined);
@@ -136,7 +141,93 @@ for (const premium of [false, true]) {
         await s.skipTrack();
         assert.equal(s.getCurrentState().trackToken, 'third');
     });
+
+    for (const mode of ['pandora', 'custom']) {
+        test(`Previous preserves ${mode === 'custom' ? 'Custom' : 'Pandora'} Shuffle on ${premium ? 'Premium' : 'Plus'}`, async () => {
+            const s = setup({ getLocalMix: () => ({ mode, ids: ['station-1', 'station-2'] }), rememberShuffle() {} });
+            s.api.hasPremiumAccess = () => premium;
+            s.api.getShuffleStation = async () => ({ stationId: 'shuffle' });
+            let n = 1;
+            s.api.getPlaylist = async () => ({ tracks: Array.from({ length: 4 }, () =>
+                ({ ...track(0, 't' + n++), rights: ['allowReplay'] })) });
+            const replay = radioReplay(s);
+            await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+            const first = s.getCurrentState();
+            assert.equal(first.stationCanPrevious, false);
+            await s.skipTrack();
+            const next = s.getCurrentState();
+            assert.equal(next.stationCanPrevious, true);
+            assert.equal(next.catalogCanPrevious, false);
+            if (mode === 'custom') assert.notEqual(next.stationId, first.stationId);
+            const prepared = replay.preparePrevious();
+            assert.equal(await replay.play(prepared.id), true);
+            const restored = s.getCurrentState();
+            assert.equal(restored.trackToken, first.trackToken);
+            assert.deepEqual(s.started.at(-1), [first.stationId, first.trackToken]);
+            assert.equal(restored.isShuffle, true);
+            assert.equal(restored.stationId, next.stationId);
+            await s.skipTrack();
+            assert.equal(s.getCurrentState().isShuffle, true);
+            assert.equal(s.getCurrentState().stationId, first.stationId);
+            if (mode === 'pandora') assert.equal(s.getCurrentState().trackToken, 't3');
+        });
+    }
 }
+
+test('station Previous walks C to B to A, then retains A as the predecessor when D starts', async () => {
+    const s = setup();
+    const replay = radioReplay(s);
+    const tracks = ['A', 'B', 'C', 'D', 'E', 'F'].map(token => ({ ...track(0, token), rights: ['allowReplay'] }));
+    s.playlists.push({ tracks });
+    await s.playStation('station-1');
+    await s.skipTrack();
+    const stale = s.getCurrentState();
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'C');
+    assert.equal(replay.preparePrevious(stale), null);
+    const previous = async expected => {
+        assert.equal(s.getCurrentState().stationCanPrevious, true);
+        const prepared = replay.preparePrevious();
+        assert.equal(prepared.audioURL, 'https://fixture.invalid/' + expected);
+        assert.equal(await replay.play(prepared.id), true);
+        assert.equal(s.getCurrentState().trackToken, expected);
+    };
+    await previous('B');
+    await previous('A');
+    assert.equal(s.getCurrentState().stationCanPrevious, false);
+    assert.equal(replay.preparePrevious(), null);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'D');
+    await previous('A');
+
+    // Explicitly choosing any recent song starts a new traversal from that choice.
+    assert.equal(await replay.play(replay.prepare('C').id), true);
+    assert.equal(s.getCurrentState().trackToken, 'C');
+    await previous('A');
+});
+
+test('station Previous never jumps over an ineligible song and rechecks expiry', async () => {
+    let now = Date.now();
+    const s = setup(undefined, { setTimeout, clearTimeout, Date: class extends Date { static now() { return now; } } });
+    const replay = radioReplay(s);
+    const eligible = token => ({ ...track(0, token), rights: ['allowReplay'] });
+    s.playlists.push({ tracks: [eligible('first'), track(0, 'restricted'), eligible('third'), eligible('last')] });
+    await s.playStation('station-1');
+    await s.skipTrack();
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().history[0].replay, 'station');
+    assert.equal(s.getCurrentState().stationCanPrevious, false);
+    assert.equal(replay.preparePrevious(), null);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().stationCanPrevious, true);
+    now += 60 * 60 * 1000 - 1;
+    const pending = replay.preparePrevious();
+    now++;
+    assert.equal(await replay.play(pending.id), false);
+    assert.equal(s.getCurrentState().stationCanPrevious, false);
+    assert.equal(replay.preparePrevious(), null);
+    assert.equal(replay.prepare('third'), null);
+});
 
 test('recent radio replay checks rights, the last 20 songs and the active track at commit time', async () => {
     const s = setup();
@@ -178,10 +269,15 @@ test('an album keeps Previous while individual Premium songs use Replay', async 
     assert.equal(s.getCurrentState().catalogCanPrevious, false);
     await s.command('next', s.position(12));
     assert.equal(s.getCurrentState().catalogCanPrevious, true);
+    assert.equal(s.getCurrentState().stationCanPrevious, false);
     assert.equal(s.getCurrentState().history[0].replay, 'catalog');
     await s.select('catalog-track:TR:22');
     assert.equal(s.getCurrentState().albumPlayback, false);
+    assert.equal(s.getCurrentState().stationCanPrevious, false);
     assert.equal(s.getCurrentState().canRestart, true);
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().history.at(-2).replay, 'catalog');
+    assert.equal(s.getCurrentState().stationCanPrevious, false);
 });
 
 test('player state supplies only the next two queued covers before their songs start', async () => {
@@ -1838,6 +1934,26 @@ function catalogPlayer(config) {
     s.position = elapsed => ({ trackToken: s.getCurrentState().trackToken, playbackGeneration: s.getCurrentState().playbackGeneration, elapsed });
     return s;
 }
+
+test('the tray accepts station Previous changes only for the current player and track', async () => {
+    const s = setup();
+    const reports = [];
+    s.seedTray({ update() {}, setPrevious: value => reports.push(value) });
+    s.playlists.push({ tracks: ['one', 'two', 'three', 'four'].map(token => ({ ...track(0, token), rights: ['allowReplay'] })) });
+    await s.playStation('station-1');
+    await s.skipTrack();
+    const report = s.handlers.get('TRAY:PREVIOUS');
+    const sender = { sender: s.window.webContents };
+    const { trackToken, playbackGeneration } = s.getCurrentState();
+    const second = { trackToken, playbackGeneration, previous: false };
+    report({}, second);
+    report(sender, { ...second, playbackGeneration: playbackGeneration - 1 });
+    report(sender, second);
+    report(sender, { ...second, previous: true });
+    await s.skipTrack();
+    report(sender, second);
+    assert.deepEqual(reports, [false, true]);
+});
 
 test('tray album button reports are limited to the current player and track', async () => {
     const s = catalogPlayer();

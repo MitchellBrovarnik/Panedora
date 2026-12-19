@@ -106,9 +106,11 @@ class SystemTray {
         const state = this.state;
         const label = [state.track, state.artist].filter(Boolean).join(' — ').slice(0,120) || 'Panedora';
         const enabled = !!state.trackToken && !state.stationLoading && !state.streamBlocked;
-        const previous = !!(state.albumPlayback && state.catalogCanPrevious && (!state.catalogCanSeek || this.previous));
+        const previous = state.albumPlayback
+            ? !!(state.catalogCanPrevious && (!state.catalogCanSeek || this.previous))
+            : !!(!state.onDemand && state.stationCanPrevious && this.previous);
         const canGoBack = enabled && (previous || (state.canRestart !== false && (!state.onDemand || state.catalogCanSeek)));
-        const key = JSON.stringify([label,state.isPlaying,state.trackToken,enabled,previous,canGoBack,
+        const key = JSON.stringify([label,state.isPlaying,state.trackToken,state.playbackGeneration,enabled,previous,canGoBack,
             state.onDemand,state.catalogCanSkip]);
         if (key === this.key) return;
         const menu = this.electron.Menu.buildFromTemplate([
@@ -116,7 +118,7 @@ class SystemTray {
             { type:'separator' },
             { label:state.isPlaying ? 'Pause' : 'Play', enabled, click:() => this.execute('toggle') },
             { label:previous ? 'Previous track' : 'Replay current song', enabled:canGoBack, click:() => {
-                // A native menu may remain open across the ten-second boundary.
+                // A native menu may remain open across a track change or the ten-second boundary.
                 if (this.key === key && canGoBack) this.execute('prev');
             } },
             { label:'Next', enabled:enabled && (!state.onDemand || state.catalogCanSkip), click:() => this.execute('next') },
