@@ -65,6 +65,9 @@ function readConfig() {
             }
             return { ...defaultConfig, ...stored };
         }
+        // Only a missing profile means a new installation. Older profiles used
+        // Classic implicitly, even when no layout was saved in the renderer.
+        return { ...defaultConfig, defaultHomeLayout: 'radio' };
     } catch (e) {
         console.error('[Config] Error reading config:', e);
     }
@@ -277,6 +280,7 @@ module.exports = {
 
     // Read before the API initializes a new profile with its first CSRF token.
     hasProfile: () => fs.existsSync(getConfigPath()),
+    getDefaultHomeLayout: () => getConfig().defaultHomeLayout === 'radio' ? 'radio' : 'classic',
     getWhatsNewVersion: () => getConfig().whatsNewVersion,
     setWhatsNewVersion: version => setConfig('whatsNewVersion', version),
 

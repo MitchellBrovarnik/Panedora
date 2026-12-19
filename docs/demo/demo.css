@@ -124,3 +124,29 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     #mix-editor .mix-sources { flex-direction: column; gap: 6px; }
     #mix-editor .mix-sources select { font-size: 16px; }
 }
+
+/* The website can be much narrower than the desktop window. */
+@media (max-width: 800px) {
+    #radio-home {
+        height: auto;
+        grid-template-columns: minmax(0, 1fr);
+        --pad: 14px;
+    }
+    .radio-feature { min-height: 325px; }
+    .radio-browse { container-type: inline-size; }
+    .radio-grid { grid-template-rows: auto; }
+    .radio-start { height: auto; }
+    .radio-thumb { width: 100%; }
+}
+@media (max-width: 460px) {
+    .radio-grid { --columns: 2; }
+    .radio-actions, .radio-shuffle > .radio-line:first-child { flex-wrap: wrap; }
+    .radio-actions .station-tuning { max-width: 100%; }
+    .radio-shuffle h2 svg, .radio-all svg, .radio-edit svg { display: none; }
+    #radio-home h2, #radio-home .radio-shuffle h2 { font-size: 15px; }
+    .radio-shuffle, .radio-browse { padding: 10px; }
+    .radio-feature { min-height: 350px; }
+    .radio-heading h1 { font-size: clamp(18px, 6vw, 23px); }
+    .radio-live { font-size: 10px; }
+    .radio-choose .station-mode-menu { left: -34px; min-width: 0; width: 170px; }
+}

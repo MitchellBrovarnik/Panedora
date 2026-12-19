@@ -42,7 +42,9 @@ On Windows, uninstalling keeps settings and saved sign-in by default. Select **A
 
 ## New Home (Beta)
 
-**Classic** remains the default. It shows up to six recent stations under **Jump Back In** and the next six under **More from Your Collection**.
+Fresh installs and the [interactive demo](https://panedora.app/#demo-frame) start on **New Home (Beta)**. Upgrading keeps your current layout.
+
+**Classic** shows up to six recent stations under **Jump Back In** and the next six under **More from Your Collection**.
 
 **New Home (Beta)** puts a featured station beside your shortcuts. Pin favorites from Home or Library, edit a Shuffle mix, or click the featured artwork during playback to open the larger player. Premium listeners can replay eligible songs from **Play again**.
 
@@ -51,8 +53,10 @@ In **Your Library**, all your pins appear just below **Shuffle Stations**, newes
 | Action | How it works |
 | --- | --- |
 | Preview the layout | On upgrade to 2.0.0, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
+| Keep the preview | Choose **Use New Home** to save the layout and dismiss **What’s new**. |
 | End the preview | Click **Exit preview** or press **Esc** on Home to return to Classic and reopen **What’s new**. |
-| Save a layout | Choose **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes. |
+| Dismiss the update | **Got it** closes **What’s new** without changing your layout. |
+| Switch layouts | Choose **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes. |
 
 ## Listening features
 

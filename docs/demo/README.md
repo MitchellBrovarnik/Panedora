@@ -1,6 +1,6 @@
 # Website demo
 
-The preview uses the desktop HTML, Classic Home, styles, components, and visualizer. `demo.js` supplies fictional music and an in-memory player. The preview has no login, Pandora requests or audio.
+The preview starts on **New Home (Beta)**. Switch to **Classic** under **Settings → Appearance → Home layout**. Reset or reload to return to New Home. `demo.js` supplies fictional music and an in-memory player. The preview has no login, Pandora requests or audio.
 
 Search for Northbound to browse an artist, try a song, play an album in order or start radio. In Library, choose Edit mix and switch to Custom. Copy sample mix picks up to three stations. Save keeps the current playback going, while Save and play starts the new selection. Reloading or choosing Reset clears all sample choices.
 

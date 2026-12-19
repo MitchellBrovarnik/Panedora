@@ -376,7 +376,9 @@
         button.setAttribute('aria-label', menuPinned ? 'Collapse navigation' : 'Expand navigation');
     }
     function reset() {
-        preferences.clear(); ratings.clear(); history = []; stationIndex = 0; songIndex = 0; modeId = 0; playing = true; volume = 65;
+        preferences.clear();
+        window.RadioHome.login({ isLoggedIn: true, historyKey: 'demo', defaultHomeLayout: 'radio' });
+        ratings.clear(); history = []; stationIndex = 0; songIndex = 0; modeId = 0; playing = true; volume = 65;
         document.getElementById('mix-editor')?.remove();
         mixRequest++;
         savedMix = defaultMix(); playingMix = null; catalog = null; AppState.catalogArtist = null; AppState.searchQuery = '';
