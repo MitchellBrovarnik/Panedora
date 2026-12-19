@@ -54,7 +54,7 @@ On New Home, **Jump back in** shows up to eight of your newest pins (six in smal
 
 | Action | How it works |
 | --- | --- |
-| Preview the layout | On upgrade to 2.0.0, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
+| Preview the layout | When upgrading from 1.x to 2.0.x, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
 | Keep the preview | Choose **Use New Home** to save the layout and dismiss **What’s new**. |
 | End the preview | Click **Exit preview** or press **Esc** on Home to return to Classic and reopen **What’s new**. |
 | Dismiss the update | **Got it** closes **What’s new** without changing your layout. |
@@ -70,7 +70,7 @@ On the Shuffle Stations card, choose **Edit mix** to save named mixes on this co
 
 **Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. Experimental preloading can speed up transitions, but it may use extra data and isn’t required for either preference. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
 
-On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available for the first 10 seconds if Pandora allows the preceding song to be replayed. It then switches to **Replay**. To go back later, restart the current song with **Replay**, then select **Previous track**.
+On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available for the first 10 seconds if Pandora allows the preceding song to be replayed. It then switches to **Replay**. To go back later, restart the current song with **Replay**, wait 1.5 seconds, then select **Previous track**.
 
 With Plus or Premium, you can also replay eligible songs and rate them in **Recently played** in Now Playing or the classic mini player. **History** is a separate listening log.
 
@@ -78,7 +78,7 @@ With Plus or Premium, you can also replay eligible songs and rate them in **Rece
 
 With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
 
-On eligible album tracks after the first, **Previous track** switches to **Replay** after 10 seconds. To go back after that, click **Replay**, then **Previous track**. On the first track, **Replay** restarts the song.
+On eligible album tracks after the first, **Previous track** switches to **Replay** after 10 seconds. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first track, **Replay** restarts the song.
 
 Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album, the next album track plays after the queue finishes. Quitting or signing out clears the queue.
 

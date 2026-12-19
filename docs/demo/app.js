@@ -1141,13 +1141,14 @@ function replayOrPrevious() {
     if (window.api.platform === 'demo') return seekToFraction(0);
     const audio = document.querySelector('audio');
     if (!audio) return;
+    if (!showingPrevious && (state.canRestart === false || (state.onDemand && !state.catalogCanSeek))) return;
+    // Restart can immediately change the button to Previous. Treat both as one control.
+    if (!rateLimitOk('prev')) return;
     if (showingPrevious) {
         if (!state.onDemand && state.stationCanPrevious) return replayRecent({ replay: 'previous' });
-        // A local restart shouldn't consume the next press. Only throttle network requests.
-        if (rateLimitOk('prev')) window.api.player.prev(catalogPosition());
+        window.api.player.prev(catalogPosition());
         return;
     }
-    if (state.canRestart === false || (state.onDemand && !state.catalogCanSeek)) return;
     if (state.trackEnded) {
         // The old stream has ended. Wait for Pandora to start this recording again.
         window.api.player.replayCurrent({ trackToken: state.trackToken, playbackGeneration: state.playbackGeneration });
@@ -1182,7 +1183,7 @@ function pausePlayerPlayback() {
  */
 function rateLimitOk(action) {
     const now = Date.now();
-    if (_cooldowns[action] && now - _cooldowns[action] < COOLDOWN_MS) {
+    if (_cooldowns[action] !== undefined && now - _cooldowns[action] < COOLDOWN_MS) {
         return false;
     }
     _cooldowns[action] = now;
@@ -3397,6 +3398,8 @@ let replayRequest = 0;
 // song should never interrupt the one playing or trigger automatic Next.
 async function replayRecent(track, button) {
     if (button?.disabled || !track.replay) return;
+    // Previous has already taken the shared slot before preparing its radio replay.
+    if (track.replay !== 'previous' && window.api.platform !== 'demo' && !rateLimitOk('prev')) return;
     if (button) button.disabled = true;
     const { trackToken, playbackGeneration } = AppState.playerState;
     let slot;

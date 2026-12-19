@@ -103,10 +103,12 @@
 .radio-sleeve {
     position: relative;
     isolation: isolate;
-    width: min(60cqw, 84cqh);
+    /* Position the sleeve without filtering or transforming the moving disc and cover together. */
+    --sleeve-size: min(60cqw, 84cqh);
+    width: var(--sleeve-size);
     aspect-ratio: 1;
-    transform: translateX(-17%);
-    filter: drop-shadow(0 11px 13px #0903155c);
+    right: calc(var(--sleeve-size) * .17);
+    box-shadow: 0 11px 13px #0903155c;
     border-radius: 6%;
 }
 .radio-cover {
@@ -142,6 +144,7 @@
         conic-gradient(from 21deg, #060509, #30303d 12%, #17161e 16%, #575568 21%, #222028 26%,
             #0b0912 35%, #191921 42%, #08070c 50%, #575563 70%, #08070c 89%, #060509);
     box-shadow: inset 0 0 0 2px #07070c, inset 0 0 0 3px #ffffff3d, inset 0 0 0 5px #060611, 0 4px 12px #0008;
+    will-change: transform;
     transition: transform .25s ease;
 }
 .vinyl::before {
