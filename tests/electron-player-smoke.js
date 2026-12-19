@@ -2478,6 +2478,12 @@ x11.XCloseDisplay(display)
     assert.equal(await run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime < 2"), true);
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'album finishes');
+    assert.ok(await albumControlIs('Replay current song'));
+    await run("document.getElementById('prev-btn').click()");
+    await waitFor(() => run("AppState.playerState.track === 'Song (live)' && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1 && document.querySelector('audio').currentTime < 5"), 'Replay restarts the final recording, not track one');
+    assert.ok(await albumControlIs('Previous track'));
+    await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'replayed recording finishes');
     // Queue from an idle player, then add another song during playback.
     await run("document.querySelector('#search-songs .queue-add').click()");
     await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:101'"), 'studio version queued');

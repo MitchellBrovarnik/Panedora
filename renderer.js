@@ -218,6 +218,7 @@ const PREVIOUS_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="current
 
 const ALBUM_PREVIOUS_SECONDS = 10;
 let showingPrevious = false;
+let trayAlbumControl = null;
 
 function syncReplayControl(elapsed = document.querySelector('audio')?.currentTime ?? 0) {
     const state = AppState.playerState;
@@ -225,6 +226,14 @@ function syncReplayControl(elapsed = document.querySelector('audio')?.currentTim
     // timeupdate events at 0:10 should still do what the visible icon says.
     showingPrevious = !!(state.albumPlayback && state.catalogCanPrevious &&
         (!state.catalogCanSeek || elapsed < ALBUM_PREVIOUS_SECONDS));
+    // The tray follows the actual button, including paused seeks. Send changes
+    // only at album track boundaries or when the button switches actions.
+    if (!state.albumPlayback || !state.catalogCanPrevious) trayAlbumControl = null;
+    else if (trayAlbumControl?.previous !== showingPrevious || trayAlbumControl.playbackGeneration !== state.playbackGeneration ||
+        trayAlbumControl.trackToken !== state.trackToken) {
+        trayAlbumControl = { previous: showingPrevious, playbackGeneration: state.playbackGeneration, trackToken: state.trackToken };
+        window.api.tray?.setPrevious?.(trayAlbumControl);
+    }
     const label = showingPrevious ? 'Previous track' : 'Replay current song';
     const disabled = !!(state.stationLoading || state.streamBlocked ||
         (!showingPrevious && (state.canRestart === false || (state.onDemand && !state.catalogCanSeek))));
@@ -251,6 +260,11 @@ function replayOrPrevious() {
         return;
     }
     if (state.canRestart === false || (state.onDemand && !state.catalogCanSeek)) return;
+    if (state.trackEnded) {
+        // The old stream has ended. Wait for Pandora to start this recording again.
+        window.api.player.replayCurrent({ trackToken: state.trackToken, playbackGeneration: state.playbackGeneration });
+        return;
+    }
     audio.currentTime = 0;
     syncReplayControl(0);
     if (audio.paused) window.api.player.play();
@@ -711,6 +725,14 @@ function selectedMixName(settings) {
         preset.ids.every(id => settings.ids.includes(id)))?.name;
 }
 
+// Saving never restarts an active round. Reflect its new name, or remove
+// the label when this round no longer corresponds to a saved mix.
+function editedPlayingMix(mix, { activePreset, renamedFrom, removedPresets = [] }) {
+    if (!mix?.name) return mix;
+    if (mix.name === renamedFrom) return { ...mix, name: activePreset };
+    return removedPresets.includes(mix.name) ? { ...mix, name: null } : mix;
+}
+
 const mixListeningModes = ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax'];
 
 let mixRequest = 0;
@@ -862,6 +884,7 @@ async function editLocalMix(fresh = false) {
         find('#mix-none').textContent = query ? 'Clear matches' : 'Clear selection';
     };
     const presets = [...(settings.presets || [])];
+    const removedPresets = [];
     const editableIds = boxes.map(box => box.value);
     const editable = new Set(editableIds);
     const checkedIds = () => boxes.filter(box => box.checked).map(box => box.value);
@@ -889,6 +912,7 @@ async function editLocalMix(fresh = false) {
     removeMix.onclick = () => {
         const index = presets.findIndex(item => item.name === picker.value);
         if (index < 0) return;
+        removedPresets.push(presets[index].name);
         presets.splice(index, 1);
         listPresets();
         // Keep the active mix when deleting another one. Removing the active
@@ -924,7 +948,8 @@ async function editLocalMix(fresh = false) {
         const ids = checkedIds(), title = name.value.trim();
         let issue = '';
         if (custom) {
-            if (!title && !ids.length) issue = 'Enter a mix name and select at least one station.';
+            if (!picker.value && presets.length >= 50) issue = 'You have 50 saved mixes. Remove a mix to add another.';
+            else if (!title && !ids.length) issue = 'Enter a mix name and select at least one station.';
             else if (!title) issue = ids.length + ' selected · Enter a mix name to save.';
             else if (!ids.length) issue = 'Select at least one station to save.';
             else issue = conflict(title, ids);
@@ -976,19 +1001,19 @@ async function editLocalMix(fresh = false) {
         const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
         const options = select.value === 'custom' ? smartOptions() : {};
         if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds });
-        const ok = await window.api.content.saveMix({ mode: select.value, ids, tuneMode, ...options,
-            presets: saved, activePreset, renamedFrom }).catch(() => false);
+        const draft = { mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset, renamedFrom,
+            removedPresets: [...removedPresets] };
+        const ok = await window.api.content.saveMix(draft).catch(() => false);
         if (!dialog.open || request !== mixRequest) return;
         if (!ok) {
             saving = false;
             update();
-            status.textContent = 'Could not save your mix. Check the selected stations.';
+            status.textContent = 'Could not save your mix. Reopen the editor and try again.';
             return;
         }
-        if (renamedFrom) {
-            const playing = AppState.playerState.shuffleMix;
-            if (playing?.name === renamedFrom) AppState.playerState.shuffleMix = { ...playing, name: activePreset };
-            window.RadioHome?.renameMixShortcut(renamedFrom, activePreset);
+        if (renamedFrom || removedPresets.length) {
+            AppState.playerState.shuffleMix = editedPlayingMix(AppState.playerState.shuffleMix, draft);
+            window.RadioHome?.updateMixShortcuts(removedPresets, renamedFrom, activePreset);
         }
         dialog.close();
         void window.RadioHome?.refreshMix();
@@ -4852,6 +4877,7 @@ function initAPIListeners() {
             mixRequest++;
             document.querySelector('#song-queue[open]')?.close();
             document.querySelector('#settings-confirm[open]')?.close();
+            document.querySelector('#archive-confirm[open]')?.close('cancel');
             if (shortcutSettings?.recording) void window.api.shortcuts.record(null).catch(() => {});
             document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
             DOM.volumeSlider.classList.add('collapsed');

@@ -76,7 +76,9 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
             return audio;
         }
     };
+    const trayReports = [];
     const api = {
+        tray: { setPrevious: report => trayReports.push({ ...report }) },
         player: { play: async () => { resumeRequests++; return { success: true }; },
             heard, prepareMix,
             pause: async () => { pauseRequests++; return { success: true }; },
@@ -107,7 +109,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
     const state = (value = {}) => onState({ audioURL: 'https://fixture.invalid/buffer.wav', trackToken: 'saved-track', playbackGeneration: 1, isPlaying: false, ...value });
     testWindow.testState.isLoggedIn = true;
     return {
-        state, node: document.getElementById,
+        state, trayReports, node: document.getElementById,
         mini: () => onMiniMode({ isMini: true }),
         action: name => mediaActions.get(name)(),
         get audio() { return audio; },
@@ -459,6 +461,22 @@ test('the footer and classic mini player follow the same 10-second album window'
     s.action('previoustrack');
     assert.equal(s.previousRequests.length, 1);
     assert.equal(s.previousRequests[0].trackToken, 'saved-track');
+});
+
+test('album tray reports follow the displayed action without sending every time update', () => {
+    const s = setup();
+    s.state({ isPlaying: true });
+    const album = { onDemand: true, albumPlayback: true, catalogCanPrevious: true, catalogCanSeek: true };
+    s.state({ ...album, catalogCanPrevious: false });
+    assert.equal(s.trayReports.length, 0);
+    s.state(album);
+    for (const time of [1, 5, 9.9, 10, 11, 13, 35, 4]) {
+        s.audio.currentTime = time;
+        s.audio.dispatch('timeupdate');
+    }
+    assert.deepEqual(s.trayReports.map(report => report.previous), [true, false, true]);
+    s.state({ ...album, playbackGeneration: 2, trackToken: 'other' });
+    assert.deepEqual(s.trayReports.at(-1), { previous: true, playbackGeneration: 2, trackToken: 'other' });
 });
 
 test('a click between audio updates at ten seconds follows the icon still on screen', () => {

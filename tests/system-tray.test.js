@@ -87,6 +87,42 @@ test('custom and native minimize can hide to the tray and the menu restores the 
     assert.equal(tray.tray, null, 'Close to tray has no effect on minimize');
 });
 
+test('tray follows the radio and album Replay/Previous actions and their restrictions', () => {
+    const { tray, calls } = create({ options: { minimize: true } });
+    const radio = { trackToken: 'station', canRestart: true };
+    tray.update(radio);
+    tray.minimize();
+    const back = () => tray.tray.items[3];
+    assert.equal(back().label, 'Replay current song');
+    assert.equal(back().enabled, true);
+    back().click();
+    for (const reason of [{ canRestart: false }, { stationLoading: true }, { streamBlocked: true }]) {
+        tray.update({ ...radio, ...reason });
+        assert.equal(back().enabled, false);
+    }
+    const album = { trackToken: 'album', onDemand: true, albumPlayback: true, catalogCanSeek: true };
+    tray.update(album);
+    assert.equal(back().label, 'Replay current song');
+    tray.update({ ...album, catalogCanPrevious: true });
+    const previous = back();
+    assert.equal(previous.label, 'Previous track');
+    assert.equal(previous.enabled, true);
+    previous.click();
+    tray.setPrevious(false);
+    assert.equal(back().label, 'Replay current song');
+    previous.click(); // An already-open menu must not execute the opposite action.
+    back().click();
+    assert.deepEqual(calls, ['prev', 'prev', 'prev']);
+    tray.update({ ...tray.state, isPlaying: false });
+    assert.equal(back().label, 'Replay current song');
+    tray.setPrevious(true);
+    assert.equal(back().label, 'Previous track');
+    tray.update({ ...tray.state, catalogCanSeek: false, canRestart: false });
+    assert.equal(back().enabled, true);
+    tray.update({ ...tray.state, catalogCanPrevious: false });
+    assert.equal(back().enabled, false);
+});
+
 test('missing icon and unknown preferences never trap a hidden window', () => {
     const {window,tray} = create({fail:true, options:{ close:true, minimize:true }});
     assert.equal(tray.change('unknown',true),null);

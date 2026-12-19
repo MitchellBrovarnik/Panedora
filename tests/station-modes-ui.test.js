@@ -1418,6 +1418,43 @@ test('renaming replaces the selected mix and keeps its chosen Home shortcut', as
     assert.equal(choose('#radio-mix-menu [value="preset:E"]'), null);
 });
 
+test('the mix limit blocks only new entries and a removed name can be reused in one edit', async t => {
+    const { window, ui, choose, node } = radioHome(t);
+    const presets = Array.from({ length: 50 }, (_, i) => ({ name: 'Mix ' + i, ids: ['station-' + i] }));
+    let saved = { mode: 'custom', ids: presets[0].ids, activePreset: 'Mix 0', presets };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return true; };
+    ui.update({ isShuffle: true, shuffleMix: { name: 'Mix 1', ids: ['station-1'], all: false } });
+    await window.RadioHome.refreshMix();
+    window.localStorage.setItem('panedora-mix-shortcuts-first', JSON.stringify(['Mix 0', 'Mix 1', 'Mix 2']));
+    choose('.radio-edit').click();
+    await tick();
+    const pick = choose('.mix-presets select');
+    const title = choose('.mix-presets input');
+    const select = value => { pick.value = value; pick.dispatchEvent(new window.Event('change')); };
+    assert.equal(node('mix-save').disabled, false);
+    select('');
+    title.value = 'One too many';
+    node('mix-all').click();
+    assert.equal(node('mix-save').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    assert.match(choose('#mix-editor [role=status]').textContent, /50 saved mixes/);
+    select('Mix 1');
+    node('mix-delete').click();
+    assert.equal(pick.value, 'Mix 0');
+    title.value = 'Mix 1';
+    title.dispatchEvent(new window.Event('input'));
+    assert.equal(node('mix-save').disabled, false);
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Mix 1');
+    assert.equal(saved.renamedFrom, 'Mix 0');
+    assert.deepEqual(saved.removedPresets, ['Mix 1']);
+    assert.deepEqual(saved.ids, ['station-0']);
+    assert.equal(ui.state.playerState.shuffleMix.name, null);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-mix-shortcuts-first')), ['Mix 1', 'Mix 2']);
+});
+
 test('New mix rejects reordered duplicates but allows different modes or smart preferences', async t => {
     const { window, choose, node } = radioHome(t);
     const original = { name: 'Focus', ids: ['station-2', 'station-1'], smart: { preload: false } };
@@ -2402,6 +2439,34 @@ test('manual edits cancel pending imports and Save and play submits once', async
     finish(true);
     await tick();
     assert.equal(starts, 1);
+});
+
+test('entering either mini layout cancels hidden history confirmations without deleting plays', async t => {
+    const { node, events, window } = setup(t);
+    const showArchive = window.eval(fs.readFileSync(path.join(__dirname, '..', 'components.js'), 'utf8') + '\n' +
+        fs.readFileSync(path.join(__dirname, '..', 'listening-history.js'), 'utf8') + '\nshowArchive');
+    let changes = 0;
+    showArchive({ days: 'forever', scan: async () => {}, clear: async () => { changes++; },
+        configure: async () => { changes++; }, error: error => assert.fail(error) }, node('page-content'));
+    const dialog = node('archive-confirm');
+    dialog.close = function (value) {
+        this.returnValue = value;
+        this.open = false;
+        this.dispatchEvent(new window.Event('close'));
+    };
+    for (const legacy of [false, true]) {
+        if (legacy) {
+            node('archive-days').click();
+            node('archive-days-menu').querySelector('[value="30"]').click();
+        } else node('archive-clear').click();
+        assert.equal(dialog.open, true);
+        events.MiniMode({ isMini: true, legacy });
+        assert.equal(dialog.open, false);
+        assert.equal(dialog.returnValue, 'cancel');
+        assert.equal(changes, 0);
+        events.MiniMode({ isMini: false });
+    }
+    await tick();
 });
 
 test('pending editors cannot open for another account and dialogs never cover the mini-player', async t => {

@@ -186,9 +186,7 @@
                 if (draft.presets.length > 50 || (draft.mode === 'custom' &&
                     (!draft.ids.length || !draft.activePreset?.trim() || !draft.presets.some(p => p.name === draft.activePreset)))) return false;
                 savedMix = copy(draft);
-                if (draft.renamedFrom && playingMix?.local?.name === draft.renamedFrom) {
-                    playingMix.local.name = draft.activePreset;
-                }
+                if (playingMix?.local) playingMix.local = editedPlayingMix(playingMix.local, draft);
                 return true;
             },
             playShuffle: async () => {

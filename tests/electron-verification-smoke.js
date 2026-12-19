@@ -13,6 +13,9 @@ const { challenge } = require('./test-helpers');
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-verification-test-'));
 app.setPath('userData', testData);
 app.disableHardwareAcceleration();
+// The popup is the only window. Keep the test alive for the login assertions
+// after successful verification closes it.
+app.on('window-all-closed', () => {});
 const deadline = setTimeout(() => {
     console.error('Native verification test timed out');
     app.exit(1);
@@ -92,7 +95,17 @@ app.whenReady().then(async () => {
     fs.writeFileSync(screenshot, (await win.webContents.capturePage()).toPNG());
     await win.webContents.executeJavaScript("window._pxOnCaptchaSuccess(false)");
     assert.equal(win.isDestroyed(), false);
-    await win.webContents.executeJavaScript("document.getElementById('fixture-verify').click()");
+    // Clicking closes the popup. Dispatch a real click from the main process
+    // so the test never waits on a reply from a frame being destroyed.
+    const point = await win.webContents.executeJavaScript(`(() => {
+        const rect = document.getElementById('fixture-verify').getBoundingClientRect();
+        return { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) };
+    })()`);
+    win.focus();
+    win.webContents.focus();
+    for (const type of ['mouseDown', 'mouseUp']) {
+        win.webContents.sendInputEvent({ type, ...point, button: 'left', clickCount: 1 });
+    }
     const result = await login;
     assert.equal(result.success, true);
     assert.equal(requests.length, 2);
