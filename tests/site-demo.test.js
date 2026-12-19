@@ -15,6 +15,7 @@ async function setup(t, reduced = false) {
     const messages = [];
     w.postMessage = (data, origin) => messages.push({ data, origin });
     let time = 1000, forbidden = 0, draws = 0;
+    w.Date.now = () => time;
     Object.defineProperty(w.performance, 'now', { value: () => time });
     const frames = new Map(); let id = 0;
     w.requestAnimationFrame = callback => { frames.set(++id, callback); return id; };
@@ -86,7 +87,7 @@ test('New Home is the demo default and Settings can switch both ways', async t =
 
 test('sample stations, library filtering, search and reset work without services', async t => {
     const s = await setup(t), d = s.document;
-    assert.equal(d.querySelectorAll('#radio-home .radio-tile').length, 5);
+    assert.equal(d.querySelectorAll('#radio-home .radio-tile').length, 6);
     d.querySelector('#radio-home [data-id="focus"] .radio-start').click();
     assert.equal(s.state.stationName, 'Focus Radio');
     assert.equal(s.state.track, 'Quiet Current');
@@ -109,8 +110,8 @@ test('sample stations, library filtering, search and reset work without services
     assert.ok(d.querySelector('[data-theme]'), 'A late search result cannot replace the page after navigation');
     d.getElementById('demo-reset').click();
     assert.equal(s.app.currentPage, 'home');
-    assert.equal(s.app.stations.length, 6);
-    assert.equal(s.app.currentTheme, 'midnight');
+    assert.equal(s.app.stations.length, 7);
+    assert.equal(s.app.currentTheme, 'adaptivePlus');
     assert.equal(s.app.currentEffect, 'waves');
     assert.equal(s.forbidden(), 0);
 });
@@ -119,7 +120,7 @@ test('the demo publishes its applied accent for every theme, including Adaptive 
     const s = await setup(t), d = s.document;
     const themeMessages = () => s.messages.filter(message => message.data.type === 'panedora-demo-theme');
     const accent = () => s.w.getComputedStyle(d.documentElement).getPropertyValue('--accent').trim();
-    assert.equal(themeMessages().at(-1).data.accent, '#7c5bf5');
+    assert.equal(themeMessages().at(-1).data.accent, accent());
     s.api.renderPage('settings');
     for (const theme of Object.keys(s.api.THEMES)) {
         d.querySelector(`[data-theme="${theme}"]`).click(); await tick();
@@ -131,7 +132,7 @@ test('the demo publishes its applied accent for every theme, including Adaptive 
     d.querySelector('[data-effect="static"]').click(); await tick();
     assert.equal(themeMessages().length, count, 'Unchanged accents do not send repeated updates');
     d.getElementById('demo-reset').click(); await tick();
-    assert.equal(themeMessages().at(-1).data.accent, '#7c5bf5');
+    assert.equal(themeMessages().at(-1).data.accent, accent());
     assert.equal(s.forbidden(), 0);
 });
 
@@ -139,7 +140,7 @@ test('each search result starts that exact sample song once, with mouse or keybo
     const s = await setup(t), d = s.document;
     s.api.renderPage('search');
     const titles = Array.from(d.querySelectorAll('#search-songs .track-row'), row => row.querySelector('.track-title').textContent);
-    assert.equal(titles.length, 18);
+    assert.equal(titles.length, 21);
     for (const [index, title] of titles.entries()) {
         const row = d.querySelectorAll('#search-songs .track-row')[index];
         const generation = s.state.playbackGeneration;
@@ -337,7 +338,7 @@ test('the sample editor separates Save from play and keeps draft changes local',
     assert.equal((await content.getMix()).mode, 'pandora');
     assert.equal((await content.getMix()).presets.length, 0);
     assert.equal(s.state.isShuffle, false);
-    assert.equal(s.app.stations.length, 6);
+    assert.equal(s.app.stations.length, 7);
     assert.equal(s.forbidden(), 0);
 });
 
@@ -421,7 +422,7 @@ test('confirmed station removal immediately updates Library, Home, Search and th
     assert.equal(d.querySelector('#library-cards [data-id="evening-mix"]'), null);
     assert.equal(d.querySelector('#stations-list [data-id="evening-mix"]'), null);
     assert.equal(d.getElementById('library-filter').value, 'Radio');
-    assert.equal(d.querySelector('.library-count').textContent, '5 of 5 stations');
+    assert.equal(d.querySelector('.library-count').textContent, '6 of 6 stations');
     assert.equal(d.getElementById('main-scroll').scrollTop, 77);
     s.api.renderPage('home');
     assert.equal(d.querySelector('#radio-home [data-id="evening-mix"]'), null);
@@ -441,7 +442,7 @@ test('confirmed station removal immediately updates Library, Home, Search and th
     }
     d.getElementById('demo-reset').click();
     assert.ok(d.getElementById('radio-home'));
-    assert.equal(d.querySelectorAll('#stations-list .station-item:not(.special-action)').length, 6);
+    assert.equal(d.querySelectorAll('#stations-list .station-item:not(.special-action)').length, 7);
     assert.equal(s.forbidden(), 0);
 });
 
@@ -510,6 +511,179 @@ test('playback, seeking and thumbs change only the sample session', async t => {
     assert.equal(slider.value, '65');
     assert.equal(s.state.feedback, null);
     assert.deepEqual(Array.from(s.state.history), []);
+    assert.equal(s.forbidden(), 0);
+});
+
+const replayTitle = 'Replay current song';
+const previousTitle = 'Previous track';
+function checkBack(s, expected) {
+    const button = s.document.getElementById('prev-btn');
+    assert.equal(button.title, expected);
+    assert.equal(button.getAttribute('aria-label'), expected);
+    assert.equal(button.disabled, false);
+}
+
+test('only an actual skip enables Previous for ten seconds, including paused seeks', async t => {
+    const s = await setup(t), d = s.document, player = s.w.api.player;
+    const seek = seconds => s.api.seekToFraction(seconds / s.state.duration);
+    const first = s.state.trackToken;
+    const back = d.getElementById('prev-btn');
+    seek(0);
+    checkBack(s, replayTitle);
+    await player.pause();
+    d.getElementById('next-btn').click();
+    const second = s.state.trackToken;
+    assert.notEqual(first, second);
+    assert.equal(s.state.history.length, 1);
+    checkBack(s, previousTitle);
+    seek(9.999);
+    checkBack(s, previousTitle);
+    seek(10);
+    checkBack(s, replayTitle);
+    back.click();
+    assert.equal(s.state.time, 0);
+    checkBack(s, previousTitle);
+    s.advance(1499);
+    await player.prev();
+    assert.equal(s.state.trackToken, second, 'Replay and Previous share a cooldown');
+    s.advance(1);
+    back.click();
+    assert.equal(s.state.trackToken, first);
+    checkBack(s, replayTitle);
+    await player.next();
+    assert.equal(s.state.track, 'Last Train', 'A replay leaves the station cursor intact');
+    assert.equal(s.state.isPlaying, false);
+    await player.next({ natural: true });
+    checkBack(s, replayTitle);
+    await player.next();
+    await s.w.api.content.playItem({ type: 'station', id: 'focus' });
+    assert.ok(s.state.history.length);
+    checkBack(s, replayTitle);
+});
+
+test('Recent rows replay from Home and Now Playing, then return to station playback', async t => {
+    const s = await setup(t), d = s.document, player = s.w.api.player;
+    s.api.renderPage('nowplaying');
+    assert.match(d.querySelector('.np-history').textContent, /last 8 songs/);
+    s.api.renderPage('home');
+    await player.next();
+    const replay = d.querySelector('.radio-replay');
+    assert.equal(replay.title, 'Play After Hours');
+    replay.click();
+    await tick();
+    assert.equal(s.state.track, 'After Hours');
+    assert.ok(s.state.onDemand && s.state.catalogCanSkip);
+    checkBack(s, replayTitle);
+    s.api.renderPage('nowplaying');
+    const recent = d.querySelector('.history-item .history-title');
+    assert.equal(recent.textContent, 'City Lights');
+    s.advance(1499);
+    recent.click();
+    await tick();
+    assert.equal(s.state.track, 'After Hours', 'Recent replays share the same cooldown');
+    s.advance(1);
+    recent.click();
+    await tick();
+    assert.equal(s.state.track, 'City Lights');
+    await player.next();
+    assert.equal(s.state.track, 'Last Train');
+    assert.equal(s.state.onDemand, false);
+    checkBack(s, replayTitle);
+    assert.equal(s.forbidden(), 0);
+});
+
+test('Previous follows the saved Shuffle order and only visits songs still in Recent', async t => {
+    const s = await setup(t), { player, content } = s.w.api;
+    const ids = ['night-drive', 'evening-mix', 'focus', 'coastline'];
+    const name = 'Example';
+    await content.saveMix({ mode: 'custom', ids, presets: [{ name, ids }], activePreset: name });
+    await content.playShuffle();
+    checkBack(s, replayTitle);
+    const first = s.state.trackToken;
+    await player.next();
+    const second = s.state.trackToken;
+    await player.next();
+    await player.prev();
+    assert.equal(s.state.trackToken, second);
+    checkBack(s, previousTitle);
+    s.advance(1500);
+    await player.prev();
+    assert.equal(s.state.trackToken, first);
+    assert.equal(s.state.shuffleMix.name, name);
+    checkBack(s, replayTitle);
+    await player.next();
+    assert.equal(s.state.trackToken, 'night-drive-1', 'Shuffle continues with the next unused station');
+    for (let i = 0; i < 17; i++) await player.next();
+    assert.equal(s.state.history.length, 8);
+    let count = 0;
+    while (s.state.stationCanPrevious && count < 9) {
+        const tokens = s.state.history.map(row => row.trackToken);
+        s.advance(1500);
+        await player.prev();
+        assert.ok(tokens.includes(s.state.trackToken));
+        count++;
+    }
+    assert.ok(count >= 2 && count <= 8);
+    checkBack(s, replayTitle);
+});
+
+test('albums keep their ordered Previous action while single songs only have Replay', async t => {
+    const s = await setup(t), { player, content } = s.w.api;
+    await content.playItem({ type: 'album', stationIndex: 0 });
+    checkBack(s, replayTitle);
+    await player.next();
+    checkBack(s, previousTitle);
+    await player.prev();
+    assert.equal(s.state.track, 'After Hours');
+    await player.next();
+    assert.equal(s.state.track, 'City Lights');
+    checkBack(s, previousTitle);
+    await content.playItem({ type: 'song', id: 'coastline-1' });
+    checkBack(s, replayTitle);
+    assert.equal(s.state.track, 'Salt Air');
+});
+
+test('the shared snapshot follows the artwork, controls and volume, and Reset always starts at zero', async t => {
+    const s = await setup(t), d = s.document;
+    const palette = d.getElementById('kit-palette');
+    let published;
+    s.w.addEventListener('demo-playback', () => { published = s.w.demoSnapshot(); });
+    const checkTime = (seconds, label) => {
+        assert.equal(s.w.demoSnapshot().time, seconds);
+        assert.equal(d.getElementById('current-time').textContent, label);
+    };
+    checkTime(44, '0:44');
+    assert.equal(palette.getAttribute('aria-pressed'), 'true');
+    s.api.renderPage('settings');
+    palette.click();
+    assert.equal(s.app.currentTheme, 'midnight');
+    assert.equal(d.querySelector('[data-theme="midnight"]').getAttribute('aria-pressed'), 'true');
+    d.querySelector('[data-theme="adaptivePlus"]').click();
+    assert.equal(palette.getAttribute('aria-pressed'), 'true');
+    s.api.renderPage('home');
+    const initial = s.w.demoSnapshot();
+    assert.equal(initial.coverId, 0);
+    assert.equal(initial.coverPalette.length, 2);
+    await s.w.api.player.next();
+    assert.notEqual(published.coverId, initial.coverId);
+    assert.notDeepEqual(published.coverPalette, initial.coverPalette);
+    assert.equal(published.coverArt, 'https://panedora.app/assets/covers/cover-2.webp');
+    assert.equal(d.querySelector('.radio-cover img').src, published.coverArt);
+    await s.w.api.player.setVolume(43);
+    assert.equal(published.volume, 43);
+    assert.equal(d.getElementById('volume-slider').value, '43');
+    await s.w.api.player.pause();
+    assert.equal(published.isPlaying, false);
+    for (let i = 0; i < 2; i++) {
+        s.api.seekToFraction(.5);
+        assert.equal(published.time, published.duration / 2);
+        d.getElementById('demo-reset').click();
+        checkTime(0, '0:00');
+        assert.equal(published.volume, 65);
+        assert.equal(published.history.length, 0);
+        assert.equal(published.coverArt, initial.coverArt);
+        checkBack(s, replayTitle);
+    }
     assert.equal(s.forbidden(), 0);
 });
 
