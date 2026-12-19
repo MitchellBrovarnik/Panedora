@@ -45,3 +45,33 @@ test('missing or throwing api falls back to default', t => {
     assert.equal(isMac(throwing), false);
     throwing.close();
 });
+
+test('a delayed station list at startup leaves the open Windows tray settings intact', async t => {
+    const stations = Promise.withResolvers();
+    const events = {};
+    const window = load({
+        platform: 'win32', player: {}, content: {},
+        tray: { get: async () => ({ minimize: true, close: true, startHidden: true }) },
+        onState() {}, onSearchResults() {}, onMiniMode() {}, onError() {},
+        onLoginStatus(listener) { events.login = listener; },
+        onCollection(listener) { events.collection = listener; },
+        async init() {
+            events.login({ isLoggedIn: true });
+            events.collection(await stations.promise);
+            return { status: 'authenticated' };
+        }
+    });
+    t.after(() => window.close());
+    window.Element.prototype.getAnimations = () => [];
+    const ready = window.init();
+    await new Promise(resolve => setImmediate(resolve));
+    const { document } = window;
+    document.querySelector('[data-page="settings"]').click();
+    document.querySelector('[data-category="general"]').click();
+    await new Promise(resolve => setImmediate(resolve));
+    const inputs = document.querySelectorAll('#tray-options input');
+    assert.equal(inputs.length, 3);
+    stations.resolve([]);
+    await ready;
+    assert.equal(document.querySelector('#tray-options input'), inputs[0]);
+});

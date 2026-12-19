@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Run the actual renderer listeners with a small DOM/audio stand-in. These
 // checks verify playback ordering; native Electron fixtures cover real media.
-function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix, prepareReplay, replay } = {}) {
+function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix, prepareReplay, replay, now } = {}) {
     function element() {
         const listeners = new Map();
         const classes = new Set();
@@ -20,6 +20,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
             },
             addEventListener: (event, listener) => listeners.set(event, [...(listeners.get(event) || []), listener]),
             dispatch: event => { for (const listener of listeners.get(event) || []) listener(); },
+            click() { if (!this.disabled) this.dispatch('click'); },
             setAttribute(name, value) { this[name] = value; },
             getAttribute(name) { return this[name]; }
         };
@@ -96,11 +97,12 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
         reportPlayback: value => discordReports.push(value)
     };
     const source = fs.readFileSync(path.join(__dirname, '..', 'components.js'), 'utf8') + '\n' +
-        fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8') + '\ninitEventListeners(); initAPIListeners(); window.testState = AppState;' +
+        fs.readFileSync(path.join(__dirname, '..', 'renderer.js'), 'utf8') + '\ninitEventListeners(); initAPIListeners(); window.testState = AppState; window.replayRecent = replayRecent;' +
         (volume === undefined ? '' : `\napplyVolume(${volume});`);
     testWindow.api = api;
     vm.runInNewContext(source, {
         document, window: testWindow,
+        ...(now && { Date: class extends Date { static now() { return now(); } } }),
         navigator: { mediaSession: { setActionHandler: (action, handler) => mediaActions.set(action, handler) } },
         MediaMetadata: class {}, requestAnimationFrame: callback => callback(),
         setTimeout: (callback, delay) => { const timer = { callback, delay }; timers.add(timer); return timer; },
@@ -109,7 +111,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
     const state = (value = {}) => onState({ audioURL: 'https://fixture.invalid/buffer.wav', trackToken: 'saved-track', playbackGeneration: 1, isPlaying: false, ...value });
     testWindow.testState.isLoggedIn = true;
     return {
-        state, trayReports, node: document.getElementById,
+        state, trayReports, node: document.getElementById, replayRecent: testWindow.replayRecent,
         mini: () => onMiniMode({ isMini: true }),
         action: name => mediaActions.get(name)(),
         get audio() { return audio; },
@@ -420,11 +422,53 @@ test('successful playback and explicit station changes each reset the recovery b
     }
 });
 
+test('Replay shares a 1.5-second cooldown across the footer, Classic and media keys without throttling Next', () => {
+    let now = 10000;
+    const s = setup({ now: () => now });
+    s.state({ isPlaying: true, canRestart: true });
+    s.audio.currentTime = 15;
+    s.node('classic-prev').click();
+    assert.equal(s.audio.currentTime, 0);
+    s.audio.currentTime = .25;
+    s.node('prev-btn').click();
+    assert.equal(s.audio.currentTime, .25);
+    s.node('next-btn').click();
+    assert.equal(s.nextRequests.length, 1);
+    now += 1499;
+    s.action('previoustrack');
+    assert.equal(s.audio.currentTime, .25);
+    now++;
+    s.node('prev-btn').click();
+    assert.equal(s.audio.currentTime, 0, 'suppressed requests do not prolong the cooldown');
+});
+
+test('Recently Played shares the back cooldown and an unavailable button does not start it', async () => {
+    let now = 0;
+    const attempts = [];
+    const s = setup({ now: () => now, prepareReplay: async token => { attempts.push(token); return null; } });
+    s.state({ isPlaying: true, canRestart: false });
+    s.action('previoustrack');
+    const entry = { trackToken: 'recent-song', replay: 'station' };
+    await s.replayRecent(entry);
+    assert.deepEqual(attempts, ['recent-song']);
+    s.state({ isPlaying: true, canRestart: true });
+    s.audio.currentTime = 25;
+    now = 1499;
+    s.node('prev-btn').click();
+    assert.equal(s.audio.currentTime, 25);
+    now++;
+    s.node('prev-btn').click();
+    assert.equal(s.audio.currentTime, 0);
+    await s.replayRecent(entry);
+    assert.deepEqual(attempts, ['recent-song']);
+});
+
 test('station and Shuffle Previous use the displayed action and the existing radio replay path', async () => {
     for (const isShuffle of [false, true]) {
         const attempts = [];
         let release;
-        const s = setup({ prepareReplay: (token, expected) => {
+        let now = 10000;
+        const s = setup({ now: () => now, prepareReplay: (token, expected) => {
             attempts.push({ token, ...expected });
             return new Promise(resolve => { release = resolve; });
         } });
@@ -449,6 +493,10 @@ test('station and Shuffle Previous use the displayed action and the existing rad
         assert.equal(s.audio.currentTime, 0);
         check('Previous track');
         assert.deepEqual(s.trayReports.map(r => r.previous), [true, false, true]);
+        now += 1499;
+        classic.click();
+        assert.equal(attempts.length, 0, 'switching from Replay to Previous shares the cooldown');
+        now++;
         s.audio.currentTime = 4;
         s.action('previoustrack');
         button.dispatch('click');
@@ -490,7 +538,8 @@ test('a failed station Previous preserves playback and respects restart restrict
 });
 
 test('the footer and classic mini player follow the same 10-second album window', () => {
-    const s = setup();
+    let now = 10000;
+    const s = setup({ now: () => now });
     s.state({ isPlaying: true, canRestart: true });
     const button = s.node('prev-btn');
     const classic = s.node('classic-prev');
@@ -522,14 +571,26 @@ test('the footer and classic mini player follow the same 10-second album window'
     s.audio.dispatch('timeupdate');
     check('Replay current song');
     assert.equal(button.innerHTML, replayIcon);
+    now += 10000;
     button.dispatch('click');
     assert.equal(s.audio.currentTime, 0);
     assert.equal(s.previousRequests.length, 0);
     check('Previous track');
+    s.action('previoustrack');
+    assert.equal(s.previousRequests.length, 0, 'an immediate second press cannot request a different track');
+    now += 1500;
     s.audio.currentTime = 8;
     s.action('previoustrack');
     assert.equal(s.previousRequests.length, 1);
     assert.equal(s.previousRequests[0].trackToken, 'saved-track');
+    s.state({ ...album, catalogCanPrevious: true, trackToken: 'earlier', playbackGeneration: 2 });
+    now += 1499;
+    classic.click();
+    assert.equal(s.previousRequests.length, 1, 'the track change does not reset the cooldown');
+    now++;
+    button.click();
+    assert.equal(s.previousRequests.length, 2);
+    assert.equal(s.previousRequests[1].trackToken, 'earlier');
 });
 
 test('album tray reports follow the displayed action without sending every time update', () => {

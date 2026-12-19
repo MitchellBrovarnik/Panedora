@@ -29,7 +29,7 @@ const { createLyricsLookup } = require('./lyrics');
 const { KeyboardShortcuts } = require('./keyboard-shortcuts');
 const { PandoraVerification } = require('./pandora-verification');
 const verification = new PandoraVerification();
-const { UpdateChecker, DOWNLOAD_URL } = require('./update-checker');
+const { UpdateChecker, DOWNLOAD_URL, parseVersion } = require('./update-checker');
 const { DiscordPresence } = require('./discord-presence');
 const { SongNotifications, canShowSongNotification } = require('./song-notifications');
 const { Diagnostics } = require('./diagnostics');
@@ -1933,8 +1933,11 @@ ipcMain.handle('DISCORD:PLAYBACK', (event, report) => {
 // install gets a baseline immediately. Upgrades wait for the visible player.
 function prepareWhatsNew() {
     if (!app.isPackaged) return { version: null, pending: process.argv.includes('--preview-whats-new') };
-    const version = app.getVersion();
-    if (version !== WHATS_NEW_RELEASE_VERSION) return null;
+    // Stable patches share the original announcement, including its dismissal marker and notes.
+    const version = WHATS_NEW_RELEASE_VERSION;
+    const [major, minor] = parseVersion(version).parts;
+    const installed = parseVersion(app.getVersion());
+    if (!installed || installed.prerelease || installed.parts[0] !== major || installed.parts[1] !== minor) return null;
     if (!config.hasProfile()) {
         config.setWhatsNewVersion(version);
         return { version, pending: false };
@@ -1950,7 +1953,7 @@ ipcMain.handle('APP:WHATS_NEW_SHOWN', event => {
 
 ipcMain.handle('APP:RELEASE_NOTES', async event => {
     if (!isAppRenderer(event) || !whatsNew) return false;
-    // Only the installed build supplies the tag. Source previews have no release yet.
+    // Link to the highlights being shown, even when this build is a later patch.
     const tag = whatsNew.version ? '/tag/v' + encodeURIComponent(whatsNew.version) : '';
     try {
         await shell.openExternal('https://github.com/MitchellBrovarnik/Panedora/releases' + tag);

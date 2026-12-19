@@ -13,9 +13,10 @@ const { app, BrowserWindow, session, screen, powerMonitor, globalShortcut } = re
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-player-test-'));
 app.setPath('userData', testData);
 app.disableHardwareAcceleration();
-// Exercise the v2.0.0 highlights and the update checker with intercepted network fixtures.
+// Exercise the original 2.0 highlights on a patch upgrade with intercepted network fixtures.
+const highlightsVersion = '2.0.0';
 Object.defineProperty(app, 'isPackaged', { value: true });
-Object.defineProperty(app, 'getVersion', { value: () => '2.0.0' });
+Object.defineProperty(app, 'getVersion', { value: () => '2.0.1' });
 // Allow the interactive website demo, window movement, artwork deadlines and Discord rate limits;
 // each individual waitFor check still has its own short timeout.
 const deadline = setTimeout(() => { console.error('Native player test timed out'); app.exit(1); }, 180000);
@@ -1262,8 +1263,8 @@ app.whenReady().then(async () => {
     assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
     await waitFor(() => run('AppState.stations.length === 2'), 'station collection');
     await waitFor(() => run("document.getElementById('whats-new').open"), 'first sign-in after an upgrade');
-    assert.equal(await run("document.querySelector('.release-version').textContent"), 'v' + app.getVersion());
-    assert.notEqual(require('../config').getWhatsNewVersion(), app.getVersion());
+    assert.equal(await run("document.querySelector('.release-version').textContent"), 'v' + highlightsVersion);
+    assert.notEqual(require('../config').getWhatsNewVersion(), highlightsVersion);
     await capture('whats-new');
     await run("document.getElementById('try-new-home').click()");
     await waitFor(() => run("!document.getElementById('whats-new').open && !!document.getElementById('exit-home-preview')"), 'temporary Home after upgrade');
@@ -1278,9 +1279,9 @@ app.whenReady().then(async () => {
     await run("document.getElementById('try-new-home').click()");
     await run("document.getElementById('exit-home-preview').click()");
     assert.equal(await run("document.getElementById('whats-new').open"), true);
-    assert.notEqual(require('../config').getWhatsNewVersion(), app.getVersion());
+    assert.notEqual(require('../config').getWhatsNewVersion(), highlightsVersion);
     await run("document.querySelector('#whats-new .release-done').click()");
-    await waitFor(() => require('../config').getWhatsNewVersion() === app.getVersion(), 'Got it records the installed version');
+    await waitFor(() => require('../config').getWhatsNewVersion() === highlightsVersion, 'Got it records the announcement version');
     assert.equal(await run("document.getElementById('whats-new').open"), false);
     // The empty test profile emits a startup sign-in toast before fixture login.
     await run("document.querySelectorAll('.error-toast').forEach(toast => toast.remove())");
@@ -2468,6 +2469,8 @@ x11.XCloseDisplay(display)
         const button = document.getElementById(id);
         return button.title === '${label}' && button.getAttribute('aria-label') === '${label}' && !button.disabled;
     })`);
+    const waitForBackControl = () => waitFor(() => run(
+        "Date.now() - _cooldowns.prev >= COOLDOWN_MS"), 'Replay / Previous cooldown');
     // A station uses recent replay rights, even without Premium catalog IDs.
     stressTracks = tracks.map((song, i) => ({ ...song, trackToken: 'radio-back-' + i,
         rights: i === 2 ? [] : ['allowReplay'] }));
@@ -2484,6 +2487,9 @@ x11.XCloseDisplay(display)
     await waitFor(() => backControlIs('Replay current song'), 'station controls switch to Replay after ten seconds');
     await run("document.getElementById('prev-btn').click()");
     assert.ok(await backControlIs('Previous track'), 'Restart restores station Previous');
+    await run("document.getElementById('classic-prev').click()");
+    await waitForBackControl();
+    assert.ok(await playingRadio(1), 'A rapid second press cannot skip back after Replay');
     await run("document.getElementById('prev-btn').click()");
     await waitFor(() => playingRadio(0), 'Previous plays the prior station song');
     await run('nextPlayerTrack()');
@@ -2530,6 +2536,7 @@ x11.XCloseDisplay(display)
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'album finishes');
     assert.ok(await backControlIs('Replay current song'));
+    await waitForBackControl();
     await run("document.getElementById('prev-btn').click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1 && document.querySelector('audio').currentTime < 5"), 'Replay restarts the final recording, not track one');
     assert.ok(await backControlIs('Previous track'));

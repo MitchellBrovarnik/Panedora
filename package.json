@@ -1,6 +1,6 @@
 {
     "name": "panedora",
-    "version": "2.0.0",
+    "version": "2.0.1",
     "description": "Panedora",
     "repository": "github:MitchellBrovarnik/Panedora",
     "main": "main.js",
