@@ -924,13 +924,16 @@ async function editLocalMix(fresh = false) {
         removedPresets.push(presets[index].name);
         presets.splice(index, 1);
         listPresets();
-        // Keep the active mix when deleting another one. Removing the active
-        // mix must still allow Save without creating a new, empty mix.
-        const active = presets.find(item => item.name === selectedMixName(savedMix));
-        picker.value = active?.name || '';
-        select.value = active ? 'custom' : 'pandora';
+        // Keep the saved selection if possible. Otherwise move to the next
+        // playable mix, or the preceding one when removing from the end.
+        const active = selectedMixName(savedMix);
+        const playable = preset => preset.ids.some(id => editable.has(id));
+        const next = presets.find(item => item.name === active && playable(item))
+            || presets.slice(index).find(playable) || presets.findLast(playable)
+            || presets[index] || presets.at(-1);
+        picker.value = next?.name || '';
+        select.value = next ? 'custom' : 'pandora';
         picker.onchange();
-        status.textContent = active ? 'Save to confirm removal.' : 'Save to remove this mix and use Pandora Shuffle.';
     };
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
     let pendingImport = null;
@@ -963,7 +966,12 @@ async function editLocalMix(fresh = false) {
             else if (!ids.length) issue = 'Select at least one station to save.';
             else issue = conflict(title, ids);
         }
-        status.textContent = issue || (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
+        if (issue) status.textContent = issue;
+        else if (removedPresets.length) {
+            const count = removedPresets.length === 1 ? '1 mix' : removedPresets.length + ' mixes';
+            const next = custom ? '“' + title + '”' : 'Pandora Shuffle';
+            status.textContent = 'Save to remove ' + count + ' and use ' + next + '.';
+        } else status.textContent = (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
         find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
         return !issue;
     }

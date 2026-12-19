@@ -2613,8 +2613,12 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("document.querySelectorAll('#search-songs .track-row').length === 2 && !!document.getElementById('artist-radio')"), 'artist catalog');
     await waitFor(() => run("Array.from(document.querySelectorAll('#search-songs img, #search-albums img')).every(image => image.complete && image.naturalWidth > 0 && image.currentSrc.startsWith('https://content-images.p-cdn.com/'))"),
         'artist song and album covers load before selecting a recording');
+    await run("document.querySelectorAll('#search-songs .queue-add')[1].click()");
+    await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:102'"), 'queue live version before playing it directly');
     await run("document.querySelectorAll('#search-songs .track-row')[1].click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio')?.currentTime > 0.1"), 'chosen recording plays real audio');
+    assert.equal(await run("AppState.playerState.queue.length"), 0, 'Playing the Search row consumes its queued copy');
+    assert.equal(await run("document.querySelectorAll('#search-songs .queue-add')[1].getAttribute('aria-pressed')"), 'false');
     assert.equal(await run("document.getElementById('next-btn').disabled"), true, 'Single selection has no next track');
     await run("document.querySelector('audio').currentTime = 12; document.querySelector('audio').pause()");
     await waitFor(() => calls.some(c => c.path === '/api/v1/action/pause' && c.body.elapsedTime >= 12), 'catalog pause reports the actual position');

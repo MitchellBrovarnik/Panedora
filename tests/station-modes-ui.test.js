@@ -1385,6 +1385,83 @@ test('new custom mixes need a name and stations, and removing the last mix never
     assert.equal(saved.presets.length, 0);
 });
 
+test('removing consecutive mixes keeps Custom open and stages the whole batch until Save', async t => {
+    const { window, choose, node } = radioHome(t);
+    const presets = [
+        { name: 'Morning', ids: ['station-1'] },
+        { name: 'Work', ids: ['station-2'] },
+        { name: 'Evening', ids: ['station-3'], tuneMode: 'Discovery', smart: { avoidRecent: true } }
+    ];
+    const saved = { mode: 'custom', ids: presets[1].ids, activePreset: 'Work', presets };
+    const saves = [];
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saves.push(structuredClone(draft)); return true; };
+    const open = async () => {
+        choose('.radio-edit').click();
+        await tick();
+        assert.equal(choose('.mix-presets select').value, 'Work');
+    };
+    const remove = expected => {
+        node('mix-delete').click();
+        assert.equal(choose('#mix-editor select').value, 'custom');
+        assert.equal(choose('#mix-editor section').hidden, false);
+        assert.equal(choose('.mix-presets select').value, expected.name);
+        assert.equal(choose('.mix-presets input').value, expected.name);
+        assert.equal(choose('.mix-options input:checked').value, expected.ids[0]);
+        assert.equal(node('mix-tune').value, expected.tuneMode || '');
+        assert.equal(node('mix-recent').checked, !!expected.smart?.avoidRecent);
+        assert.equal(node('mix-delete').disabled, false);
+        assert.equal(node('mix-save').disabled, false);
+    };
+    await open();
+    remove(presets[2]);
+    remove(presets[0]);
+    assert.match(choose('#mix-editor [role=status]').textContent, /remove 2 mixes and use “Morning”/);
+    node('mix-cancel').click();
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+    assert.equal(saves.length, 0);
+    await open();
+    remove(presets[2]);
+    remove(presets[0]);
+    node('mix-save').click();
+    await tick();
+    assert.equal(saves.length, 1);
+    assert.deepEqual(saves[0].removedPresets, ['Work', 'Evening']);
+    assert.equal(saves[0].activePreset, 'Morning');
+    assert.deepEqual(saves[0].presets.map(item => item.name), ['Morning']);
+});
+
+test('deleting from Pandora Shuffle keeps the picker available through the last local mix', async t => {
+    const { window, choose, node } = radioHome(t);
+    const presets = [
+        { name: 'First', ids: ['station-1'] },
+        { name: 'Missing', ids: ['unavailable'] },
+        { name: 'Last', ids: ['station-2'] }
+    ];
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], presets });
+    choose('.radio-edit').click();
+    await tick();
+    const source = choose('#mix-editor select');
+    const picker = choose('.mix-presets select');
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    picker.value = 'First';
+    picker.dispatchEvent(new window.Event('change'));
+    node('mix-delete').click();
+    assert.equal(source.value, 'custom');
+    assert.equal(picker.value, 'Last', 'prefer a mix with playable stations');
+    assert.equal(node('mix-save').disabled, false);
+    node('mix-delete').click();
+    assert.equal(source.value, 'custom');
+    assert.equal(picker.value, 'Missing');
+    assert.equal(node('mix-save').disabled, true);
+    assert.match(choose('#mix-editor [role=status]').textContent, /Select at least one station/);
+    node('mix-delete').click();
+    assert.equal(source.value, 'pandora');
+    assert.equal(node('mix-save').disabled, false);
+    assert.match(choose('#mix-editor [role=status]').textContent, /use Pandora Shuffle/);
+});
+
 test('renaming replaces the selected mix and keeps its chosen Home shortcut', async t => {
     const { window, choose, node } = radioHome(t);
     const ids = ['station-1'];

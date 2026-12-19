@@ -2989,6 +2989,51 @@ test('the playback source follows the selected recording even after the queue em
     assert.equal(source(), null);
 });
 
+test('playing a queued recording directly consumes only its row and preserves the remaining order', async () => {
+    const s = catalogPlayer();
+    for (const id of ['TR:31', 'TR:21', 'TR:32']) editQueue(s, 'add', id);
+    await s.select('album:AL:1');
+    assert.equal(s.getCurrentState().queue.length, 3, 'Starting an album is not a direct track selection');
+    await s.select('catalog-track:TR:21');
+    assert.equal(s.getCurrentState().onDemandSource, 'song');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:31', 'TR:32']);
+    for (const id of ['TR:31', 'TR:32']) {
+        await s.command('next', { ...s.position(180), natural: true });
+        assert.equal(s.getCurrentState().trackToken, id);
+    }
+    assert.equal(s.getCurrentState().catalogCanSkip, false, 'A direct selection replaces the album bookmark');
+});
+
+test('a failed direct selection keeps the queued recording, while deliberately queuing it again still works', async () => {
+    const s = catalogPlayer();
+    editQueue(s, 'add', 'TR:21');
+    const start = s.api.catalog.start;
+    s.api.catalog.start = async () => { throw new Error('Unavailable'); };
+    assert.equal((await s.select('catalog-track:TR:21')).success, false);
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:21');
+    s.api.catalog.start = start;
+    await s.select('catalog-track:TR:21');
+    assert.equal(s.getCurrentState().queue.length, 0);
+    assert.equal(editQueue(s, 'add', 'TR:21'), true);
+    await s.command('pause', s.position(12));
+    await s.command('play');
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:21');
+});
+
+test('a pending direct selection cannot consume a later addition of the same recording', async () => {
+    const s = catalogPlayer();
+    editQueue(s, 'add', 'TR:21');
+    const select = s.api.catalog.selection;
+    let release;
+    s.api.catalog.selection = id => new Promise(resolve => { release = () => resolve(select(id)); });
+    const pending = s.select('catalog-track:TR:21');
+    assert.equal(editQueue(s, 'remove', 'TR:21'), true);
+    assert.equal(editQueue(s, 'add', 'TR:21'), true);
+    release();
+    assert.equal((await pending).success, true);
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:21');
+});
+
 test('Premium queue edits keep playback intact and advance once per natural end before after-playback', async () => {
     const s = catalogPlayer();
     const queue = (action, id) => s.handlers.get('CONTENT:QUEUE')({ sender: s.window.webContents }, action, { id, title: id });

@@ -969,7 +969,11 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
     const initialGeneration = playbackGeneration;
     const initialPause = pauseRevision;
     let requestedSelection;
+    let queueItem;
     if (action === 'select') {
+        // Direct song choices consume the matching row without taking on queue playback
+        // semantics. Capture it before lookup so removing and re-adding it wins.
+        queueItem = queued?.item ?? songQueue.find(item => item.id === id);
         const selected = () => requestRevision === selectionRevision &&
             (!queued || (playbackGeneration === initialGeneration && pauseRevision === initialPause));
         try {
@@ -1078,7 +1082,10 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
         const returnStation = previous?.returnStation || (currentStation && {
             id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation), mix: activeMix
         });
-        if (queued && songQueue.includes(queued.item)) songQueue.splice(songQueue.indexOf(queued.item), 1);
+        if (queueItem) {
+            const index = songQueue.indexOf(queueItem);
+            if (index >= 0) songQueue.splice(index, 1);
+        }
         // The queue is already shorter here. Keep the playing source across
         // pause and refresh, and restore the album label with its next track.
         let source = previous?.source;
