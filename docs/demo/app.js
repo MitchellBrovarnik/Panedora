@@ -1809,13 +1809,16 @@ async function editLocalMix(fresh = false) {
         removedPresets.push(presets[index].name);
         presets.splice(index, 1);
         listPresets();
-        // Keep the active mix when deleting another one. Removing the active
-        // mix must still allow Save without creating a new, empty mix.
-        const active = presets.find(item => item.name === selectedMixName(savedMix));
-        picker.value = active?.name || '';
-        select.value = active ? 'custom' : 'pandora';
+        // Keep the saved selection if possible. Otherwise move to the next
+        // playable mix, or the preceding one when removing from the end.
+        const active = selectedMixName(savedMix);
+        const playable = preset => preset.ids.some(id => editable.has(id));
+        const next = presets.find(item => item.name === active && playable(item))
+            || presets.slice(index).find(playable) || presets.findLast(playable)
+            || presets[index] || presets.at(-1);
+        picker.value = next?.name || '';
+        select.value = next ? 'custom' : 'pandora';
         picker.onchange();
-        status.textContent = active ? 'Save to confirm removal.' : 'Save to remove this mix and use Sample Shuffle.';
     };
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
     let pendingImport = null;
@@ -1848,7 +1851,12 @@ async function editLocalMix(fresh = false) {
             else if (!ids.length) issue = 'Select at least one station to save.';
             else issue = conflict(title, ids);
         }
-        status.textContent = issue || (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
+        if (issue) status.textContent = issue;
+        else if (removedPresets.length) {
+            const count = removedPresets.length === 1 ? '1 mix' : removedPresets.length + ' mixes';
+            const next = custom ? '“' + title + '”' : 'Sample Shuffle';
+            status.textContent = 'Save to remove ' + count + ' and use ' + next + '.';
+        } else status.textContent = (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
         find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
         return !issue;
     }
@@ -6064,6 +6072,38 @@ window.RadioHome = (() => {
         return { name, members, local };
     }
 
+    function mixCovers(members, order, limit) {
+        const upcoming = order?.map(id => members.find(s => idOf(s) === String(id))).filter(Boolean);
+        return (upcoming?.length ? upcoming : members).slice(0, limit).map(s => s.image);
+    }
+
+    // Change the artwork in place so an open picker, keyboard focus and the
+    // vinyl's hover animation all survive a station change.
+    function updateCovers(target, urls, rotating) {
+        const key = JSON.stringify(urls);
+        if (target.artKey === key) return;
+        target.artKey = key;
+        if (target.nextElementSibling?.classList.contains('radio-outgoing')) target.nextElementSibling.remove();
+        const images = urls.map(url => image(url));
+        if (rotating && images.length && target.firstElementChild && target.animate &&
+            !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            const outgoing = document.createElement('span');
+            outgoing.className = target.classList.contains('radio-cover') ? 'radio-collage' : 'radio-portraits';
+            outgoing.classList.add('radio-outgoing');
+            outgoing.append(...target.children);
+            target.after(outgoing);
+            // A stalled image must not leave the previous station on screen.
+            const ready = Promise.allSettled(images.map(img => img.decode()));
+            Promise.race([ready, new Promise(resolve => setTimeout(resolve, 600))]).then(() => {
+                if (!outgoing.isConnected) return;
+                const fade = outgoing.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: 'ease-out' });
+                fade.onfinish = () => outgoing.remove();
+            });
+        }
+        if (images.length) target.replaceChildren(...images);
+        else target.innerHTML = icon('shuffle');
+    }
+
     function mount() {
         DOM.pageContent.innerHTML = `<div id="radio-home">
             <div class="radio-left">
@@ -6217,7 +6257,17 @@ window.RadioHome = (() => {
         dialog.showModal();
     }
 
-    function drawMix(home, state, mix) {
+    function isPlayingMix(settings, state) {
+        if (!state.isShuffle) return false;
+        if (settings.mode === 'pandora') return !state.shuffleMix;
+        const mix = state.shuffleMix;
+        return !!mix && (mix.name === undefined || mix.name === settings.activePreset) &&
+            (mix.tuneMode ?? null) === (settings.tuneMode ?? null) &&
+            ['avoidRecent', 'preferUnrated', 'preload'].every(key => !!mix.smart?.[key] === !!settings.smart?.[key]) &&
+            mix.all === (settings.mode === 'all') && JSON.stringify(mix.ids) === JSON.stringify(settings.ids);
+    }
+
+    function drawMix(home, mix, same) {
         const settings = home.mix;
         const source = home.querySelector('.radio-source');
         const { local, members } = mix;
@@ -6229,28 +6279,18 @@ window.RadioHome = (() => {
         for (const item of visible) options.push(['preset:' + item.name, item.name]);
         if (presets.length > shortcutLimit && shortcutsKey) options.push(['choose', 'Choose mixes…']);
         options.push(['edit', 'Edit mixes…']);
-        source.innerHTML = `<div class="radio-stack"></div>
+        source.innerHTML = `<div class="radio-stack-frame"><div class="radio-stack radio-portraits"></div></div>
             <div class="radio-choose">
                 ${themedPicker('radio-mix', 'Shuffle mix', options, 'radio-mix-picker')}
                 <small></small>
             </div>
             <button class="radio-play-mix">${icon('play')}</button>`;
-        const stack = source.querySelector('.radio-stack');
-        for (const station of members.slice(0, 3)) stack.append(image(station.image));
-        if (!stack.childElementCount) stack.innerHTML = icon('shuffle');
         const tuneName = settings.tuneMode === 'Artist Only' && !premium ? 'My Station (Artist Only saved)' : settings.tuneMode;
         source.querySelector('small').textContent = count
             ? count + (count === 1 ? ' station' : ' stations') + (local ? ' · ' + (tuneName || 'Local') : '')
             : local ? 'Local mix' : 'All sample stations';
 
         const play = source.querySelector('.radio-play-mix');
-        const same = state.isShuffle && (local ? state.shuffleMix &&
-            (state.shuffleMix.name === undefined || state.shuffleMix.name === settings.activePreset) &&
-            (state.shuffleMix.tuneMode ?? null) === (settings.tuneMode ?? null) &&
-            ['avoidRecent', 'preferUnrated', 'preload'].every(key =>
-                !!state.shuffleMix.smart?.[key] === !!settings.smart?.[key]) &&
-            state.shuffleMix.all === (settings.mode === 'all') &&
-            JSON.stringify(state.shuffleMix.ids) === JSON.stringify(settings.ids) : !state.shuffleMix);
         play.title = same ? 'New local mix' : 'Play ' + mix.name;
         play.setAttribute('aria-label', play.title);
         if (same) play.innerHTML = icon('plus');
@@ -6297,7 +6337,7 @@ window.RadioHome = (() => {
             document.getElementById('main-scroll').getBoundingClientRect()), mix.name);
     }
 
-    function drawFeature(home, state, { station, covers, title, localMix, artist, origin }) {
+    function drawFeature(home, state, { station, title, localMix, artist, origin }) {
         const feature = home.querySelector('.radio-feature');
         const active = !!(state.stationId || state.onDemand);
         const lastMix = !active && state.isShuffle;
@@ -6309,7 +6349,7 @@ window.RadioHome = (() => {
                 ${localMix ? '<span class="radio-badge">Local Shuffle</span>' : ''}</div>
             <div class="radio-art">
                 <button class="radio-sleeve" title="${hint}" aria-label="${hint}">
-                    <span class="vinyl"></span><span class="radio-cover"></span>
+                    <span class="vinyl"></span><span class="radio-cover radio-collage"></span>
                     <span class="radio-hint">${icon(active ? 'open' : 'play')}</span>
                 </button>
             </div>
@@ -6324,12 +6364,6 @@ window.RadioHome = (() => {
         if (station) addPin(feature.querySelector('.radio-line'), station);
         feature.querySelector('.radio-sleeve').onclick = feature.querySelector('.radio-action').onclick =
             lastMix ? () => playLastMix(feature) : action;
-        const cover = feature.querySelector('.radio-cover');
-        if (!covers.length && state.isShuffle) cover.innerHTML = icon('shuffle');
-        else {
-            const art = covers.length >= 4 ? covers.slice(0, 4) : [covers[0] || 'assets/icon.png'];
-            for (const url of art) cover.append(image(url));
-        }
     }
 
     async function playLastMix(feature) {
@@ -6408,14 +6442,17 @@ window.RadioHome = (() => {
         const artist = state.onDemand ? state.artist || '' : '';
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
             : state.onDemandSource === 'album' ? 'Album' : 'On demand';
-        const covers = playingMix ? playingMix.members.slice(0, 4).map(s => s.image)
-            : [state.onDemand ? state.coverArt : current?.image];
+        const order = playingMix?.local && !resting ? state.shuffleMix?.stationOrder : undefined;
+        const covers = playingMix ? mixCovers(playingMix.members, order,
+            playingMix.local || playingMix.members.length >= 4 ? 4 : 1)
+            : [(state.onDemand ? state.coverArt : current?.image) || 'assets/icon.png'];
         const featureKey = JSON.stringify([!!state.onDemand, state.stationId && !state.isShuffle, current && idOf(current),
-            title, covers, playingMix?.local, artist, origin]);
+            title, !!resting, playingMix?.local, artist, origin]);
         if (home.featureKey !== featureKey) {
             home.featureKey = featureKey;
-            drawFeature(home, state, { station: current, covers, title, localMix: playingMix?.local, artist, origin });
+            drawFeature(home, state, { station: current, title, localMix: playingMix?.local, artist, origin });
         }
+        updateCovers(home.querySelector('.radio-cover'), covers, order);
         const live = home.querySelector('.radio-live span');
         const status = state.stationLoading ? 'Loading' : state.isPlaying ? (state.onDemand ? 'Playing' : 'On air')
             : state.stationId || state.onDemand ? 'Paused' : current ? 'Last station' : 'Radio';
@@ -6454,19 +6491,22 @@ window.RadioHome = (() => {
             drawSongs(home, songs);
         }
         home.querySelector('.radio-edit').disabled = !stations.length || !!home.savingMix;
-        const mixKey = JSON.stringify([home.mix, state.isShuffle, state.shuffleMix, stations.length,
+        if (!home.mix) return;
+        const same = isPlayingMix(home.mix, state);
+        const { lastShuffle, ...pickerSettings } = home.mix;
+        const mixKey = JSON.stringify([pickerSettings, same, stations.length,
             stations.find(isShuffleCollectionStation)?.shuffleStationIds]);
-        if (home.mix && (home.mixKey !== mixKey || home.collection !== AppState.stations)) {
+        if (home.mixKey !== mixKey || home.collection !== AppState.stations) {
             home.collection = AppState.stations;
             const mix = mixDetails(home.mix, stations);
-            // Keep an open picker and its focus on equivalent collection updates.
-            const art = JSON.stringify([mix.members.length, mix.members.slice(0, 3).map(s => s.image)]);
-            if (home.mixKey !== mixKey || home.mixArt !== art) {
+            if (home.mixKey !== mixKey || home.mixMembers?.length !== mix.members.length) {
                 home.mixKey = mixKey;
-                home.mixArt = art;
-                drawMix(home, state, mix);
+                drawMix(home, mix, same);
             }
+            home.mixMembers = mix.members;
         }
+        const order = same ? state.shuffleMix?.stationOrder : undefined;
+        updateCovers(home.querySelector('.radio-stack'), mixCovers(home.mixMembers, order, 3), order);
     }
 
     return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, updateMixShortcuts, sync, pinnedFirst, addPin, image,
