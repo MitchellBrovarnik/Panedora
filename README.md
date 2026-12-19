@@ -180,7 +180,7 @@ After an interrupted session, Panedora may offer **Review log** on the next laun
 
 [Report a bug](https://github.com/MitchellBrovarnik/Panedora/issues) with your operating system, Panedora version, steps to reproduce and what you expected to happen. Use [Discussions](https://github.com/MitchellBrovarnik/Panedora/discussions) for feature ideas.
 
-If Panedora makes listening on your desktop a little better, consider [starring the repo](https://github.com/MitchellBrovarnik/Panedora).
+If Panedora makes listening on your desktop a little better, consider starring the repo.
 
 ## License and disclaimer
 
