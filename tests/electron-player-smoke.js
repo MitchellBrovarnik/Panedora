@@ -2034,8 +2034,10 @@ app.whenReady().then(async () => {
 
     const site = new BrowserWindow({ width: 1440, height: 1000, show: false, webPreferences: { contextIsolation: true, nodeIntegration: false } });
     await site.loadFile(path.join(__dirname, '..', 'docs', 'index.html'));
+    site.showInactive();
     const siteRun = script => site.webContents.executeJavaScript(script);
     await waitFor(() => siteRun("document.getElementById('latest-release-label').textContent === 'Latest release: v99.1.0'"), 'website release links');
+    assert.equal(await siteRun("document.getElementById('latest-release-label').checkVisibility()"), true, 'The latest version appears by the downloads');
     await siteRun('document.fonts.ready');
     // Screenshots should capture the destination, not an in-progress smooth scroll.
     await siteRun("document.documentElement.style.scrollBehavior = 'auto'");
@@ -2055,7 +2057,6 @@ app.whenReady().then(async () => {
     await siteRun("document.getElementById('discord').scrollIntoView({behavior:'instant'})");
     await captureSite('website-discord');
     // The site embeds the same renderer with a local, silent sample session.
-    site.showInactive();
     await waitFor(() => siteRun("!document.getElementById('panedora-demo').hidden"), 'interactive website demo ready');
     const demoFrame = () => site.webContents.mainFrame.framesInSubtree.find(frame => frame.url.includes('/docs/demo/index.html'));
     await waitFor(() => !!demoFrame(), 'website demo frame');
@@ -2067,8 +2068,44 @@ app.whenReady().then(async () => {
         assert.equal(await demoRun('document.querySelectorAll("audio").length'), 0, 'The preview never creates audio');
         await captureSite(name);
     };
-    assert.equal(await demoRun("document.querySelectorAll('#radio-home .radio-tile').length"), 5);
+    assert.equal(await demoRun("document.querySelectorAll('#radio-home .radio-tile').length"), 6);
     await captureDemo('website-demo-home');
+    assert.equal(await demoRun('AppState.currentTheme'), 'adaptivePlus');
+    await demoRun("document.getElementById('kit-palette').click()");
+    assert.equal(await demoRun('AppState.currentTheme'), 'midnight');
+    await demoRun("document.getElementById('kit-palette').click()");
+    assert.equal(await demoRun('AppState.currentTheme'), 'adaptivePlus');
+    // Both mini players and the Discord example follow the same silent session.
+    await siteRun("document.querySelector('[data-wide] .sim-toggle').click()");
+    assert.equal(await demoRun('AppState.playerState.isPlaying'), false);
+    assert.equal(await siteRun("document.querySelector('[data-tall] .sim-toggle').title"), 'Play');
+    assert.equal(await siteRun("document.querySelector('.activity-status').textContent"), 'Listening to Panedora');
+    const checkSampleControls = async (track, action) => {
+        assert.equal(await demoRun('AppState.playerState.track'), track);
+        assert.deepEqual(await siteRun("Array.from(document.querySelectorAll('.sim .info strong, .activity-track strong'), el => el.textContent)"), [track, track, track]);
+        assert.deepEqual(await siteRun("Array.from(document.querySelectorAll('.sim-replay'), el => el.title)"), [action, action]);
+        assert.equal(await siteRun("document.querySelector('.activity-track img').src"), await demoRun('AppState.playerState.coverArt'));
+    };
+    await checkSampleControls('After Hours', 'Replay current song');
+    await siteRun("document.querySelector('[data-tall] .sim-next').click()");
+    await checkSampleControls('City Lights', 'Previous track');
+    assert.equal(await demoRun("document.querySelector('.radio-recent .radio-song strong').textContent"), 'After Hours');
+    const seekClassic = position => siteRun(`{
+        const slider = document.querySelector('.simSeek input');
+        slider.value = ${position};
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+    }`);
+    await seekClassic(500);
+    await checkSampleControls('City Lights', 'Replay current song');
+    assert.equal(await siteRun("document.querySelector('.activity-times span').textContent"), '1:44');
+    await seekClassic(0);
+    await checkSampleControls('City Lights', 'Previous track');
+    await siteRun("document.querySelector('[data-wide] .sim-replay').click()");
+    await checkSampleControls('After Hours', 'Replay current song');
+    assert.equal(await demoRun("document.querySelector('.radio-recent .radio-song strong').textContent"), 'City Lights');
+    assert.equal(await demoRun("document.getElementById('demo-reset').click(); AppState.playerState.time"), 0);
+    assert.equal(await demoRun("document.querySelectorAll('.radio-recent .radio-song').length"), 0);
+    assert.equal(await siteRun("document.querySelector('.activity-times span').textContent"), '0:00');
     await demoRun(`renderPage('settings'); document.querySelector('[data-category=appearance]').click();
         document.getElementById('home-layout').click();
         document.querySelector('#home-layout-menu [value=classic]').click(); renderPage('home')`);
@@ -2191,9 +2228,17 @@ app.whenReady().then(async () => {
     assert.equal(await demoRun('AppState.playerState.isShuffle'), false, 'Save leaves the station playing');
     await demoRun("document.getElementById('library-shuffle-card').click()");
     await waitFor(() => demoRun('AppState.playerState.isShuffle'), 'start sample shuffle');
+    // The inline preview scales a desktop frame down on mobile. Expand it to exercise
+    // the app's real narrow layout and restore the landing page between captures.
+    const openMobileDemo = async width => {
+        await siteRun("document.querySelector('#demo figcaption [data-open]').click()");
+        await waitFor(() => demoRun(`innerWidth <= ${width} && innerWidth >= ${width * .95}`), 'expanded demo at ' + width);
+    };
+    const closeMobileDemo = () => siteRun("document.getElementById('dismiss').click()");
     const desktopSize = site.getContentSize();
     site.setContentSize(320, 900);
-    await waitFor(() => demoRun('innerWidth <= 320'), 'narrow Shuffle demo');
+    await waitFor(() => siteRun('innerWidth === 320'), 'narrow Shuffle viewport');
+    await openMobileDemo(320);
     await demoRun("renderPage('home')");
     assert.equal(await demoRun("document.querySelector('.radio-feature h1').textContent"), 'Sample mix');
     assert.equal(await demoRun("document.querySelector('.radio-feature .radio-badge').textContent"), 'Local Shuffle');
@@ -2205,6 +2250,7 @@ app.whenReady().then(async () => {
     await demoRun("document.querySelector('.radio-sleeve').click()");
     assert.equal(await demoRun("document.getElementById('np-source').textContent"), 'Sample mix');
     assert.equal(await fitsDemo('#np-source'), true, 'The mix name fits in narrow Now Playing');
+    await closeMobileDemo();
     site.setContentSize(...desktopSize);
     await waitFor(() => siteRun(`innerWidth === ${desktopSize[0]}`), 'restore desktop demo');
     await demoRun("renderPage('library'); document.querySelector('#library-cards [data-id=\"evening-mix\"] .card-remove-button').click(); document.getElementById('station-remove-confirm').click()");
@@ -2217,7 +2263,7 @@ app.whenReady().then(async () => {
     await demoRun("applyBgEffect('reactive-bars'); document.getElementById('demo-motion').click()");
     assert.equal(await demoRun('window.visualizer.isVisualizing'), false, 'Pause motion stops the simulated renderer');
     await demoRun("document.getElementById('demo-reset').click()");
-    console.log('Interactive website demo passed: six sample stations, Home/Search/Library/Settings, all nine themes and ten backgrounds, real reactive drawing with no audio, exact sample song selection, immediate library/sidebar removal, playback, thumbs and motion controls.');
+    console.log('Interactive website demo passed: seven sample stations, Home/Search/Library/Settings, all nine themes and ten backgrounds, real reactive drawing with no audio, exact sample song selection, immediate library/sidebar removal, playback, thumbs and motion controls.');
     const checkDemoSearchLayout = async width => {
         await demoRun("document.getElementById('search-input').value=''; renderPage('search')");
         const rows = await demoRun(`Array.from(document.querySelectorAll('#search-songs .track-row'), row => {
@@ -2228,7 +2274,7 @@ app.whenReady().then(async () => {
             return { title: row.querySelector('.track-title').textContent, readable: title.width >= 48 && title.height > 0 && artist.width >= 48 && artist.height > 0,
                 fits: title.left >= art.right + 6 && artist.left >= art.right + 6 && title.right <= bounds.right && artist.right <= bounds.right };
         })`);
-        assert.equal(rows.length, 18, 'All sample songs appear in mobile Search');
+        assert.equal(rows.length, 21, 'All sample songs appear in mobile Search');
         for (const row of rows) {
             assert.equal(row.readable, true, `${row.title}: title and artist have readable space at ${width}px`);
             assert.equal(row.fits, true, `${row.title}: artwork and text fit without overlap at ${width}px`);
@@ -2242,17 +2288,21 @@ app.whenReady().then(async () => {
         await siteRun('window.scrollTo({top: 0, behavior: "instant"})');
         await captureSite('website-width-' + width);
         await siteRun("document.getElementById('demo-frame').scrollIntoView({behavior:'instant'})");
+        await openMobileDemo(width);
         assert.equal(await demoRun("document.getElementById('radio-home').scrollWidth <= document.getElementById('radio-home').clientWidth + 1"), true, 'New Home fits at ' + width);
         await captureDemo('website-demo-width-' + width);
         await checkDemoSearchLayout(width);
+        await closeMobileDemo();
     }
     site.setContentSize(430, 900);
     await waitFor(() => siteRun('innerWidth === 430'), 'website mobile viewport');
     await siteRun('window.scrollTo({top: 0, behavior: "instant"})');
     await captureSite('website-mobile');
     await siteRun("document.getElementById('demo-frame').scrollIntoView({behavior:'instant'})");
+    await openMobileDemo(430);
     await captureDemo('website-demo-mobile');
     await checkDemoSearchLayout(430);
+    await closeMobileDemo();
     console.log('Website demo Search titles and artists fit beside artwork at 320/375/430/768px.');
     await siteRun("document.getElementById('download').scrollIntoView({behavior:'instant'})");
     await captureSite('website-downloads-mobile');

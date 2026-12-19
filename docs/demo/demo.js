@@ -22,31 +22,40 @@
     let menuPinned = false;
     let modeId = 0;
     let catalog = null;
+    let replayingRecent = false;
     let playingMix = null;
     const defaultMix = () => ({ mode: 'pandora', ids: [], presets: [], activePreset: null });
     let savedMix = defaultMix();
     const copy = value => JSON.parse(JSON.stringify(value));
     const ratings = new Map();
     const definitions = [
-        ['night-drive', 'Night Drive Radio', 'Electronic · after dark', '#7b55d9', '#16234f', ['After Hours', 'City Lights', 'Last Train'], 'Northbound'],
-        ['evening-mix', 'Evening Mix Radio', 'Indie · wind down', '#f49364', '#613b62', ['Last Light', 'Slow Motion', 'Window Seat'], 'Paper Skies'],
-        ['focus', 'Focus Radio', 'Instrumental · settle in', '#58bca5', '#143e52', ['Quiet Current', 'Soft Focus', 'Small Hours'], 'Stillwater'],
-        ['coastline', 'Coastline Radio', 'Alternative · open roads', '#4aafda', '#234785', ['Blue Horizon', 'Salt Air', 'Daybreak'], 'Coastline Club'],
-        ['golden-hour', 'Golden Hour Radio', 'Soul · a little warmth', '#e4b45d', '#784249', ['Sunday Morning', 'Warm Front', 'Stay Awhile'], 'June Avenue'],
-        ['deep-space', 'Deep Space Radio', 'Ambient · drift away', '#ad84ea', '#20243f', ['Orbit', 'Weightless', 'Far From Here'], 'Signal Garden']
+        ['night-drive', 'Night Drive Radio', 'Electronic · after dark', ['After Hours', 'City Lights', 'Last Train'], 'Northbound'],
+        ['evening-mix', 'Evening Mix Radio', 'Indie · wind down', ['Last Light', 'Slow Motion', 'Window Seat'], 'Paper Skies'],
+        ['focus', 'Focus Radio', 'Instrumental · settle in', ['Quiet Current', 'Soft Focus', 'Small Hours'], 'Stillwater'],
+        ['coastline', 'Coastline Radio', 'Alternative · open roads', ['Blue Horizon', 'Salt Air', 'Daybreak'], 'Coastline Club'],
+        ['golden-hour', 'Golden Hour Radio', 'Soul · a little warmth', ['Sunday Morning', 'Warm Front', 'Stay Awhile'], 'June Avenue'],
+        ['deep-space', 'Deep Space Radio', 'Ambient · drift away', ['Orbit', 'Weightless', 'Far From Here'], 'Signal Garden'],
+        ['spring-tide', 'Spring Tide Radio', 'Dream pop · slow mornings', ['First Bloom', 'Violet Sky', 'Afloat'], 'Petal Radio']
     ];
-    function cover(first, second, variant) {
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="480" viewBox="0 0 480 480"><defs><linearGradient id="g" x2="1" y2="1"><stop stop-color="${first}"/><stop offset="1" stop-color="${second}"/></linearGradient><pattern id="p" width="24" height="24" patternUnits="userSpaceOnUse"><path d="M0 24 24 0" stroke="white" stroke-opacity=".07"/></pattern></defs><rect width="480" height="480" rx="12" fill="url(#g)"/><rect width="480" height="480" fill="url(#p)"/><circle cx="${220 + variant * 8}" cy="220" r="145" fill="${second}" fill-opacity=".78"/><circle cx="${220 + variant * 8}" cy="220" r="106" fill="none" stroke="${first}" stroke-width="2"/><circle cx="${220 + variant * 8}" cy="220" r="60" fill="none" stroke="white" stroke-opacity=".35"/><circle cx="${220 + variant * 8}" cy="220" r="16" fill="${first}"/><path d="M0 385 Q120 ${300 + variant * 10} 240 385 T480 385 V480 H0Z" fill="white" fill-opacity=".1"/></svg>`;
-        return 'data:image/svg+xml,' + encodeURIComponent(svg);
-    }
+    // Keep the same cover IDs and color pairs across the embedded and standalone players.
+    const palettes = [
+        [[97, 65, 246], [246, 65, 137]],
+        [[246, 65, 95], [246, 221, 109]],
+        [[109, 246, 224], [246, 246, 109]],
+        [[65, 188, 246], [246, 121, 65]],
+        [[246, 155, 65], [246, 65, 94]],
+        [[152, 65, 246], [246, 109, 187]],
+        [[246, 65, 126], [246, 195, 109]]
+    ];
+    const covers = palettes.map((_, id) => new URL(`../assets/covers/cover-${id}.webp`, location.href).href);
     const stations = definitions.map((d, i) => ({ id: d[0], stationId: d[0], name: d[1], description: d[2], type: 'station',
-        image: cover(d[3], d[4], i), lastUpdated: new Date(2026, 0, 7 - i).toISOString() }));
-    const songs = definitions.flatMap((d, i) => d[5].map((title, n) => ({
-        title, artist: d[6], album: d[1].replace(' Radio', ''), stationIndex: i, songIndex: n,
-        id: d[0] + '-' + n, trackToken: d[0] + '-' + n, image: cover(d[3], d[4], i + n), duration: 192 + i * 7 + n * 16
+        image: covers[i], lastUpdated: new Date(2026, 0, 7 - i).toISOString() }));
+    const songs = definitions.flatMap((d, i) => d[3].map((title, n) => ({
+        title, artist: d[4], album: d[1].replace(' Radio', ''), stationIndex: i, songIndex: n,
+        id: d[0] + '-' + n, trackToken: d[0] + '-' + n, image: covers[(i + n * 2) % covers.length], duration: 192 + i * 7 + n * 16
     })));
     const artists = stations.map((station, i) => ({
-        type: 'artist', id: 'artist-' + station.id, name: definitions[i][6], image: station.image, stationIndex: i
+        type: 'artist', id: 'artist-' + station.id, name: definitions[i][4], image: station.image, stationIndex: i
     }));
     const albums = artists.map((artist, i) => ({
         type: 'album', id: 'album-' + stations[i].id, name: definitions[i][1].replace(' Radio', ''),
@@ -57,38 +66,77 @@
     const modes = () => ({ status: 'ready', available: true, currentModeId: modeId, modes: [
         { id: 0, name: 'My Station', available: true }, { id: 2, name: 'Discovery', available: true }, { id: 3, name: 'Deep Cuts', available: true }
     ] });
-    const currentSong = () => songs.find(song => song.stationIndex === stationIndex && song.songIndex === songIndex);
+    // Each entry points at a real Recent row. A skip is the only way to add one.
+    // Keep the next station and song cursor independent of replayed radio tracks.
+    let skipped = [];
+    let radioReplay = null;
+    function resetBack() {
+        skipped = [];
+        radioReplay = null;
+    }
+    function previousTarget() {
+        const row = skipped.at(-1);
+        if (!row || !history.includes(row) || row.trackToken === currentSong().id) return null;
+        const target = songs.find(song => song.id === row.trackToken);
+        if (!target) return null;
+        if (catalog) return catalog[catalog.indexOf(currentSong()) - 1] === target ? target : null;
+        if (playingMix && !playingMix.order.includes(stations[target.stationIndex].id)) return null;
+        return target;
+    }
+    async function back() {
+        if (DOM.prevBtn.disabled || !rateLimitOk('prev')) return { success: false };
+        const song = showingPrevious && previousTarget();
+        if (!song) {
+            seekToFraction(0);
+        } else {
+            skipped.pop();
+            rememberSong();
+            if (catalog) songIndex = song.songIndex;
+            else radioReplay = song;
+            publishSong();
+        }
+        return { success: true };
+    }
+    const currentSong = () => radioReplay || songs.find(song => song.stationIndex === stationIndex && song.songIndex === songIndex);
     function syncSampleProgress() {
         const { time, duration } = AppState.playerState;
         DOM.progressBar.setAttribute('aria-valuenow', String(Math.round(time / duration * 100)));
         DOM.progressBar.setAttribute('aria-valuetext', `${formatTime(time)} of ${formatTime(duration)} (sample)`);
     }
+    // The landing page listens on this frame for demo-playback and mirrors the same state.
+    window.demoSnapshot = () => ({ ...AppState.playerState });
     function rememberSong() {
         const song = currentSong();
         // Match desktop history: chronological data, reversed by the shared UI.
-        history.push({ trackToken: song.id, songTitle: song.title, artistName: song.artist,
+        history.push({ trackToken: song.id, catalogId: song.id, replay: 'catalog', duration: song.duration, songTitle: song.title, artistName: song.artist,
             coverArt: song.image, feedback: ratings.get(song.id) === 'thumbUp' ? 'liked' : ratings.get(song.id) === 'thumbDown' ? 'disliked' : null });
         history = history.slice(-8);
+        skipped = skipped.filter(row => history.includes(row));
     }
     function publishSong(time = 0) {
         const song = currentSong(), station = stations[stationIndex];
         const shuffling = !!playingMix;
+        const coverId = covers.indexOf(song.image);
         updatePlayerUI({ track: song.title, artist: song.artist, album: song.album, coverArt: song.image, coverArtSources: [],
+            coverId, coverPalette: palettes[coverId], stationCanPrevious: !catalog && !!previousTarget(),
+            albumPlayback: !!catalog && catalog.length > 1, catalogCanPrevious: !!catalog && !!previousTarget(),
             trackToken: song.id, playbackGeneration: ++generation, onDemand: !!catalog,
-            catalogCanSeek: !!catalog, catalogCanSkip: !!catalog && song !== catalog.at(-1),
+            catalogCanSeek: !!catalog, catalogCanSkip: !!catalog && (replayingRecent || song !== catalog.at(-1)),
             stationId: catalog ? null : shuffling ? 'demo-shuffle' : station.id,
             stationName: catalog ? null : shuffling ? 'Shuffle Stations' : station.name,
             stationModes: catalog || shuffling ? { status: 'ready', available: false, modes: [] } : modes(),
             isShuffle: shuffling, shuffleMix: playingMix?.local ?? null, stationLoading: false, streamBlocked: false,
             isPlaying: playing, feedback: ratings.get(song.id) || null, history: [...history],
             time, duration: song.duration, volume, upcomingArtwork: [], audioURL: null });
-        if (['adaptive','adaptivePlus'].includes(AppState.currentTheme)) applyTheme(AppState.currentTheme);
+        void refreshArtworkTheme(song.image);
         if (isLyricsMode) void toggleLyricsLogic();
         syncSampleProgress();
         updateMotion();
     }
-    function selectSong(song, selection = null) {
-        rememberSong();
+    function selectSong(song, selection = null, recent = false) {
+        replayingRecent = recent;
+        if (song.id !== currentSong().id) rememberSong();
+        resetBack();
         catalog = selection; playingMix = null; modeId = 0;
         stationIndex = song.stationIndex; songIndex = song.songIndex; playing = true;
         publishSong();
@@ -106,35 +154,49 @@
         updatePlayerUI({ isPlaying: true });
         updateMotion();
     }
-    function next(direction = 1) {
+    function advanceStation() {
+        let advanceSong = true;
+        if (playingMix) {
+            const { order } = playingMix;
+            const current = order.indexOf(stations[stationIndex].id);
+            const position = (current + 1) % order.length;
+            stationIndex = stations.findIndex(station => station.id === order[position]);
+            if (current < 0) songIndex = 0;
+            advanceSong = current >= 0 && position === 0;
+        }
+        if (advanceSong) songIndex = (songIndex + 1) % 3;
+    }
+    async function next(manual = false) {
+        const departed = currentSong();
+        const leavingRecent = catalog && replayingRecent;
+        if (leavingRecent) {
+            catalog = null;
+            replayingRecent = false;
+        }
         if (catalog) {
-            const song = catalog[catalog.indexOf(currentSong()) + direction];
+            const song = catalog[catalog.indexOf(departed) + 1];
             if (!song) {
-                seekToFraction(direction > 0 ? 1 : 0);
-                if (direction > 0) pause();
-                return Promise.resolve({ success: true });
+                seekToFraction(1);
+                pause();
+                return { success: true };
             }
             rememberSong();
             songIndex = song.songIndex;
         } else {
             if (playingMix && !playingMix.order.length) {
                 pause();
-                return Promise.resolve({ error: 'Choose another mix or reset the demo.' });
+                return { error: 'Choose another mix or reset the demo.' };
             }
             rememberSong();
-            let advanceSong = true;
-            if (playingMix) {
-                const { order } = playingMix;
-                const current = order.indexOf(stations[stationIndex].id);
-                const position = (current + direction + order.length) % order.length;
-                stationIndex = stations.findIndex(station => station.id === order[position]);
-                // Each pass visits every selected station before moving to its next sample.
-                advanceSong = direction > 0 ? position === 0 : current === 0;
-            }
-            if (advanceSong) songIndex = (songIndex + direction + 3) % 3;
+            radioReplay = null;
+            advanceStation();
+            // The tiny three-song sample rotation can otherwise repeat the replay.
+            if (departed === currentSong()) advanceStation();
         }
+        if (manual && !leavingRecent) skipped.push(history.at(-1));
+        else skipped = [];
         publishSong();
-        return Promise.resolve({ success: true });
+        return { success: true };
     }
     function rate(positive, token = currentSong().id) {
         ratings.set(token, positive ? 'thumbUp' : 'thumbDown');
@@ -169,8 +231,12 @@
             },
             playItem: async item => {
                 const song = songs.find(s => s.id === item.trackToken || s.id === item.id);
-                if (song && item.type !== 'song-radio') selectSong(song, [song]);
-                else if (item.type === 'album') {
+                if (song && item.type !== 'song-radio') {
+                    // Recent rows send just a catalog ID. Search rows include a track token.
+                    const recent = item.type === 'catalog-track' && !item.trackToken;
+                    if (recent && !rateLimitOk('prev')) return { success: false };
+                    selectSong(song, [song], recent);
+                } else if (item.type === 'album') {
                     const tracks = albumSongs(item.stationIndex);
                     selectSong(tracks[0], tracks);
                 } else {
@@ -198,6 +264,7 @@
                 } : null;
                 playingMix = { order, local };
                 catalog = null;
+                replayingRecent = false;
                 modeId = modes().modes.find(mode => mode.name === savedMix.tuneMode)?.id ?? 0;
                 playing = true;
                 return next();
@@ -206,7 +273,8 @@
                 AppState.stations = AppState.stations.filter(s => s.id !== id);
                 if (playingMix?.order.includes(id)) {
                     playingMix.order = playingMix.order.filter(member => member !== id);
-                    if (stations[stationIndex].id === id) await next();
+                    if (stations[stationIndex].id === id || stations[currentSong().stationIndex].id === id) await next();
+                    updatePlayerUI({ stationCanPrevious: !!previousTarget() });
                 }
                 const scroll = document.getElementById('main-scroll');
                 const position = scroll.scrollTop;
@@ -220,9 +288,14 @@
             fetchLyrics: async () => ({ success: true, lyrics: '[00:00.00]A quiet moment, a different view\n[00:12.00]The evening finds a little room\n[00:24.00]A city painted in the light\n[00:36.00]We take the long way home tonight\n[00:48.00]These are sample lyrics for the demo\n[01:00.00]Let the colors move around you' })
         },
         player: {
-            setVolume: async value => { volume = clampVolumePercent(value); return { success: true }; },
+            setVolume: async value => {
+                volume = clampVolumePercent(value);
+                applyVolume(volume);
+                updatePlayerUI({ volume });
+                return { success: true };
+            },
             play: togglePlay, toggle: togglePlay, pause: async () => pause(),
-            next: () => next(), prev: () => next(-1), thumbUp: token => rate(true, token), thumbDown: token => rate(false, token),
+            next: options => next(!options?.natural), prev: back, thumbUp: token => rate(true, token), thumbDown: token => rate(false, token),
             undoFeedback: async token => {
                 ratings.delete(token); for (const item of history) if (item.trackToken === token) item.feedback = null;
                 updatePlayerUI({ feedback: ratings.get(currentSong().id) || null, history: [...history] }); return { success: true };
@@ -302,6 +375,52 @@
         }
     };
     visualizer.init = () => {};
+    // Use the desktop button and label logic with the sample clock instead of an audio element.
+    const syncControl = syncReplayControl;
+    syncReplayControl = () => syncControl(AppState.playerState.time || 0);
+    replayOrPrevious = back;
+    const updateDesktopUI = updatePlayerUI;
+    updatePlayerUI = state => {
+        updateDesktopUI(state);
+        if (state.coverArt) syncCover();
+        window.dispatchEvent(new Event('demo-playback'));
+    };
+    function syncCover() {
+        const { coverArt, isShuffle } = AppState.playerState;
+        const image = document.querySelector('.radio-cover img');
+        if (image && coverArt && !isShuffle && image.src !== coverArt) image.src = coverArt;
+    }
+    const emptyHistory = historyEmptyHtml;
+    historyEmptyHtml = () => emptyHistory().replace('Stores your last 20 tracks.', 'Shows your last 8 songs until you reset the demo.');
+    document.addEventListener('click', e => {
+        if (!e.target.closest('button')) e.target.closest('.history-item')?.querySelector('.history-replay:not([hidden])')?.click();
+    });
+
+    const paletteButton = document.createElement('button');
+    paletteButton.id = 'kit-palette';
+    paletteButton.type = 'button';
+    paletteButton.textContent = 'Adaptive+';
+    paletteButton.title = 'Use two colors from the sample cover';
+    document.getElementById('demo-motion').before(paletteButton);
+    paletteButton.addEventListener('click', () => {
+        const nextTheme = AppState.currentTheme === 'adaptivePlus' ? 'midnight' : 'adaptivePlus';
+        const swatch = document.querySelector(`[data-theme="${nextTheme}"]`);
+        if (swatch) swatch.click();
+        else applyTheme(nextTheme);
+    });
+    const applyDesktopTheme = applyTheme;
+    applyTheme = theme => {
+        applyDesktopTheme(theme);
+        paletteButton.setAttribute('aria-pressed', String(AppState.currentTheme === 'adaptivePlus'));
+    };
+    // Precomputed colors also work from file URLs, where canvas readback can be restricted.
+    const extractColor = extractDominantColor;
+    extractDominantColor = (src, plus) => {
+        const pair = palettes[covers.indexOf(src)];
+        if (!pair) return extractColor(src, plus);
+        return plus ? pair : 'rgb(' + pair[0].join(', ') + ')';
+    };
+
     const nativeRateLimit = rateLimitOk;
     // Demo ratings are local, so visitors can switch their vote immediately.
     rateLimitOk = action => action === 'thumb' || nativeRateLimit(action);
@@ -331,6 +450,7 @@
     renderPage = page => {
         if (page === 'search' && !AppState.searchResults) AppState.searchResults = { songs, artists: [], stations: AppState.stations };
         nativePage(page);
+        if (page === 'home') syncCover();
         if (page === 'search') search(DOM.searchInput.value);
         enhanceCards();
         const sidebar = document.querySelector('.sidebar');
@@ -338,7 +458,12 @@
         if (sidebar.matches(':hover') && !document.activeElement?.matches(':focus-visible')) sidebar.classList.add('demo-nav-dismissed');
         updateMenuLabel();
     };
-    seekToFraction = fraction => { updatePlayerUI({ time: Math.max(0, Math.min(1, fraction)) * currentSong().duration }); syncSampleProgress(); return true; };
+    seekToFraction = fraction => {
+        const { duration } = currentSong();
+        updatePlayerUI({ time: Math.max(0, Math.min(1, fraction)) * duration, duration });
+        syncSampleProgress();
+        return true;
+    };
     function enhanceCards() {
         document.querySelectorAll('.card').forEach(card => {
             card.tabIndex = 0; card.setAttribute('role', 'button');
@@ -370,16 +495,19 @@
         button.setAttribute('aria-expanded', String(menuPinned));
         button.setAttribute('aria-label', menuPinned ? 'Collapse navigation' : 'Expand navigation');
     }
-    function reset() {
+    function reset(startTime = 0) {
+        delete _cooldowns.prev;
+        delete _cooldowns.skip;
         preferences.clear();
-        window.RadioHome.login({ isLoggedIn: true, historyKey: 'demo', defaultHomeLayout: 'radio' });
+        window.RadioHome.login({ isLoggedIn: true, premium: true, historyKey: 'demo', defaultHomeLayout: 'radio' });
+        resetBack(); replayingRecent = false;
         ratings.clear(); history = []; stationIndex = 0; songIndex = 0; modeId = 0; playing = true; volume = 65;
         document.getElementById('mix-editor')?.remove();
         mixRequest++;
         savedMix = defaultMix(); playingMix = null; catalog = null; AppState.catalogArtist = null; AppState.searchQuery = '';
         motion = !reducedMotion.matches; AppState.stations = stations.map(s => ({ ...s })); AppState.libraryFilter = ''; AppState.searchResults = null; DOM.searchInput.value = '';
-        applyTheme('midnight'); applyColorblindMode('none'); applyBgEffect('waves'); applyLyricsStyle('glow'); applyEffectSpeed(1); applyVolume(volume);
-        renderStationsList(); renderPage('home'); publishSong(44);
+        applyTheme('adaptivePlus'); applyColorblindMode('none'); applyBgEffect('waves'); applyLyricsStyle('glow'); applyEffectSpeed(1); applyVolume(volume);
+        renderStationsList(); renderPage('home'); publishSong(startTime);
     }
     AppState.isLoggedIn = true; AppState.isLoading = false;
     initEventListeners();
@@ -387,7 +515,7 @@
         if (!DOM.searchInput.value.trim()) search('');
     });
     document.getElementById('demo-motion').addEventListener('click', () => { motion = !motion; updateMotion(); });
-    document.getElementById('demo-reset').addEventListener('click', reset);
+    document.getElementById('demo-reset').addEventListener('click', () => reset());
     document.getElementById('demo-menu').addEventListener('click', () => {
         menuPinned = !menuPinned; document.querySelector('.sidebar').classList.remove('demo-nav-dismissed');
         document.querySelector('.sidebar').classList.toggle('demo-nav-open', menuPinned); updateMenuLabel();
@@ -415,7 +543,8 @@
         parent.postMessage({ type: 'panedora-demo-theme', accent }, location.protocol === 'file:' ? '*' : location.origin);
     };
     new MutationObserver(publishTheme).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
-    reset();
+    reset(44);
+    requestAnimationFrame(() => requestAnimationFrame(() => { document.documentElement.dataset.ready = ''; }));
     publishTheme();
     parent.postMessage({ type: 'panedora-demo-ready' }, location.protocol === 'file:' ? '*' : location.origin);
 })();
