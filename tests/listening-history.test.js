@@ -100,6 +100,63 @@ test('Wrapped separates years, ignores short skips in charts, and finds new arti
     assert.equal(summary.discovery,'A');
 });
 
+test('History shows saved ratings and active listening totals without rescanning every checkpoint', async t => {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    const root = window.document.querySelector('main');
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const records = new Map();
+    let scans = 0;
+    const history = Object.assign(Object.create(ListeningHistory.prototype), {
+        days: 'forever',
+        write: async action => action({ put: row => records.set(row.id, row) }),
+        scan: async visit => { scans++; records.forEach(visit); },
+        error: error => assert.fail(error)
+    });
+    window.eval(archiveUI)(history, root);
+    const song = { trackToken: 'test', track: 'Current song', artist: 'Artist' };
+    const start = Date.now();
+    const sample = seconds => history.sample(song, seconds, start + seconds * 1000);
+    sample(0);
+    await settle();
+    const rating = () => root.querySelector('.archive-row span:last-child').textContent;
+    assert.equal(rating(), '');
+    root.querySelector('[data-view="stats"]').click();
+    await settle();
+    const panel = root.querySelector('#archive-recap');
+    assert.match(panel.textContent, /No listening time/);
+    sample(10);
+    await settle();
+    assert.match(panel.textContent, /1 play · 1 song ·/);
+    const afterFirstPlay = scans;
+    sample(20);
+    await settle();
+    assert.equal(scans, afterFirstPlay);
+    for (let seconds = 30; seconds <= 60; seconds += 10) sample(seconds);
+    history.interrupt();
+    await settle();
+    assert.equal(panel.querySelector('h2').textContent, '1 minute');
+    assert.ok(panel.querySelector('[data-duration="1 min listened"]'));
+    const paused = scans;
+    history.interrupt();
+    await settle();
+    assert.equal(scans, paused, 'Repeated pause/end events leave the chart alone');
+    history.active.row.feedback = 'thumbUp';
+    history.save();
+    await settle();
+    assert.equal(scans, paused + 1, 'A rating alone should only update the list');
+    root.querySelector('[data-view="list"]').click();
+    assert.equal(rating(), 'Liked');
+    song.feedback = 'thumbDown';
+    sample(60);
+    await settle();
+    assert.equal(rating(), 'Disliked');
+    song.feedback = '';
+    sample(61);
+    await settle();
+    assert.equal(rating(), '');
+});
+
 test('History confirms retention and deletion inside the app and only applies accepted actions', async t => {
     const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
     t.after(() => window.close());
@@ -298,7 +355,8 @@ test('Wrapped uses the themed year menu and displays the selected recap', async 
     root.querySelector('#archive-year-menu [value="2026"]').click();
     await settle();
     assert.equal(year.value, '2026');
-    assert.match(panel.textContent, /1 minutes/);
+    assert.equal(panel.querySelector('h2').textContent, '1 minute');
+    assert.match(panel.textContent, /1 play · 1 song ·/);
     assert.match(panel.textContent, /Previous artist/);
     assert.doesNotMatch(panel.textContent, /Current artist/);
     panel.querySelector('[data-grouping="hour"]').click();

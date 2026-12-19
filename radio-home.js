@@ -232,12 +232,14 @@ window.RadioHome = (() => {
     }
 
     const shortcutLimit = 4;
-    function renameMixShortcut(from, to) {
+    function updateMixShortcuts(removed, from, to) {
         if (!shortcutsKey) return;
         try {
             const names = JSON.parse(localStorage.getItem(shortcutsKey));
-            if (Array.isArray(names) && names.includes(from)) {
-                localStorage.setItem(shortcutsKey, JSON.stringify(names.map(name => name === from ? to : name)));
+            if (Array.isArray(names)) {
+                const kept = names.filter(name => !removed.includes(name)).map(name => name === from ? to : name);
+                if (kept.length) localStorage.setItem(shortcutsKey, JSON.stringify(kept));
+                else localStorage.removeItem(shortcutsKey);
             }
         } catch { /* A shortcut preference must not interrupt a successful save. */ }
     }
@@ -563,7 +565,7 @@ window.RadioHome = (() => {
         }
     }
 
-    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, renameMixShortcut, sync, pinnedFirst, addPin, image,
+    return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, updateMixShortcuts, sync, pinnedFirst, addPin, image,
         get defaultLayoutName() { return defaultLayout === 'radio' ? 'New Home (Beta)' : 'Classic Home'; }
     };
 })();

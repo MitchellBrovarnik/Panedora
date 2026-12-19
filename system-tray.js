@@ -82,7 +82,16 @@ class SystemTray {
         return true;
     }
 
+    setPrevious(previous) {
+        if (this.previous === previous) return;
+        this.previous = previous;
+        this.update(this.state);
+    }
+
     update(state) {
+        if (state.playbackGeneration !== this.state.playbackGeneration || state.trackToken !== this.state.trackToken) {
+            this.previous = true;
+        }
         this.state = state;
         if (!this.tray) return;
         try {
@@ -96,15 +105,20 @@ class SystemTray {
     renderMenu() {
         const state = this.state;
         const label = [state.track, state.artist].filter(Boolean).join(' — ').slice(0,120) || 'Panedora';
-        const key = JSON.stringify([label,state.isPlaying,state.trackToken,state.stationLoading,state.streamBlocked,
+        const enabled = !!state.trackToken && !state.stationLoading && !state.streamBlocked;
+        const previous = !!(state.albumPlayback && state.catalogCanPrevious && (!state.catalogCanSeek || this.previous));
+        const canGoBack = enabled && (previous || (state.canRestart !== false && (!state.onDemand || state.catalogCanSeek)));
+        const key = JSON.stringify([label,state.isPlaying,state.trackToken,enabled,previous,canGoBack,
             state.onDemand,state.catalogCanSkip]);
         if (key === this.key) return;
-        const enabled = !!state.trackToken && !state.stationLoading && !state.streamBlocked;
         const menu = this.electron.Menu.buildFromTemplate([
             { label:label.replace(/&/g, '&&'), enabled:false },
             { type:'separator' },
             { label:state.isPlaying ? 'Pause' : 'Play', enabled, click:() => this.execute('toggle') },
-            { label:'Previous', enabled, click:() => this.execute('prev') },
+            { label:previous ? 'Previous track' : 'Replay current song', enabled:canGoBack, click:() => {
+                // A native menu may remain open across the ten-second boundary.
+                if (this.key === key && canGoBack) this.execute('prev');
+            } },
             { label:'Next', enabled:enabled && (!state.onDemand || state.catalogCanSkip), click:() => this.execute('next') },
             { type:'separator' },
             { label:'Show Panedora', click:() => this.show() },

@@ -40,7 +40,8 @@ contextBridge.exposeInMainWorld('api', {
     },
     tray: {
         get: () => ipcRenderer.invoke('TRAY:GET'),
-        set: (key,value) => ipcRenderer.invoke('TRAY:SET', key, value)
+        set: (key,value) => ipcRenderer.invoke('TRAY:SET', key, value),
+        setPrevious: report => { void ipcRenderer.invoke('TRAY:PREVIOUS', report).catch(() => {}); }
     },
     updates: {
         whatsNewShown: () => ipcRenderer.invoke('APP:WHATS_NEW_SHOWN'),
@@ -114,6 +115,7 @@ contextBridge.exposeInMainWorld('api', {
         shuffleHistory: (session, rows) => ipcRenderer.invoke('PLAYER:SHUFFLE_HISTORY', session, rows),
         recoverAudio: (expectedTrack) => ipcRenderer.invoke('PLAYER:RECOVER_AUDIO', expectedTrack),
         prev: (position) => ipcRenderer.invoke('PLAYER:CMD', { action: 'prev', value: position }),
+        replayCurrent: position => ipcRenderer.invoke('PLAYER:CMD', { action: 'replayCurrent', value: position }),
         prepareReplay: (token, expected) => ipcRenderer.invoke('PLAYER:PREPARE_REPLAY', token, expected),
         replay: id => ipcRenderer.invoke('PLAYER:REPLAY', id),
         catalogEvent: report => ipcRenderer.invoke('PLAYER:CATALOG_EVENT', report),

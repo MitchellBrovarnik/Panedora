@@ -133,21 +133,31 @@ class ListeningHistory {
 
     interrupt() {
         if (this.active) this.active.position = NaN;
-        this.save();
+        this.save(true);
     }
 
-    save() {
+    save(flush = false) {
         if (!this.active) return;
         const a = this.active;
         a.saved = a.row.seconds;
         const snapshot = { ...a.row, seconds: Math.round(a.saved) };
         this.write(store => store.put(snapshot)).then(() => {
-            if (!this.closed && snapshot.seconds === 0) this.changed();
+            if (this.closed) return;
+            // The list only displays new plays and ratings. Recount visible totals
+            // at ranking/minute milestones and on pause, not on every checkpoint.
+            const previous = a.reported?.seconds ?? 0;
+            const list = snapshot.feedback !== a.reported?.feedback;
+            const insights = snapshot.seconds > previous && (flush || list ||
+                (previous < 10 && snapshot.seconds >= 10) ||
+                Math.round(snapshot.seconds / 60) !== Math.round(previous / 60));
+            if (!list && !insights) return;
+            a.reported = snapshot;
+            this.changed({ list, insights });
         }).catch(this.error);
     }
 
     finish() {
-        this.save();
+        this.save(true);
         this.active = null;
     }
 
@@ -257,7 +267,10 @@ function showArchive(history, root) {
         confirmAction = null;
         if (action && confirmation.returnValue === 'confirm' && valid()) action();
     };
-    history.changed = reload;
+    history.changed = ({ list, insights }) => {
+        if (list) refresh().catch(history.error);
+        if (insights) updateInsights();
+    };
     more.onclick = () => { limit += 50; reload(); };
     for (const input of [search, station]) input.oninput = refilter;
     bindThemedPicker(find('range-picker'), 0, refilter);
@@ -328,6 +341,10 @@ function recap(year) {
     };
 }
 
+function recapCount(value, noun) {
+    return value.toLocaleString() + ' ' + noun + (value === 1 ? '' : 's');
+}
+
 function downloadRecap(year, stats) {
     const canvas = document.createElement('canvas');
     canvas.width = 1080;
@@ -352,8 +369,8 @@ function downloadRecap(year, stats) {
     }
     line('Panedora    /    Wrapped    ' + year, 116, 38);
     line(stats.minutes.toLocaleString(), 370, 170);
-    line('minutes listened', 431, 48, 400);
-    line(stats.personality + '    ·    ' + stats.unique + ' different songs', 536, 38);
+    line(stats.minutes === 1 ? 'minute listened' : 'minutes listened', 431, 48, 400);
+    line(stats.personality + '    ·    ' + recapCount(stats.unique, 'different song'), 536, 38);
     let y = 670;
     for (const [label, value] of [['TOP ARTIST', stats.artists[0]?.[0]], ['TOP SONG', stats.songs[0]?.[0]],
         ['MOST PLAYED SOURCE', stats.stations[0]?.[0]], ['TOP NEW ARTIST', stats.discovery]]) {
@@ -455,7 +472,7 @@ function archiveInsights(history, root, find, valid) {
     const yearPicker = find('year-picker');
     let active, revision = 0;
     let chartGrouping = 'hour';
-    async function display(view) {
+    async function display(view, refresh = false) {
         const run = ++revision;
         active = view;
         for (const button of views) button.setAttribute('aria-pressed', String(button.dataset.view === view));
@@ -463,7 +480,7 @@ function archiveInsights(history, root, find, valid) {
         panel.hidden = view === 'list';
         yearPicker.hidden = view !== 'wrapped';
         if (panel.hidden) return;
-        panel.textContent = 'Counting local plays…';
+        if (!refresh) panel.textContent = 'Counting local plays…';
         const target = view === 'wrapped' ? Number(find('year').value) : 0;
         const tally = recap(target);
         await history.scan(row => {
@@ -478,9 +495,9 @@ function archiveInsights(history, root, find, valid) {
         }
         panel.innerHTML = `<div class="recap-hero">
           <p>${target ? 'PANEDORA WRAPPED　/　' + target : 'ALL SAVED HISTORY'}</p>
-          <h2>${data.minutes.toLocaleString()} minutes</h2>
-          <p>${data.plays.toLocaleString()} plays · ${data.unique.toLocaleString()} songs · ${data.personality}</p>
-          ${data.previous ? '<p>' + data.previous.toLocaleString() + ' minutes recorded the previous year</p>' : ''}
+          <h2>${recapCount(data.minutes, 'minute')}</h2>
+          <p>${recapCount(data.plays, 'play')} · ${recapCount(data.unique, 'song')} · ${data.personality}</p>
+          ${data.previous ? '<p>' + recapCount(data.previous, 'minute') + ' recorded the previous year</p>' : ''}
           ${target ? '<button class="shortcut-button archive-save-recap" type="button">Save recap as PNG</button>' : ''}</div>
           <div class="recap-chart-header">
             <h3></h3>
@@ -544,5 +561,5 @@ function archiveInsights(history, root, find, valid) {
     for (const button of views) button.onclick = () => open(button.dataset.view);
     bindThemedPicker(yearPicker, year, () => open(active));
     open('list');
-    return () => { if (valid() && active !== 'list') open(active); };
+    return () => { if (valid() && active !== 'list') display(active, true).catch(history.error); };
 }
