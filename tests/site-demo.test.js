@@ -308,6 +308,9 @@ test('New Home tracks the playing sample mix separately from the next selection'
     await tick();
     assert.equal(title(), 'Sample Shuffle');
     assert.equal(d.querySelector('.radio-badge'), null);
+    assert.equal(d.querySelector('.radio-pandora-shuffle'), null, 'the themed Pandora sleeve is desktop-only');
+    assert.ok(d.querySelector('.radio-cover svg'));
+    assert.ok(d.querySelector('.radio-stack svg'));
     d.querySelector('.radio-action').click();
     assert.equal(d.getElementById('np-source').textContent, 'Sample Shuffle');
     s.api.renderPage('library');

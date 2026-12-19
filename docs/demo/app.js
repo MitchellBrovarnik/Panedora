@@ -6072,7 +6072,10 @@ window.RadioHome = (() => {
         return { name, members, local };
     }
 
-    function mixCovers(members, order, limit) {
+    function mixCovers({ members, local }, order, limit) {
+        // Pandora reports membership, not the order of the stations coming up.
+        // Keep the count in the picker and use a dedicated sleeve on desktop.
+        if (!local && window.api.platform !== 'demo') return null;
         const upcoming = order?.map(id => members.find(s => idOf(s) === String(id))).filter(Boolean);
         return (upcoming?.length ? upcoming : members).slice(0, limit).map(s => s.image);
     }
@@ -6084,7 +6087,8 @@ window.RadioHome = (() => {
         if (target.artKey === key) return;
         target.artKey = key;
         if (target.nextElementSibling?.classList.contains('radio-outgoing')) target.nextElementSibling.remove();
-        const images = urls.map(url => image(url));
+        target.classList.toggle('radio-pandora-shuffle', urls === null);
+        const images = urls?.map(url => image(url)) ?? [];
         if (rotating && images.length && target.firstElementChild && target.animate &&
             !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
             const outgoing = document.createElement('span');
@@ -6443,7 +6447,7 @@ window.RadioHome = (() => {
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
             : state.onDemandSource === 'album' ? 'Album' : 'On demand';
         const order = playingMix?.local && !resting ? state.shuffleMix?.stationOrder : undefined;
-        const covers = playingMix ? mixCovers(playingMix.members, order,
+        const covers = playingMix ? mixCovers(playingMix, order,
             playingMix.local || playingMix.members.length >= 4 ? 4 : 1)
             : [(state.onDemand ? state.coverArt : current?.image) || 'assets/icon.png'];
         const featureKey = JSON.stringify([!!state.onDemand, state.stationId && !state.isShuffle, current && idOf(current),
@@ -6499,14 +6503,14 @@ window.RadioHome = (() => {
         if (home.mixKey !== mixKey || home.collection !== AppState.stations) {
             home.collection = AppState.stations;
             const mix = mixDetails(home.mix, stations);
-            if (home.mixKey !== mixKey || home.mixMembers?.length !== mix.members.length) {
+            if (home.mixKey !== mixKey || home.selectedMix?.members.length !== mix.members.length) {
                 home.mixKey = mixKey;
                 drawMix(home, mix, same);
             }
-            home.mixMembers = mix.members;
+            home.selectedMix = mix;
         }
         const order = same ? state.shuffleMix?.stationOrder : undefined;
-        updateCovers(home.querySelector('.radio-stack'), mixCovers(home.mixMembers, order, 3), order);
+        updateCovers(home.querySelector('.radio-stack'), mixCovers(home.selectedMix, order, 3), order);
     }
 
     return { login, enabled, startPreview, settings, bindSettings, mount, refreshMix, updateMixShortcuts, sync, pinnedFirst, addPin, image,
