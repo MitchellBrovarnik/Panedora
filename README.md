@@ -2,7 +2,7 @@
 
 [![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](LICENSE.md)
 
-Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux**. Build a Shuffle mix for work, keep the mini player above your other windows, or switch to fullscreen lyrics without interrupting the song.
+Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux**. It is not affiliated with, endorsed by, or sponsored by Pandora Media, LLC or Sirius XM Holdings Inc. Build a Shuffle mix for work, keep the mini player above your other windows, or switch to fullscreen lyrics without interrupting the song.
 
 **[Download Panedora](https://github.com/MitchellBrovarnik/Panedora/releases/latest)** · [Try the interactive demo](https://panedora.app/#demo-frame) · [Release notes](https://github.com/MitchellBrovarnik/Panedora/releases)
 
@@ -27,16 +27,15 @@ Choose your operating system’s installer from the [latest release](https://git
 2. Pick a station on **Home** or filter your stations in **Your Library**.
 3. Click the artwork in the bottom player bar to open **Now Playing**. Change station modes, rate tracks or revisit recent songs here.
 
-<details>
-<summary>Installation warnings, updates and Windows uninstall options</summary>
+### Installation warnings
 
-Windows SmartScreen and macOS Gatekeeper may flag an unfamiliar or unsigned build. Check that the download came from this repository’s Releases page. If macOS reports a damaged disk image, download a fresh copy for your Mac before trying again.
+> [!NOTE]
+> **Windows SmartScreen:** An unsigned installer may show “Windows protected your PC.” Only proceed if you downloaded the installer from this repository’s [Releases](https://github.com/MitchellBrovarnik/Panedora/releases) page and trust the download. If you choose to proceed, select **More info → Run anyway**. Access to the source code does not verify the downloaded installer.
 
-Release builds check GitHub for updates at startup and every 24 hours. If a check comes due during sleep, Panedora checks again on wake or when you return. **Download update** opens the release page. **Later** postpones the reminder for that version by 24 hours. Older builds without the checker require a manual update.
+> [!NOTE]
+> **macOS Gatekeeper:** If macOS says it cannot verify the developer, first confirm you downloaded the app from this repository’s Releases page. If you still want to open it, try opening it once, then go to **System Settings → Privacy & Security → Open Anyway** if offered. If macOS reports the file is damaged, download a fresh copy for your Mac. If the warning persists, report it rather than bypassing the check.
 
-The Windows uninstaller keeps your settings and saved sign-in by default. Select **Also remove local Panedora data** to delete those files and diagnostic logs for your Windows profile.
-
-</details>
+On Windows, uninstalling keeps settings and saved sign-in by default. Select **Also remove local Panedora data** if you want to delete those files and diagnostic logs for your Windows profile.
 
 ## New Home (Beta)
 
@@ -49,77 +48,38 @@ In **Your Library**, all your pins appear just below **Shuffle Stations**, newes
 | Action | How it works |
 | --- | --- |
 | Preview the layout | On upgrade to 2.0.0, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
-| End the preview | On Home, click **Exit preview** or press **Esc** to return to Classic and reopen **What’s new**. Music keeps playing. You can try the layout again before choosing **Got it**. |
+| End the preview | Click **Exit preview** or press **Esc** on Home to return to Classic and reopen **What’s new**. |
 | Save a layout | Choose **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes. |
-
-The upgrade dialog appears after sign-in when the main window is visible. **Got it** dismisses it for this release. Signing out or restarting ends an unsaved preview. Both layouts remain available in Settings. Fresh installations skip the dialog.
 
 ## Listening features
 
-### Stations, Shuffle and feedback
+### Stations and Shuffle
 
-On **Now Playing**, open **Tune your station** to see the modes Pandora offers for that station and account. Options can include Discovery, Deep Cuts and Artist Only. Artist Only requires Premium. A successful change starts the first song in the new mode, even if playback was paused. A failed change leaves the current song and playback state in place.
+**Tune your station** shows the modes Pandora offers for that station and account, such as Discovery, Deep Cuts and Artist Only. Artist Only requires Premium.
 
-Choose **Edit mix** on the Shuffle Stations card in Home or Library. Filter stations by name and use the artwork to identify them.
+On the Shuffle Stations card, choose **Edit mix** to save named mixes on this computer. Pick the stations and a listening mode for each mix. If a station doesn’t offer that mode, it plays in My Station until the mode returns. **Pandora Shuffle** still uses the selection saved with Pandora.
 
-- **Pandora Shuffle** uses the station selection saved with Pandora. Edit that selection in Pandora to keep it consistent across devices.
-- **Custom · Local** lets you save named mixes on this computer. Name the mix and select at least one station. **Copy from Pandora** can fill in the station list. Changing a saved mix’s name renames it. For a different selection or listening preference, choose **New mix**. Panedora plays one song from each selected station per round. Choose a **Listening mode** for each mix, including Discovery, Deep Cuts, Newly Released, Crowd Faves, Artist Only (Premium), Energy Boost or Relax. My Station is the default. If a station doesn’t offer the selected mode, it uses My Station until the mode returns. Outside the mini player, a brief notice appears once per affected station during each Shuffle session. Opening a station directly restores its previous mode when available.
+**Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. Experimental preloading can speed up transitions, but it may use extra data and isn’t required for either preference. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
 
-Under **Smarter Shuffle**, each local mix has three optional settings. All start off.
-
-- **Avoid recent repeats** favors songs you haven’t heard in the last 12 hours. With **History** on, the mix remembers plays on this device even after you restart or sign back into the same account. With History off, it uses only the current session. If every song Pandora offers is a repeat, the mix keeps playing.
-- **Prefer unthumbed songs** favors songs you haven’t rated on the source station, based on the ratings Pandora sends. If all the choices have a thumbs up, the mix still plays one of them. With both preferences on, a song outside the 12-hour window wins over a recent repeat, even if you’ve thumbed it.
-- **Preload next station (Experimental)** starts preparing one song and its artwork about a second into playback, once the current song has enough audio buffered. This can speed up early skips and natural transitions. The next song stays paused until the switch. An unused preload can cost extra data. Both song preferences work with preloading off. If the next station needs a mode change or the audio isn’t ready, Panedora switches normally.
-
-If you close Panedora while listening to Shuffle, **New Home (Beta)** features your last mix when you return. Choose **Play mix** to start a fresh round. Nothing plays automatically. Choosing a different mix in the picker won’t replace the featured mix until you listen to it.
-
-On **New Home (Beta)**, Pandora Shuffle stays first, followed by your four most recently saved named mixes. If you have more, select **Choose mixes** to pick up to four or **Use latest four** to restore automatic ordering. **Edit mixes** always shows the full list under **Custom · Local**.
-
-Thumbs up and down tune the station. To remove a rating, click the highlighted thumb again. If a thumbs-down skipped a song, find it under **Now Playing → Recently played** and click its highlighted thumbs-down. The panel keeps up to 20 previous tracks from this session, even with long-term history disabled. On-demand songs have no station rating controls.
-
-On stations and Shuffle, **Replay** restarts the current song. Plus and Premium listeners can also replay eligible songs from **Recently played** in Now Playing and the classic mini player. The separate **History** tab stays a listening log.
-
-On an album, the button shows **Previous** for the first 10 seconds of a track, then switches to **Replay**. Restarting the track gives you another 10 seconds to go back. The first track shows **Replay** from the start. The controls follow the playback options Pandora allows for each song.
-
-If Pandora is already playing on another device, **Let me listen** moves playback here. **Let them listen** keeps Panedora paused.
+Rate songs with thumbs up or down. Select **Replay** to restart the current station song, or replay eligible tracks from **Recently played** in Now Playing or the classic mini player. **History** is a separate listening log.
 
 ### Search and the Premium queue
 
-Search for artists, songs or albums. With Plus, selecting an artist starts their station. With Premium, you can browse an artist’s top songs and albums, play an eligible recording or start artist radio. Choose **Start radio** on a song result to create a station from it.
+Search for artists, songs and albums. Both plans support artist radio; Premium also supports on-demand playback and a queue for eligible recordings.
 
-Click **+** beside a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. Open **Song queue** beside Lyrics. Drag a song to reorder it or focus it and press **Alt + ↑ / ↓**. Click a title to play it immediately. Both Home layouts share one queue. Each recording can appear once at a time. Signing out or quitting clears it.
+Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album, the next album track plays after the queue finishes. Quitting or signing out clears the queue.
 
-Queued songs play first when a track ends, you press Next or you give a station song a thumbs-down. If the queue interrupts an album, the next album track plays when the queue ends. Choosing a new song, album or station directly replaces that plan.
+On-demand playback stops when it finishes by default. In **Settings → Playback → After on-demand playback**, you can return to the previous station or start song radio instead. Pandora determines playback availability.
 
-Playback stops by default after the last on-demand song or album track. In **Settings → Playback → After on-demand playback**, Premium listeners can instead return to the previous station or start song radio. Song radio can add a station to your collection. You can skip the final song when Pandora allows it and the chosen destination is available. Returning to Shuffle continues the mix you were playing, even if you saved another mix in the meantime. Returning without a previous station stops playback.
-
-Pandora determines [subscription and playback availability](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/). Individual recordings can be unavailable even with Premium.
-
-### Mini player, fullscreen and lyrics
+### Mini player, fullscreen and settings
 
 ![Wide mini player with artwork, ratings, transport and volume controls](docs/assets/mini-wide.png)
 
-Click **Mini Player** to keep a floating controller above your work. For a taller, artwork-first window, enable **Use legacy miniplayer** in **Settings → General** before opening it again. Each mini player remembers where you left it, including on a second monitor. The wide player also remembers its width.
+Keep the mini player above your other windows or switch to the taller legacy layout in **Settings → General**. Each layout remembers its own position. Press **F11** for **Cinematic** artwork or **Cinematic with Lyrics**. Timed lyrics follow playback when available.
 
-Press **F11** for fullscreen. Choose **Cinematic** for a clock and large artwork or **Cinematic with Lyrics** for a side-by-side view. Search and switch stations without leaving fullscreen. **Esc** closes the current panel, then exits fullscreen.
+Settings search finds individual controls. Search for “EQ” or “tray,” or reset one category without resetting the others. Appearance includes **Adaptive+**, which uses two colors from the current cover. Playback settings include a five-band EQ and experimental volume normalization.
 
-The **Lyrics** button opens lyrics in Now Playing. Timed lines follow playback automatically. When only plain text is available, scroll manually.
-
-### Settings and history
-
-Settings reopens on the last category you selected. Use the search box to find a control by name. Try “EQ” or “tray.” Press **Esc** in the search box to return to your previous category. **Reset to defaults** lists the affected preferences and asks for confirmation before resetting that category.
-
-| Category | What you can change |
-| --- | --- |
-| Appearance | Choose a Home layout, one of ten themes, background effects and lyric highlighting. Adaptive matches the accent to the cover. Adaptive+ extends two colors across the player. Choose Static to keep the colors without animation. |
-| General | Choose the mini player, startup and tray behavior. On Windows, Launch minimized starts on the taskbar even with tray options enabled. Installed builds can start at sign-in. |
-| Playback | Enable the five-band EQ, save a custom curve or try experimental volume normalization. Both audio features start off. |
-| Shortcuts | Add keys for playback and ratings alongside the standard media keys. **Work in background** lets custom bindings work while another app has focus. |
-| Accessibility | Adjust thumbs-up and thumbs-down colors independently of the theme. |
-| Integrations | Enable Discord sharing or silent song notifications. A visible, always-on-top mini player suppresses those notifications. |
-| Support | Check the installed version and review diagnostic logs. |
-
-**History** is off by default. Open the sidebar clock to keep plays for 30, 90 or 365 days, or indefinitely. Filter by station or date, search songs, export JSON or clear the archive. **Statistics** and **Wrapped** use only plays saved on this device. Choose **Save recap as PNG** to export a yearly card. Nothing is posted automatically.
+Turn on local **History** to search, filter and export your plays. **Statistics** and **Wrapped** use only plays saved on this device. Save a yearly recap as PNG without posting it anywhere.
 
 ## Architecture
 
@@ -171,12 +131,6 @@ The renderer publishes the palette through [CSS custom properties](styles.css) s
 
 Dragging the playhead forward two minutes should never add two minutes to Wrapped. The recorder credits at most the time elapsed between samples and ignores large jumps. The statistics view counts listening time separately from rankings, which require at least ten seconds of playback.
 
-### Discord Rich Presence
-
-[The Discord client](discord-rpc.js) communicates with the local desktop app through named pipes on Windows and Unix sockets on macOS and Linux. It buffers partial messages and matches acknowledgements to pending requests. [The presence controller](discord-presence.js) combines rapid updates and derives progress from timestamps, so a skip or seek can update the profile without sending a message every second.
-
-If Discord closes, the controller retries in the background with increasing delays. Playback continues independently. [Discord setup and testing](docs/discord.md) covers the connection lifecycle and how to check the information shown on a profile.
-
 ## Development and testing
 
 Panedora is a personal, educational project exploring desktop interface design, streaming audio and Electron application development. For development, use Node.js 24 with npm to match the test and packaging workflows. The minimum Node.js version is 22.12.0.
@@ -192,7 +146,7 @@ Run `npm start -- --preview-whats-new` to inspect the upgrade dialog without wri
 
 ### Test coverage
 
-The [test workflow](.github/workflows/tests.yml) runs over 400 automated tests, prepares the distribution and exercises the Electron player on Linux. A separate Windows job tests native keyboard shortcuts.
+The [test workflow](.github/workflows/tests.yml) runs the Node test suite and exercises the Electron player on Linux. A separate Windows job tests native keyboard shortcuts.
 
 | Command | What it exercises |
 | --- | --- |
@@ -204,11 +158,11 @@ The [test workflow](.github/workflows/tests.yml) runs over 400 automated tests, 
 
 The Linux workflow also runs `npm run test:electron` to exercise [sign-in verification](tests/electron-verification-smoke.js) against a simulated challenge. Support for live Pandora challenges remains experimental.
 
-### Builds and releases
+### Automated builds and releases
 
-Run `npm run prepare-dist` to assemble the application files under `dist/`. Use `npm run build` to package the app for the current platform with [electron-builder](electron-builder.config.js). When the desktop interface changes, regenerate the [website demo](scripts/build-site-demo.js) with `npm run build:site-demo`. Run `node scripts/build-site-demo.js --check` to verify the committed snapshot.
+The [GitHub Actions release workflow](.github/workflows/release.yml) builds the app on separate Windows, macOS and Linux runners. Once all builds succeed, the workflow attaches the installers to the matching release. You don’t need to compile Panedora yourself. Download the package for your system from [Releases](https://github.com/MitchellBrovarnik/Panedora/releases/latest).
 
-The [release workflow](.github/workflows/release.yml) takes the version from the release tag and builds on separate Windows, macOS and Linux runners. Each runner uploads its artifacts. Once all builds succeed, the upload job collects the installers and attaches them to the GitHub release, preserving existing release notes.
+To package the app locally, run `npm run build`. If the desktop interface changes, regenerate the website demo with `npm run build:site-demo` and verify the snapshot with `node scripts/build-site-demo.js --check`.
 
 ## Privacy and local data
 
@@ -223,9 +177,13 @@ After an interrupted session, Panedora may offer **Review log** on the next laun
 
 [Report a bug](https://github.com/MitchellBrovarnik/Panedora/issues) with your operating system, Panedora version, steps to reproduce and what you expected to happen. Use [Discussions](https://github.com/MitchellBrovarnik/Panedora/discussions) for feature ideas.
 
+If Panedora makes listening on your desktop a little better, consider [starring the repo](https://github.com/MitchellBrovarnik/Panedora).
+
 ## License and disclaimer
 
-Panedora is source-available under [CC BY-NC-ND 4.0](LICENSE.md). You can study the source and share the unmodified work with attribution for noncommercial purposes. The license prohibits commercial use and distribution of modified versions. Please leave the Pandora backend integration unchanged.
+### A note to developers
+
+Panedora is source-available for educational purposes under [CC BY-NC-ND 4.0](LICENSE.md). You’re welcome to explore and learn from the code. You may share the unmodified work with attribution for noncommercial purposes, but the license does not permit distributing modified versions. To help prevent abuse of the legacy Pandora API, please leave the Pandora backend integration unchanged.
 
 Bundled assets retain their own licenses. [Inter](assets/Inter-OFL.txt) and the [Boxicons font](docs/assets/Boxicons-OFL.txt) use the SIL Open Font License 1.1. [Boxicons CSS](docs/assets/Boxicons-MIT.txt) uses MIT. Inter comes from the [official project](https://github.com/rsms/inter/tree/353b61b9f4430d5f420d56605a6e7993e0941470). The website uses Boxicons 2.1.4 with local font paths.
 
