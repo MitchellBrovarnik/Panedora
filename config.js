@@ -24,9 +24,29 @@ const defaultConfig = {
 };
 
 // Match listening history's account key without keeping a login email after sign-out.
-function localMixKey(email) {
+function accountKey(email) {
     const account = typeof email === 'string' && email.trim().toLowerCase();
     return account ? crypto.createHash('sha256').update(account).digest('hex') : null;
+}
+
+const afterPlaybackChoices = new Set(['stop', 'return', 'radio']);
+
+// The two legacy records could belong to different listeners. Never infer
+// ownership from whichever login happens to be active during the upgrade.
+function migratePlayback(stored, afterPlayback, stationRecency) {
+    const choices = accountKey(afterPlayback?.account);
+    const stations = accountKey(stationRecency?.account);
+    const profiles = { ...stored.playbackByAccount };
+    if (choices && afterPlaybackChoices.has(afterPlayback.choice)) {
+        profiles[choices] = { afterPlayback: afterPlayback.choice, ...profiles[choices] };
+    }
+    const dates = stationRecency?.playedAt;
+    if (stations && dates && typeof dates === 'object' && !Array.isArray(dates)) {
+        const playedAt = Object.fromEntries(Object.entries(dates).filter(([id, date]) =>
+            id && typeof date === 'string' && Number.isFinite(Date.parse(date))));
+        profiles[stations] = { playedAt, ...profiles[stations] };
+    }
+    stored.playbackByAccount = profiles;
 }
 
 // Read config from file
@@ -35,9 +55,10 @@ function readConfig() {
         const configPath = getConfigPath();
         if (fs.existsSync(configPath)) {
             const data = fs.readFileSync(configPath, 'utf8');
-            const { localMix, ...stored } = JSON.parse(data);
+            const { localMix, afterPlayback, stationRecency, ...stored } = JSON.parse(data);
+            if (afterPlayback || stationRecency) migratePlayback(stored, afterPlayback, stationRecency);
             // Migrate the old single mix under its original owner on the next config write.
-            const owner = localMixKey(localMix?.account);
+            const owner = accountKey(localMix?.account);
             if (owner && Array.isArray(localMix.ids)) {
                 const { mode, ids, presets, activePreset } = localMix;
                 stored.localMixes = { [owner]: { mode, ids, presets, activePreset }, ...stored.localMixes };
@@ -82,6 +103,24 @@ function setConfig(key, value) {
     config[key] = value;
     configCache = config;
     writeConfig(config);
+}
+
+function playbackPreferences() {
+    const stored = getConfig();
+    const key = accountKey(stored.credentials?.email);
+    return (key && stored.playbackByAccount?.[key]) || {};
+}
+
+function savePlaybackPreferences(changes) {
+    const stored = getConfig();
+    const key = accountKey(stored.credentials?.email);
+    if (!key) return false;
+    const profiles = stored.playbackByAccount;
+    const playbackByAccount = { ...profiles, [key]: { ...profiles?.[key], ...changes } };
+    const next = { ...stored, playbackByAccount };
+    if (!writeConfig(next)) return false;
+    configCache = next;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -261,18 +300,10 @@ module.exports = {
 
     getNormalizeVolume: () => getConfig().normalizeVolume === true,
     getAfterPlayback: () => {
-        const stored = getConfig();
-        return stored.credentials?.email && stored.afterPlayback?.account === stored.credentials.email
-            ? stored.afterPlayback.choice : 'stop';
+        const choice = playbackPreferences().afterPlayback;
+        return afterPlaybackChoices.has(choice) ? choice : 'stop';
     },
-    setAfterPlayback: choice => {
-        const account = getConfig().credentials?.email;
-        if (!account || !['stop','return','radio'].includes(choice)) return false;
-        const next = { ...getConfig(), afterPlayback:{ account, choice } };
-        if (!writeConfig(next)) return false;
-        configCache = next;
-        return true;
-    },
+    setAfterPlayback: choice => afterPlaybackChoices.has(choice) && savePlaybackPreferences({ afterPlayback: choice }),
     setNormalizeVolume: enabled => {
         if (typeof enabled !== 'boolean') return false;
         const next = { ...getConfig(), normalizeVolume: enabled };
@@ -338,7 +369,7 @@ module.exports = {
     // Keep each login's local shuffle preferences independent of the current session.
     getLocalMix: () => {
         const stored = getConfig();
-        const key = localMixKey(stored.credentials?.email);
+        const key = accountKey(stored.credentials?.email);
         const mix = key && stored.localMixes?.[key];
         if (!Array.isArray(mix?.ids)) return { mode:'pandora', ids:[] };
         return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [], activePreset:mix.activePreset,
@@ -347,7 +378,7 @@ module.exports = {
     },
     setLocalMix: ({ mode, ids, presets, activePreset, tuneMode, smart, lastShuffle }) => {
         const stored = getConfig();
-        const key = localMixKey(stored.credentials?.email);
+        const key = accountKey(stored.credentials?.email);
         if (!key) return false;
         const mix = { mode, ids, presets, activePreset };
         if (lastShuffle) mix.lastShuffle = lastShuffle;
@@ -397,27 +428,17 @@ module.exports = {
     },
 
     // Pandora can return old play dates immediately after a station selection.
-    // Keep local dates across renderer reloads/restarts, isolated by account.
-    getStationRecency: () => {
-        const stored = getConfig();
-        const account = stored.credentials?.email?.trim().toLowerCase();
-        return account && stored.stationRecency?.account === account
-            ? { ...stored.stationRecency.playedAt } : {};
-    },
+    // Keep only the last play date per station, isolated by account.
+    getStationRecency: () => ({ ...playbackPreferences().playedAt }),
     rememberStationPlayed: (stationId, playedAt) => {
-        const stored = getConfig();
-        const account = stored.credentials?.email?.trim().toLowerCase();
-        if (!account || !stationId || !Number.isFinite(Date.parse(playedAt))) return;
-        const previous = stored.stationRecency?.account === account ? stored.stationRecency.playedAt : {};
-        setConfig('stationRecency', { account, playedAt: { ...previous, [stationId]: playedAt } });
+        if (!stationId || typeof playedAt !== 'string' || !Number.isFinite(Date.parse(playedAt))) return;
+        savePlaybackPreferences({ playedAt: { ...playbackPreferences().playedAt, [stationId]: playedAt } });
     },
     forgetStationRecency: stationId => {
-        const stored = getConfig();
-        const account = stored.credentials?.email?.trim().toLowerCase();
-        if (!account || stored.stationRecency?.account !== account) return;
-        const playedAt = { ...stored.stationRecency.playedAt };
+        const playedAt = { ...playbackPreferences().playedAt };
+        if (!Object.hasOwn(playedAt, stationId)) return;
         delete playedAt[stationId];
-        setConfig('stationRecency', { account, playedAt });
+        savePlaybackPreferences({ playedAt });
     },
 
     // Check if logged in
@@ -432,14 +453,12 @@ module.exports = {
         setConfig('csrfToken', null);
     },
 
-    // Sign out without removing device preferences or account-specific local mixes.
+    // Keep device settings and each account's local mixes and playback preferences.
     clearAll: () => {
         configCache = {
             ...getConfig(), ...defaultConfig,
-            afterPlayback: null,
             shuffleStation: null,
-            shuffleReturnModes: null,
-            stationRecency: null
+            shuffleReturnModes: null
         };
         writeConfig(configCache);
     }
