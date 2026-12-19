@@ -1,6 +1,7 @@
 # Panedora
 
-[![Download latest release](https://img.shields.io/badge/Download-Latest%20Release-7050C7?style=for-the-badge&logo=github&logoColor=white)](https://github.com/MitchellBrovarnik/Panedora/releases/latest)
+[![Download latest release](https://img.shields.io/badge/Download-Latest%20Release-7050C7?style=flat&logo=github&logoColor=white)](https://github.com/MitchellBrovarnik/Panedora/releases/latest)
+[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg?style=flat)](LICENSE.md)
 
 Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux**, with customizable themes, station mixes, mini players and synchronized lyrics.
 
@@ -182,8 +183,6 @@ After an interrupted session, Panedora may offer **Review log** on the next laun
 If Panedora makes listening on your desktop a little better, consider [starring the repo](https://github.com/MitchellBrovarnik/Panedora).
 
 ## License and disclaimer
-
-[![License: CC BY-NC-ND 4.0](https://img.shields.io/badge/License-CC%20BY--NC--ND%204.0-lightgrey.svg)](LICENSE.md)
 
 ### A note to developers
 
