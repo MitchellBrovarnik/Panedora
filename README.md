@@ -14,7 +14,7 @@ Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux*
 
 [Getting started](#getting-started) · [New Home (Beta)](#new-home-beta) · [Listening features](#listening-features) · [Architecture](#architecture) · [Development and testing](#development-and-testing) · [Privacy](#privacy-and-local-data) · [Support](#support)
 
-![Panedora’s New Home (Beta) with Night Drive Radio playing, three pinned stations, a custom Shuffle mix and the Play again list](docs/screenshot.png)
+![Panedora’s New Home (Beta) mockup with Night Drive Radio playing, purple and pink Adaptive+ colors, three pinned stations, the Road Trip mix and Play again](docs/screenshot.png)
 
 ## Getting started
 
