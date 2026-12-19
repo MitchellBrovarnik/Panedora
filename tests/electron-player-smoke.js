@@ -2190,11 +2190,22 @@ app.whenReady().then(async () => {
     assert.equal(await demoRun('AppState.playerState.isShuffle'), false, 'Save leaves the station playing');
     await demoRun("document.getElementById('library-shuffle-card').click()");
     await waitFor(() => demoRun('AppState.playerState.isShuffle'), 'start sample shuffle');
+    const desktopSize = site.getContentSize();
+    site.setContentSize(320, 900);
+    await waitFor(() => demoRun('innerWidth <= 320'), 'narrow Shuffle demo');
     await demoRun("renderPage('home')");
     assert.equal(await demoRun("document.querySelector('.radio-feature h1').textContent"), 'Sample mix');
     assert.equal(await demoRun("document.querySelector('.radio-feature .radio-badge').textContent"), 'Local Shuffle');
+    const fitsDemo = selector => demoRun(`(() => {
+        const el = document.querySelector('${selector}');
+        return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth;
+    })()`);
+    assert.equal(await fitsDemo('.radio-feature .radio-badge'), true, 'Local Shuffle fits on narrow Home');
     await demoRun("document.querySelector('.radio-sleeve').click()");
     assert.equal(await demoRun("document.getElementById('np-source').textContent"), 'Sample mix');
+    assert.equal(await fitsDemo('#np-source'), true, 'The mix name fits in narrow Now Playing');
+    site.setContentSize(...desktopSize);
+    await waitFor(() => siteRun(`innerWidth === ${desktopSize[0]}`), 'restore desktop demo');
     await demoRun("renderPage('library'); document.querySelector('#library-cards [data-id=\"evening-mix\"] .card-remove-button').click(); document.getElementById('station-remove-confirm').click()");
     await waitFor(() => demoRun("!document.getElementById('station-remove-dialog').open"), 'demo library removal confirmed');
     assert.equal(await demoRun("!!document.querySelector('#library-cards [data-id=\"evening-mix\"], #stations-list [data-id=\"evening-mix\"]')"), false, 'Library and sidebar update immediately');
