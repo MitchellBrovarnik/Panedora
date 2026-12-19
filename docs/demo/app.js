@@ -5894,8 +5894,8 @@ async function init() {
     // Request initial data
     await window.api.init();
 
-    // Render initial page
-    renderPage('home');
+    // Login shows Home before the station list arrives. Keep any page opened in the meantime.
+    if (AppState.currentPage === 'home') renderPage('home');
     void checkForUpdateNotice();
 }
 
