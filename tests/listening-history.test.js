@@ -157,6 +157,59 @@ test('History shows saved ratings and active listening totals without rescanning
     assert.equal(rating(), '');
 });
 
+test('live Statistics and Wrapped updates preserve keyboard navigation without reclaiming focus', async t => {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    const { document } = window;
+    const root = document.querySelector('main');
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    const row = { title: 'Current song', artist: 'Artist', station: 'Radio', seconds: 10, started: Date.now() };
+    const history = { days: 'forever', scan: async visit => visit(row), error: error => assert.fail(error) };
+    window.eval(archiveUI)(history, root);
+    const panel = root.querySelector('#archive-recap');
+    const refresh = () => {
+        row.seconds += 60;
+        history.changed({ insights: true });
+        return settle();
+    };
+    const move = key => document.activeElement.dispatchEvent(new window.KeyboardEvent('keydown', { key }));
+    for (const view of ['stats', 'wrapped']) {
+        const tab = root.querySelector('[data-view="' + view + '"]');
+        tab.click();
+        await settle();
+        const grouping = view === 'stats' ? 'weekday' : 'hour';
+        const selector = '[data-grouping="' + grouping + '"]';
+        panel.querySelector(selector).click();
+        panel.querySelector(selector).focus();
+        await refresh();
+        assert.equal(document.activeElement, panel.querySelector(selector));
+        assert.equal(document.activeElement.getAttribute('aria-pressed'), 'true');
+
+        const stop = () => panel.querySelector('.recap-bar[tabindex="0"]');
+        const peak = stop().dataset.period;
+        stop().focus();
+        move('ArrowLeft');
+        const selected = document.activeElement.dataset.period;
+        assert.notEqual(selected, peak);
+        await refresh();
+        assert.equal(document.activeElement.dataset.period, selected);
+        assert.equal(document.activeElement, stop());
+        assert.equal(stop().hasAttribute('data-highlighted'), true);
+        assert.equal(panel.querySelectorAll('.recap-bar[tabindex="0"]').length, 1);
+        move('ArrowRight');
+        assert.equal(document.activeElement.dataset.period, peak);
+        move('ArrowLeft');
+        const pending = refresh();
+        tab.focus();
+        await pending;
+        assert.equal(document.activeElement, tab);
+        assert.equal(stop().dataset.period, selected);
+    }
+    panel.querySelector('.archive-save-recap').focus();
+    await refresh();
+    assert.equal(document.activeElement, panel.querySelector('.archive-save-recap'));
+});
+
 test('History confirms retention and deletion inside the app and only applies accepted actions', async t => {
     const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only' });
     t.after(() => window.close());

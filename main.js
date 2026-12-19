@@ -1019,9 +1019,6 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
                 if (action === 'select') {
                     selection = requestedSelection;
                     position = 0;
-                } else if (returnAlbum?.selection === selection) {
-                    // Replaying the interrupted album itself restores normal order.
-                    returnAlbum = null;
                 }
                 track = await api.catalog.start(selection, position, isCurrent);
             }
@@ -1058,9 +1055,11 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
         if (continuePlayback) {
             ({ selection, position } = returnAlbum);
             track = await api.catalog.start(selection, position, isCurrent);
-            returnAlbum = null;
         }
         if (!isCurrent()) return { success: false };
+        // Previous and Replay can also restore album order after a queue failure.
+        // Only keep a bookmark while playing a different selection.
+        if (returnAlbum?.selection === selection) returnAlbum = null;
         const returnStation = previous?.returnStation || (currentStation && {
             id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation), mix: activeMix
         });
@@ -2113,13 +2112,19 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
             if (catalogSession && value && !matchesCurrentTrack(value)) return getCurrentState();
             if (catalogSession) return changeCatalogTrack('previous', value);
             return { success: false };
-        case 'replayCurrent':
+        case 'replayCurrent': {
+            const ended = pendingQueueEnd();
             if (!isAppRenderer(event) || !api?.hasPremiumAccess?.() || !isPaused || stationLoading ||
                 streamReclaimed || !value?.trackToken || !matchesCurrentTrack(value) ||
-                (!catalogSession?.finished && !pendingQueueEnd()) || !getCurrentState().canRestart) {
+                (!catalogSession?.finished && !ended) || !getCurrentState().canRestart) {
                 return { success: false };
             }
-            return catalogSession ? changeCatalogTrack('replayCurrent') : resumePlayer({ replayStation: true });
+            // Supersede an older lookup before asking Pandora to resume. Its
+            // result must neither replace nor pause the replay. Keep the queue.
+            if (queueAdvance?.revision === selectionRevision) selectionRevision++;
+            if (catalogSession) return changeCatalogTrack('replayCurrent', ended ?? undefined);
+            return resumePlayer({ replayStation: true });
+        }
         case 'thumbUp':
             return await thumbUp(value);
         case 'thumbDown':

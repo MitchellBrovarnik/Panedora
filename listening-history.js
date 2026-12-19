@@ -493,6 +493,11 @@ function archiveInsights(history, root, find, valid) {
             panel.textContent = 'No listening time saved for this period.';
             return;
         }
+        // A live recount keeps the same view and button order. Capture focus
+        // after the asynchronous scan so we respect any navigation during it.
+        const controls = refresh ? [...panel.querySelectorAll('button')] : [];
+        const focused = controls.indexOf(document.activeElement);
+        const tabStop = controls.findIndex(button => button.matches('.recap-bar[tabindex="0"]'));
         panel.innerHTML = `<div class="recap-hero">
           <p>${target ? 'PANEDORA WRAPPED　/　' + target : 'ALL SAVED HISTORY'}</p>
           <h2>${recapCount(data.minutes, 'minute')}</h2>
@@ -555,6 +560,14 @@ function archiveInsights(history, root, find, valid) {
             const note = document.createElement('p');
             note.textContent = 'Most-played artist first saved in ' + target + ' · ' + data.discovery;
             panel.querySelector('.recap-hero').append(note);
+        }
+        if (controls.length) {
+            const updated = panel.querySelectorAll('button');
+            if (tabStop >= 0) {
+                chart.querySelector('.recap-bar[tabindex="0"]').tabIndex = -1;
+                updated[tabStop].tabIndex = 0;
+            }
+            if (focused >= 0) updated[focused].focus({ preventScroll: true });
         }
     }
     const open = view => display(view).catch(history.error);

@@ -1902,6 +1902,34 @@ test('album transport preserves the selected order, pauses the active catalog it
     assert.equal(station.isPlaying, true);
 });
 
+test('Previous after a failed queue start restores album order without repeating the last track', async () => {
+    for (const retry of [false, true]) {
+        const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+        const end = () => s.command('next', { ...s.position(180), natural: true });
+        const select = s.api.catalog.selection;
+        s.api.catalog.selection = async id => id === 'AL:1'
+            ? { albumId: id, ids: ['TR:21', 'TR:22', 'TR:23'] } : select(id);
+        await s.select('album:AL:1');
+        await end();
+        editQueue(s, 'add', 'TR:42');
+        const start = s.api.catalog.start;
+        s.api.catalog.start = async () => { throw new Error('Unavailable queue item'); };
+        assert.equal((await end()).success, false);
+        s.api.catalog.start = start;
+        if (!retry) assert.equal(editQueue(s, 'remove', 'TR:42'), true);
+
+        assert.equal((await s.command('prev', s.position(1))).success, true);
+        const order = retry ? ['TR:21', 'TR:42', 'TR:22', 'TR:23'] : ['TR:21', 'TR:22', 'TR:23'];
+        for (const token of order) {
+            assert.equal(s.getCurrentState().trackToken, token);
+            assert.equal(s.getCurrentState().isPlaying, true);
+            await end();
+        }
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().queue.length, 0);
+    }
+});
+
 test('Replay starts the finished album track again while Play restarts the album', async () => {
     const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
     const end = () => s.command('next', { ...s.position(180), natural: true });
@@ -2974,10 +3002,60 @@ async function failQueueAtEnd(s, step, edit = 'remove') {
     s.api.catalog[step] = original;
     assert.equal(s.getCurrentState().isPlaying, false);
     assert.equal(s.getCurrentState().queue[0].id, 'TR:42');
-    assert.equal(editQueue(s, edit, 'TR:42'), true);
+    if (edit) assert.equal(editQueue(s, edit, 'TR:42'), true);
     assert.equal(s.getCurrentState().isPlaying, false, 'editing should not start playback');
     return ending;
 }
+
+test('station Replay takes precedence over a slow queue retry, even while awaiting approval', async () => {
+    for (const fail of [false, true]) {
+        for (const early of [false, true]) {
+            const s = catalogPlayer();
+            s.seed([track(0, 'A'), track(0, 'B')]);
+            await failQueueAtEnd(s, 'selection', null);
+            s.messages.length = 0;
+            const lookup = Promise.withResolvers();
+            const approval = Promise.withResolvers();
+            const select = s.api.catalog.selection;
+            s.api.catalog.selection = () => lookup.promise;
+            s.api.playbackResumed = () => approval.promise;
+            const retry = s.command('play');
+            await tick();
+            const replay = s.command('replayCurrent', s.position());
+            if (!early) {
+                approval.resolve({ success: true });
+                await replay;
+            }
+            if (fail) lookup.reject(new Error('Expired queue lookup'));
+            else lookup.resolve(await select('TR:42'));
+            await retry;
+            if (early) approval.resolve({ success: true });
+            assert.equal((await replay).success, true);
+            assert.equal(s.getCurrentState().trackToken, 'A');
+            assert.equal(s.getCurrentState().isPlaying, true);
+            assert.equal(s.getCurrentState().trackEnded, false);
+            assert.equal(s.messages.some(m => m.name === 'UI:ERROR'), false);
+            assert.equal(s.getCurrentState().queue[0].id, 'TR:42');
+            s.api.catalog.selection = select;
+            await s.command('next', { ...s.position(180), natural: true });
+            assert.equal(s.getCurrentState().trackToken, 'TR:42', 'the next natural end still plays the queue');
+        }
+    }
+});
+
+test('Replay reports the actual natural end once after a failed queue lookup or start', async () => {
+    for (const step of ['selection', 'start']) {
+        const s = catalogPlayer();
+        await s.select('album:AL:1');
+        await s.handlers.get('PLAYER:CATALOG_EVENT')({ sender: s.window.webContents },
+            { kind: 'progress', ...s.position(150) });
+        await failQueueAtEnd(s, step);
+        await s.command('replayCurrent', s.position());
+        assert.deepEqual(s.calls.filter(([action]) => action === 'ended'), [['ended', 'TR:21', 180]]);
+        assert.equal(s.getCurrentState().trackToken, 'TR:21');
+        assert.equal(s.getCurrentState().isPlaying, true);
+    }
+});
 
 test('removing a failed queue item advances a station only once and leaves later pauses resumable', async () => {
     for (const step of ['selection', 'start']) {
