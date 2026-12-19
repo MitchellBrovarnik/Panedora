@@ -51,8 +51,10 @@ test('only Pandora challenge resources are accepted', () => {
 test('challenge stays hidden until prepared and uses the shared sandboxed session', async () => {
     const { PandoraVerification, windows, ipcMain, session } = setup();
     const verifier = new PandoraVerification();
-    const pending = verifier.show(challenge, blockedUrl);
+    const icon = path.join(__dirname, '..', 'assets', 'icon-256.png');
+    const pending = verifier.show(challenge, blockedUrl, { icon });
     const win = windows[0];
+    assert.equal(win.options.icon, icon);
     assert.equal(win.shown, false);
     assert.equal(win.options.webPreferences.session, session.defaultSession);
     assert.equal(win.options.webPreferences.sandbox, true);
