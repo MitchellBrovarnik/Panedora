@@ -19,7 +19,6 @@ document.addEventListener('DOMContentLoaded', () => {
         history: '<path d="M3 10a9 9 0 1 1 2 8M3 4v6h6m3-3v5l4 2"/>',
         lyrics: '<path d="M3 4h18v13H9l-6 4ZM8 8h8M8 12h5"/>',
         tune: '<path d="M3 7h4m5 0h9M3 17h10m5 0h3"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/>',
-        thumb: '<path d="M7 9v12H3V9h4Zm0 0c2.8-2.7 4-4.3 4-7 3 0 4 1.5 3.1 7h5.4a2.1 2.1 0 0 1 2 2.6l-1.9 7.9A2.2 2.2 0 0 1 17.5 21H7"/>',
         vol: '<path d="M11 4 5 9H2v6h3l6 5V4Zm4 4a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>',
         replay: '<path stroke="none" fill="currentColor" d="M12 5V1L7 6l5 5V7a7 7 0 1 1-7 7H3a9 9 0 1 0 9-9Z"/>'
     };
@@ -28,10 +27,11 @@ document.addEventListener('DOMContentLoaded', () => {
     for (const node of all('[data-i]')) node.innerHTML = icon(node.dataset.i);
 
     const control = (action, image, label) =>
-        '<button class="sim-' + action + '" data-do="' + action + '" aria-label="' + label + '" title="' + label + '">' + icon(image) + '</button>';
+        '<button class="sim-' + action + '" data-do="' + action + '" aria-label="' + label + '" title="' + label + '">' +
+        (image ? icon(image) : '') + '</button>';
     const meta = '<img alt="" class="cover"><div class="info"><strong></strong><span></span></div>';
-    const rating = '<div class="votes">' + control('thumbUp', 'thumb', 'Thumbs up') +
-        control('thumbDown', 'thumb', 'Thumbs down') + '</div>';
+    const rating = '<div class="votes">' + control('thumbUp', null, 'Thumbs up') +
+        control('thumbDown', null, 'Thumbs down') + '</div>';
     const transport = '<div class="transport">' + control('replay', 'replay', 'Replay current song') +
         control('toggle', 'pause', 'Pause') + control('next', 'next', 'Next song') + '</div>';
     const slider = '<div class="simVol">' + icon('vol') + '<input type="range" min="0" max="100" aria-label="Sample volume"></div>';
@@ -59,6 +59,32 @@ document.addEventListener('DOMContentLoaded', () => {
     let player;
     let focusBefore;
     let lastVisibility;
+
+    // Both previews use the player's own thumb artwork and accessible feedback palette.
+    function syncThumbColors() {
+        const style = player.getComputedStyle(player.document.body);
+        for (const name of ['--text-2', '--feedback-up', '--feedback-up-fill', '--feedback-up-hover',
+            '--feedback-down', '--feedback-down-fill', '--feedback-down-hover']) {
+            minis.style.setProperty(name, style.getPropertyValue(name));
+        }
+    }
+    const thumbColors = new MutationObserver(syncThumbColors);
+    function connectThumbs() {
+        for (const [action, direction] of [['thumbUp', 'up'], ['thumbDown', 'down']]) {
+            const svg = player.document.querySelector('#mini-thumb-' + direction + ' svg');
+            if (!svg) continue;
+            for (const button of all('.sim-' + action)) {
+                const copy = svg.cloneNode(true);
+                copy.setAttribute('aria-hidden', 'true');
+                button.replaceChildren(copy);
+            }
+        }
+        thumbColors.disconnect();
+        thumbColors.observe(player.document.documentElement, {
+            attributes: true, attributeFilter: ['class', 'data-colorblind-mode']
+        });
+        syncThumbColors();
+    }
 
     // Keep one sample clock running while any of its views are on screen.
     const visible = new Set([frame]);
@@ -215,8 +241,9 @@ document.addEventListener('DOMContentLoaded', () => {
         frame.setAttribute('aria-busy', 'false');
         fit();
         // Some browsers isolate file:// documents even when both files are local.
-        if (!demo.contentDocument) return;
+        if (!demo.contentDocument?.body) return;
         player = demo.contentWindow;
+        connectThumbs();
         minis.inert = false;
         player.addEventListener('demo-playback', sync);
         player.addEventListener('keydown', event => {

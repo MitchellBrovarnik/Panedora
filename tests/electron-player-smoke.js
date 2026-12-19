@@ -2080,6 +2080,33 @@ app.whenReady().then(async () => {
     assert.equal(await demoRun('AppState.playerState.isPlaying'), false);
     assert.equal(await siteRun("document.querySelector('[data-tall] .sim-toggle').title"), 'Play');
     assert.equal(await siteRun("document.querySelector('.activity-status').textContent"), 'Listening to Panedora');
+    const checkMiniRatings = async feedback => {
+        assert.equal(await demoRun('AppState.playerState.feedback'), feedback);
+        for (const [action, direction] of [['thumbUp', 'up'], ['thumbDown', 'down']]) {
+            const reference = await demoRun(`(() => {
+                const svg = document.querySelector('#mini-thumb-${direction} svg');
+                for (const animation of svg.parentElement.getAnimations()) animation.finish();
+                return [svg.querySelector('path').getAttribute('d'), getComputedStyle(svg).stroke, getComputedStyle(svg).fill];
+            })()`);
+            const icons = await siteRun(`Array.from(document.querySelectorAll('.sim-${action}'), button => {
+                const svg = button.querySelector('svg');
+                return [svg.querySelector('path').getAttribute('d'), getComputedStyle(svg).stroke, getComputedStyle(svg).fill,
+                    button.getAttribute('aria-pressed')];
+            })`);
+            const expected = [...reference, String(action === feedback)];
+            assert.deepEqual(icons, [expected, expected], 'Both mini players match the demo for ' + action);
+        }
+    };
+    await checkMiniRatings(null);
+    await siteRun("document.querySelector('[data-wide] .sim-thumbUp').click()");
+    await checkMiniRatings('thumbUp');
+    await demoRun("applyColorblindMode('tritanopia')");
+    await checkMiniRatings('thumbUp');
+    await siteRun("document.querySelector('[data-tall] .sim-thumbDown').click()");
+    await checkMiniRatings('thumbDown');
+    await siteRun("document.querySelector('[data-wide] .sim-thumbDown').click()");
+    await checkMiniRatings(null);
+    await demoRun("applyColorblindMode('none')");
     const checkSampleControls = async (track, action) => {
         assert.equal(await demoRun('AppState.playerState.track'), track);
         assert.deepEqual(await siteRun("Array.from(document.querySelectorAll('.sim .info strong, .activity-track strong'), el => el.textContent)"), [track, track, track]);
