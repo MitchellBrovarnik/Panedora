@@ -213,7 +213,7 @@ test('New local mix opens a blank custom editor while sample Shuffle keeps playi
 
 test('New Home tracks the playing sample mix separately from the next selection', async t => {
     const s = await setup(t), d = s.document;
-    const badge = () => d.querySelector('.radio-badge')?.textContent;
+    const title = () => d.querySelector('.radio-feature h1').textContent;
     const name = () => d.querySelector('[aria-label="Mix name"]');
     const setName = value => {
         name().value = value;
@@ -230,7 +230,9 @@ test('New Home tracks the playing sample mix separately from the next selection'
     setName('Road Trip');
     d.getElementById('mix-play').click();
     await tick();
-    assert.equal(badge(), 'Road Trip');
+    assert.equal(title(), 'Road Trip');
+    assert.equal(d.querySelector('.radio-badge').textContent, 'Local Shuffle');
+    assert.equal(d.querySelector('.radio-shuffle h2').textContent.trim(), 'Shuffle Stations');
     assert.equal(d.querySelector('.radio-play-mix').title, 'New local mix');
     d.querySelector('.radio-play-mix').click();
     await tick();
@@ -242,27 +244,38 @@ test('New Home tracks the playing sample mix separately from the next selection'
     d.getElementById('mix-save').click();
     await tick();
     await s.w.api.player.next();
-    assert.equal(badge(), 'Road Trip');
+    assert.equal(title(), 'Road Trip');
+    assert.equal(d.getElementById('radio-mix').textContent.trim(), 'Space');
     assert.equal(d.querySelector('.radio-play-mix').title, 'Play Space');
+    d.querySelector('.radio-action').click();
+    assert.equal(d.getElementById('np-source').textContent, 'Road Trip');
+    d.getElementById('np-back-btn').click();
+    await tick();
     d.querySelector('.radio-play-mix').click();
     await tick();
-    assert.equal(badge(), 'Space');
+    assert.equal(title(), 'Space');
     d.querySelector('.radio-edit').click();
     await tick();
     assert.equal(name().value, 'Space');
     setName('Orbit');
     d.getElementById('mix-save').click();
     await tick();
+    assert.equal(title(), 'Orbit');
     await s.w.api.player.next();
-    assert.equal(badge(), 'Orbit');
+    assert.equal(title(), 'Orbit');
     d.getElementById('radio-mix').click();
     assert.equal(d.querySelector('#radio-mix-menu [value=pandora]').textContent.trim(), 'Sample Shuffle');
     d.querySelector('#radio-mix-menu [value=pandora]').click();
     await tick();
-    assert.equal(badge(), 'Orbit');
+    assert.equal(title(), 'Orbit');
     d.querySelector('.radio-play-mix').click();
     await tick();
-    assert.equal(badge(), 'Sample Shuffle');
+    assert.equal(title(), 'Sample Shuffle');
+    assert.equal(d.querySelector('.radio-badge'), null);
+    d.querySelector('.radio-action').click();
+    assert.equal(d.getElementById('np-source').textContent, 'Sample Shuffle');
+    s.api.renderPage('library');
+    assert.equal(d.querySelector('#library-shuffle-card .card-title').textContent, 'Shuffle Stations');
     assert.equal(s.forbidden(), 0);
 });
 

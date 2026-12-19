@@ -1610,6 +1610,11 @@ function selectedMixName(settings) {
         preset.ids.every(id => settings.ids.includes(id)))?.name;
 }
 
+// A deleted or legacy local mix can finish playing without a saved name.
+function shuffleLabel(local, name) {
+    return local ? name || 'Custom mix' : 'Sample Shuffle';
+}
+
 // Saving never restarts an active round. Reflect its new name, or remove
 // the label when this round no longer corresponds to a saved mix.
 function editedPlayingMix(mix, { activePreset, renamedFrom, removedPresets = [] }) {
@@ -1899,6 +1904,7 @@ async function editLocalMix(fresh = false) {
         if (renamedFrom || removedPresets.length) {
             AppState.playerState.shuffleMix = editedPlayingMix(AppState.playerState.shuffleMix, draft);
             window.RadioHome?.updateMixShortcuts(removedPresets, renamedFrom, activePreset);
+            refreshPlaybackSource();
         }
         dialog.close();
         void window.RadioHome?.refreshMix();
@@ -3532,15 +3538,21 @@ function updateHistoryList(list, tracks) {
 // Keep a single audio element, queue and controls in fullscreen. The regular
 // search and library views become transient panels over the listening surface.
 let immersive = null;
-function refreshImmersive() {
-    if (!immersive) return;
+function refreshPlaybackSource() {
     const state = AppState.playerState;
-    if (state.isShuffle) {
-        immersive.station.textContent = 'Shuffle Stations';
-        return;
+    const source = document.getElementById('np-source');
+    if (!source && !immersive) return;
+    const label = state.isShuffle ? shuffleLabel(!!state.shuffleMix, state.shuffleMix?.name) : state.stationName || '';
+    if (source) {
+        source.textContent = label;
+        source.title = label;
+        source.hidden = !label || (!state.isShuffle && !window.RadioHome?.enabled());
     }
+    if (!immersive) return;
     const mode = state.stationModes?.modes?.find(m => m.id === state.stationModes.currentModeId);
-    immersive.station.textContent = [state.stationName || state.album || 'Panedora', mode?.name].filter(Boolean).join('  ·  ');
+    const heading = state.isShuffle ? label : [label || state.album || 'Panedora', mode?.name].filter(Boolean).join('  ·  ');
+    immersive.station.textContent = heading;
+    immersive.station.title = heading;
 }
 
 // A natural track change should never dismiss a search in progress.
@@ -3639,7 +3651,7 @@ async function enterImmersive() {
     }, options);
     try {
         const ready = document.documentElement.requestFullscreen();
-        refreshImmersive();
+        refreshPlaybackSource();
         showImmersiveLayout();
         await ready;
     } catch {
@@ -3667,11 +3679,6 @@ document.addEventListener('keydown', event => {
     }
 });
 
-function nowPlayingSource() {
-    const state = AppState.playerState;
-    return state.isShuffle ? 'Shuffle Stations' : state.stationName || '';
-}
-
 function renderNowPlayingPage() {
     const { track, artist, album, coverArt, time, duration, isPlaying } = AppState.playerState;
 
@@ -3687,7 +3694,7 @@ function renderNowPlayingPage() {
                     <img id="np-large-art" src="${PLAYER_ART_PLACEHOLDER}" alt="Album Art" />
                 </div>
                 <div class="np-track-info">
-                    <p class="np-source" id="np-source" hidden>${escapeHtml(nowPlayingSource())}</p>
+                    <p class="np-source" id="np-source" hidden></p>
                     <h2 class="np-track" id="np-large-title">${escapeHtml(track || 'Not Playing')}</h2>
                     <p class="np-artist" id="np-large-artist">${escapeHtml(artist || 'Select a station')}</p>
                     <p class="np-album" id="np-large-album">${escapeHtml(album || '')}</p>
@@ -3736,6 +3743,7 @@ function renderNowPlayingPage() {
 
     document.getElementById('np-thumbup')?.addEventListener('click', () => handleThumb(true));
     document.getElementById('np-thumbdown')?.addEventListener('click', () => handleThumb(false));
+    refreshPlaybackSource();
     renderStationModes();
     requestStationModes();
 }
@@ -4416,10 +4424,8 @@ function updatePlayerUI(state) {
     updateFooterThumbVisibility();
     updateActiveStation();
     if (AppState.currentPage === 'home') window.RadioHome?.sync();
-    const source = document.getElementById('np-source');
-    if (source) source.textContent = nowPlayingSource();
+    refreshPlaybackSource();
     renderStreamPrompt();
-    refreshImmersive();
     if (AppState.currentPage === 'nowplaying') {
         renderStationModes();
         if (AppState.playerState.stationModes?.status === 'idle') requestStationModes();
@@ -6034,7 +6040,7 @@ window.RadioHome = (() => {
         const ids = local ? settings.ids : stations.find(isShuffleCollectionStation)?.shuffleStationIds;
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
         const members = settings.mode === 'all' ? eligible : eligible.filter(s => ids?.includes(idOf(s)));
-        const name = local ? selectedMixName(settings) || 'Custom mix' : 'Sample Shuffle';
+        const name = shuffleLabel(local, selectedMixName(settings));
         return { name, members, local };
     }
 
@@ -6271,16 +6277,16 @@ window.RadioHome = (() => {
             document.getElementById('main-scroll').getBoundingClientRect()), mix.name);
     }
 
-    function drawFeature(home, state, { station, covers, title, mixName, artist, origin }) {
+    function drawFeature(home, state, { station, covers, title, localMix, artist, origin }) {
         const feature = home.querySelector('.radio-feature');
         const active = !!(state.stationId || state.onDemand);
-        const lastMix = !active && mixName;
+        const lastMix = !active && state.isShuffle;
         const hint = active ? 'Open Now Playing' : lastMix ? 'Play mix' : station ? 'Play station' : 'Find a station';
         const action = active ? () => renderPage('nowplaying') : station ? () => playStation(station) : () => renderPage('search');
         feature.innerHTML = `<div class="radio-line">
                 <span class="radio-live">${icon(state.isShuffle ? 'shuffle' : 'signal')}<span></span></span>
                 ${origin ? `<span class="radio-origin">${origin}</span>` : ''}
-                ${mixName ? `<span class="radio-badge">${escapeHtml(mixName)}</span>` : ''}</div>
+                ${localMix ? '<span class="radio-badge">Local Shuffle</span>' : ''}</div>
             <div class="radio-art">
                 <button class="radio-sleeve" title="${hint}" aria-label="${hint}">
                     <span class="vinyl"></span><span class="radio-cover"></span>
@@ -6377,7 +6383,7 @@ window.RadioHome = (() => {
             mode: state.shuffleMix.all ? 'all' : 'custom', ids: state.shuffleMix.ids,
             activePreset: state.shuffleMix.name, presets: home.mix?.presets
         } : { mode: 'pandora' }, stations);
-        const title = state.isShuffle ? 'Shuffle Stations' : state.onDemand ? state.track || 'On demand'
+        const title = playingMix ? playingMix.name : state.onDemand ? state.track || 'On demand'
             : current?.name || state.stationName || 'Find your station';
         const artist = state.onDemand ? state.artist || '' : '';
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
@@ -6385,10 +6391,10 @@ window.RadioHome = (() => {
         const covers = playingMix ? playingMix.members.slice(0, 4).map(s => s.image)
             : [state.onDemand ? state.coverArt : current?.image];
         const featureKey = JSON.stringify([!!state.onDemand, state.stationId && !state.isShuffle, current && idOf(current),
-            title, covers, playingMix?.name, artist, origin]);
+            title, covers, playingMix?.local, artist, origin]);
         if (home.featureKey !== featureKey) {
             home.featureKey = featureKey;
-            drawFeature(home, state, { station: current, covers, title, mixName: playingMix?.name, artist, origin });
+            drawFeature(home, state, { station: current, covers, title, localMix: playingMix?.local, artist, origin });
         }
         const live = home.querySelector('.radio-live span');
         const status = state.stationLoading ? 'Loading' : state.isPlaying ? (state.onDemand ? 'Playing' : 'On air')
