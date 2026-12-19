@@ -79,6 +79,11 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .np-content { gap: 20px; }
     .np-left, .np-right { flex-basis: 100%; min-width: 0; }
     .np-artwork { width: min(230px, 100%); height: auto; aspect-ratio: 1; margin-inline: auto; }
+    /* Give the playing mix the full column above recent songs in the narrow demo. */
+    body:not([data-stage]) .radio-player .np-content { container-type: normal; display: block; }
+    body:not([data-stage]) .radio-player .np-artwork { width: min(230px, 100%); }
+    body:not([data-stage]) .radio-player .np-right { height: auto; max-width: 100%; }
+    body:not([data-stage]) .radio-player .station-tuning:not([hidden]) { grid-template-columns: 1fr; }
     .np-track { font-size: 23px; }
     .np-artist { font-size: 14px; }
     .history-item { min-width: 0; }
@@ -147,6 +152,10 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .radio-shuffle, .radio-browse { padding: 10px; }
     .radio-feature { min-height: 350px; }
     .radio-heading h1 { font-size: clamp(18px, 6vw, 23px); }
-    .radio-live { font-size: 10px; }
+    .radio-live { font-size: 10px; gap: 4px; white-space: nowrap; }
+    .radio-badge { padding: 5px; font-size: 11px; }
+    .radio-feature .radio-line { gap: 4px; }
+    .np-toolbar { flex-wrap: wrap; column-gap: 4px; }
+    .np-toolbar .back-btn { padding-inline: 5px; font-size: 11px; white-space: nowrap; }
     .radio-choose .station-mode-menu { left: -34px; min-width: 0; width: 170px; }
 }

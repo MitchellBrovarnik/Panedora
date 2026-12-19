@@ -2470,7 +2470,13 @@ function playLocalShuffle(saved) {
     ++selectionRevision;
     sendToUI('UI:LOADING', { isLoading:false });
     const tuneMode = MIX_TUNES.has(saved.tuneMode) ? saved.tuneMode : null;
-    const mix = { ids:saved.ids, all:saved.mode === 'all', name:saved.activePreset, tuneMode, bag:[],
+    // Match the editor for older mixes saved before activePreset existed.
+    // An explicit null means the playing mix should stay unnamed.
+    const name = saved.mode === 'custom' && saved.activePreset === undefined
+        ? saved.presets?.findLast(preset => preset.ids.length === saved.ids.length &&
+            preset.ids.every(id => saved.ids.includes(id)))?.name
+        : saved.activePreset;
+    const mix = { ids:saved.ids, all:saved.mode === 'all', name, tuneMode, bag:[],
         ...SmartShuffle.options(saved.smart) };
     const id = nextMixStation(mix);
     if (!id) return { error:'No eligible stations. Open Edit mix on the Shuffle Stations card.' };

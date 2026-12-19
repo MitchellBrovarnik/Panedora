@@ -14,7 +14,7 @@ Panedora is an unofficial Pandora desktop player for **Windows, macOS and Linux*
 
 [Getting started](#getting-started) · [New Home (Beta)](#new-home-beta) · [Listening features](#listening-features) · [Architecture](#architecture) · [Development and testing](#development-and-testing) · [Privacy](#privacy-and-local-data) · [Support](#support)
 
-![Panedora desktop window with station artwork, sidebar navigation and playback controls](screenshot.png?v=2)
+![Panedora’s New Home (Beta) with Night Drive Radio playing, three pinned stations, a custom Shuffle mix and the Play again list](docs/screenshot.png)
 
 ## Getting started
 
@@ -48,7 +48,9 @@ Fresh installs and the [interactive demo](https://panedora.app/#demo-frame) star
 
 **New Home (Beta)** puts a featured station beside your shortcuts. Pin favorites from Home or Library, edit a Shuffle mix, or click the featured artwork during playback to open the larger player. Premium listeners can replay eligible songs from **Play again**.
 
-In **Your Library**, all your pins appear just below **Shuffle Stations**, newest first. Unpinned stations follow in alphabetical order. **Jump back in** shows up to eight of your newest pins (six in smaller windows). It skips the featured station and fills any open spots with recent stations.
+With **New Home** enabled, **Your Library** shows pinned stations just below **Shuffle Stations**, newest first. Unpinned stations follow in alphabetical order. **Classic** keeps your pins saved and lists stations alphabetically.
+
+On New Home, **Jump back in** shows up to eight of your newest pins (six in smaller windows). It skips the featured station and fills any open spots with recent stations.
 
 | Action | How it works |
 | --- | --- |
@@ -72,7 +74,9 @@ Rate songs with thumbs up or down. Select **Replay** to restart the current stat
 
 ### Search and the Premium queue
 
-Search for artists, songs and albums. Both plans support artist radio; Premium also supports on-demand playback and a queue for eligible recordings.
+With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
+
+On eligible album tracks after the first, **Previous track** switches to **Replay** after 10 seconds. To go back after that, click **Replay**, then **Previous track**. On the first track, **Replay** restarts the song.
 
 Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album, the next album track plays after the queue finishes. Quitting or signing out clears the queue.
 

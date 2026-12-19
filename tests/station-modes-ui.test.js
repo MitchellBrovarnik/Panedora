@@ -1913,23 +1913,24 @@ test('history thumbs escape track tokens and the list keeps its scroll position 
     assert.equal(s.window.document.querySelector('.history-list').scrollTop, 120);
 });
 
-test('F11 shows Shuffle Stations across source changes and restores the direct station and mode', async t => {
+test('F11 keeps the mix name across station changes and restores the direct station and mode', async t => {
     const { window: w, ui, node } = setup(t);
     const d = w.document;
     w.api.window.toggleMini = () => {};
     d.documentElement.requestFullscreen = async () => { d.fullscreenElement = d.documentElement; };
     d.exitFullscreen = async () => { d.fullscreenElement = null; };
-    ui.update({ isShuffle: true, stationName: 'Alice Merton Radio', stationModes: modes(5) });
+    ui.update({ isShuffle: true, shuffleMix: { name: 'Road Trip', ids: ['station-1', 'station-2'] },
+        stationName: 'Alice Merton Radio', stationModes: modes(5) });
     d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'F11', bubbles: true }));
     await tick();
     const label = () => node('stage-nav').querySelector('strong').textContent;
-    assert.equal(label(), 'Shuffle Stations');
+    assert.equal(label(), 'Road Trip');
     ui.update({ stationId: 'station-2', stationName: 'Alessia Cara Radio', stationLoading: true });
-    assert.equal(label(), 'Shuffle Stations');
+    assert.equal(label(), 'Road Trip');
     ui.update({ stationLoading: false, trackToken: 'next', track: 'Next song' });
-    assert.equal(label(), 'Shuffle Stations');
-    ui.update({ stationId: 'native', stationName: 'QuickMix' });
-    assert.equal(label(), 'Shuffle Stations');
+    assert.equal(label(), 'Road Trip');
+    ui.update({ stationId: 'native', stationName: 'QuickMix', shuffleMix: null });
+    assert.equal(label(), 'Pandora Shuffle');
     ui.update({ isShuffle: false, stationId: 'station-1', stationName: 'Alice Merton Radio', stationModes: modes(5) });
     assert.equal(label(), 'Alice Merton Radio  ·  Artist Only');
 });
@@ -2042,8 +2043,8 @@ test('idle New Home features the last heard mix without starting playback or cha
     content.playLastShuffle = async () => { plays++; };
     ui.state.playerState = {};
     await window.RadioHome.refreshMix();
-    assert.equal(choose('.radio-feature h1').textContent, 'Shuffle Stations');
-    assert.equal(choose('.radio-feature .radio-badge').textContent, 'Evening');
+    assert.equal(choose('.radio-feature h1').textContent, 'Evening');
+    assert.equal(choose('.radio-feature .radio-badge').textContent, 'Local Shuffle');
     assert.equal(choose('.radio-live span').textContent, 'Last mix');
     assert.equal(choose('.radio-action').textContent.trim(), 'Play mix');
     assert.equal(choose('.radio-play-mix').title, 'Play Pandora Shuffle');
@@ -2074,7 +2075,8 @@ test('idle Home falls back for unavailable members and supports Pandora Shuffle 
     assert.equal(choose('.radio-action').textContent.trim(), 'Play station');
     settings.lastShuffle = { mode: 'pandora', ids: [] };
     await window.RadioHome.refreshMix();
-    assert.equal(choose('.radio-badge').textContent, 'Pandora Shuffle');
+    assert.equal(choose('.radio-feature h1').textContent, 'Pandora Shuffle');
+    assert.equal(choose('.radio-badge'), null);
     assert.equal(choose('.radio-action').textContent.trim(), 'Play mix');
     assert.ok(choose('.radio-cover svg'));
 });
@@ -2372,7 +2374,8 @@ test('New Home mix selector saves for the next shuffle and the editor filters wi
     node('mix-all').click();
     assert.equal(window.document.querySelectorAll('.mix-options input:checked').length, 2);
     ui.update({ isShuffle: true, shuffleMix: { name: 'Focus', ids: ['station-1'], all: false } });
-    assert.equal(choose('.radio-feature h1').textContent, 'Shuffle Stations');
+    assert.equal(choose('.radio-feature h1').textContent, 'Focus');
+    assert.equal(choose('.radio-badge').textContent, 'Local Shuffle');
     assert.equal(node('np-station-tuning').hidden, true);
     assert.equal(choose('.radio-play-mix').title, 'New local mix');
 });
@@ -2397,7 +2400,8 @@ test('New Home uses the editor’s legacy preset matching, preserves unnamed mix
     await window.RadioHome.refreshMix();
     assert.equal(node('radio-mix').value, 'preset:Focus');
     ui.update({ isShuffle: true, shuffleMix: { ids: settings.ids, all: false } });
-    assert.equal(choose('.radio-badge').textContent, 'Focus');
+    assert.equal(choose('.radio-feature h1').textContent, 'Focus');
+    assert.equal(choose('.radio-badge').textContent, 'Local Shuffle');
     assert.equal(choose('.radio-play-mix').title, 'New local mix');
     window.api.content.getMix = async () => null;
     await window.RadioHome.refreshMix();
@@ -2406,6 +2410,32 @@ test('New Home uses the editor’s legacy preset matching, preserves unnamed mix
     choose('.radio-source button').click();
     await tick();
     assert.equal(node('radio-mix').value, 'custom');
+});
+
+test('mix titles stay distinct from the selected preset and render literally in both layouts', async t => {
+    const { ui, node, choose, window } = radioHome(t);
+    await tick();
+    const name = 'Late <Night> & "Friends"';
+    const mix = { name, ids: ['station-1'], all: false };
+    ui.update({ isShuffle: true, shuffleMix: mix });
+    const heading = choose('.radio-feature h1');
+    assert.equal(heading.textContent, name);
+    assert.equal(heading.title, name);
+    assert.equal(heading.childElementCount, 0);
+    assert.equal(node('radio-mix').textContent.trim(), 'Pandora Shuffle');
+    for (const layout of ['radio', 'classic']) {
+        window.localStorage.setItem('panedora-home-layout', layout);
+        ui.update({ isShuffle: true, shuffleMix: mix });
+        ui.render('nowplaying');
+        assert.equal(node('np-source').hidden, false);
+        assert.equal(node('np-source').textContent, name);
+        ui.update({ shuffleMix: { ...mix, name: null } });
+        assert.equal(node('np-source').textContent, 'Custom mix');
+        ui.update({ shuffleMix: null });
+        assert.equal(node('np-source').textContent, 'Pandora Shuffle');
+        ui.update({ isShuffle: false });
+        assert.equal(node('np-source').hidden, layout === 'classic');
+    }
 });
 
 test('manual edits cancel pending imports and Save and play submits once', async t => {

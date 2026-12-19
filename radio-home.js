@@ -156,7 +156,7 @@ window.RadioHome = (() => {
         const ids = local ? settings.ids : stations.find(isShuffleCollectionStation)?.shuffleStationIds;
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
         const members = settings.mode === 'all' ? eligible : eligible.filter(s => ids?.includes(idOf(s)));
-        const name = local ? selectedMixName(settings) || 'Custom mix' : 'Pandora Shuffle';
+        const name = shuffleLabel(local, selectedMixName(settings));
         return { name, members, local };
     }
 
@@ -393,16 +393,16 @@ window.RadioHome = (() => {
             document.getElementById('main-scroll').getBoundingClientRect()), mix.name);
     }
 
-    function drawFeature(home, state, { station, covers, title, mixName, artist, origin }) {
+    function drawFeature(home, state, { station, covers, title, localMix, artist, origin }) {
         const feature = home.querySelector('.radio-feature');
         const active = !!(state.stationId || state.onDemand);
-        const lastMix = !active && mixName;
+        const lastMix = !active && state.isShuffle;
         const hint = active ? 'Open Now Playing' : lastMix ? 'Play mix' : station ? 'Play station' : 'Find a station';
         const action = active ? () => renderPage('nowplaying') : station ? () => playStation(station) : () => renderPage('search');
         feature.innerHTML = `<div class="radio-line">
                 <span class="radio-live">${icon(state.isShuffle ? 'shuffle' : 'signal')}<span></span></span>
                 ${origin ? `<span class="radio-origin">${origin}</span>` : ''}
-                ${mixName ? `<span class="radio-badge">${escapeHtml(mixName)}</span>` : ''}</div>
+                ${localMix ? '<span class="radio-badge">Local Shuffle</span>' : ''}</div>
             <div class="radio-art">
                 <button class="radio-sleeve" title="${hint}" aria-label="${hint}">
                     <span class="vinyl"></span><span class="radio-cover"></span>
@@ -499,7 +499,7 @@ window.RadioHome = (() => {
             mode: state.shuffleMix.all ? 'all' : 'custom', ids: state.shuffleMix.ids,
             activePreset: state.shuffleMix.name, presets: home.mix?.presets
         } : { mode: 'pandora' }, stations);
-        const title = state.isShuffle ? 'Shuffle Stations' : state.onDemand ? state.track || 'On demand'
+        const title = playingMix ? playingMix.name : state.onDemand ? state.track || 'On demand'
             : current?.name || state.stationName || 'Find your station';
         const artist = state.onDemand ? state.artist || '' : '';
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
@@ -507,10 +507,10 @@ window.RadioHome = (() => {
         const covers = playingMix ? playingMix.members.slice(0, 4).map(s => s.image)
             : [state.onDemand ? state.coverArt : current?.image];
         const featureKey = JSON.stringify([!!state.onDemand, state.stationId && !state.isShuffle, current && idOf(current),
-            title, covers, playingMix?.name, artist, origin]);
+            title, covers, playingMix?.local, artist, origin]);
         if (home.featureKey !== featureKey) {
             home.featureKey = featureKey;
-            drawFeature(home, state, { station: current, covers, title, mixName: playingMix?.name, artist, origin });
+            drawFeature(home, state, { station: current, covers, title, localMix: playingMix?.local, artist, origin });
         }
         const live = home.querySelector('.radio-live span');
         const status = state.stationLoading ? 'Loading' : state.isPlaying ? (state.onDemand ? 'Playing' : 'On air')

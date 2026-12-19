@@ -2235,6 +2235,17 @@ test('late Shuffle fallback needs an explicit reset and cannot retry again or pl
     }
 });
 
+test('playing older mixes resolves the same name as Home while explicitly unnamed mixes stay unnamed', async () => {
+    const presets = [{ name: 'Earlier', ids: ['station-1', 'station-2'] },
+        { name: 'Road Trip', ids: ['station-2', 'station-1'] }];
+    for (const activePreset of [undefined, null, 'Earlier']) {
+        const saved = { mode: 'custom', ids: ['station-1', 'station-2'], presets, activePreset };
+        const s = setup({ getLocalMix: () => saved });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        assert.equal(s.getCurrentState().shuffleMix.name, activePreset === undefined ? 'Road Trip' : activePreset);
+    }
+});
+
 test('Home remembers only heard Shuffle playback and plays that mix independently of the picker', async () => {
     const evening = { name: 'Evening', ids: ['station-1'], smart: { preload: true } };
     const morning = { name: 'Morning', ids: ['station-2'] };

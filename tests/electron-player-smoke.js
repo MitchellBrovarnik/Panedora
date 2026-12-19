@@ -1355,6 +1355,15 @@ app.whenReady().then(async () => {
     await chooseLayout('cinema');
     await capture('immersive-cinema');
     assert.equal(await run(`(() => {
+        const { isShuffle, shuffleMix } = AppState.playerState;
+        try {
+            updatePlayerUI({ isShuffle: true, shuffleMix: { name: 'Road Trip', ids: ['fixture-station'] } });
+            return document.querySelector('#stage-nav strong').textContent;
+        } finally {
+            updatePlayerUI({ isShuffle, shuffleMix });
+        }
+    })()`), 'Road Trip', 'Fullscreen identifies the mix instead of its current station');
+    assert.equal(await run(`(() => {
         const rect = selector => document.querySelector(selector).getBoundingClientRect();
         const cover = rect('.np-artwork');
         const play = rect('#play-pause-btn');
@@ -1849,7 +1858,8 @@ app.whenReady().then(async () => {
         document.querySelector('#home-layout-menu [value="radio"]').click();
         renderPage('home')`);
     await waitFor(() => run("!!document.getElementById('radio-mix')"), 'New Home (Beta) mix picker');
-    assert.equal(await run("document.querySelector('.radio-feature h1').textContent"), 'Shuffle Stations');
+    assert.equal(await run("document.querySelector('.radio-feature h1').textContent"), 'Pandora Shuffle');
+    assert.equal(await run("document.querySelector('.radio-feature .radio-badge') === null"), true);
     assert.equal(await run(`(() => {
         const original = AppState.currentTheme || 'midnight';
         const card = document.querySelector('.radio-feature');
@@ -1977,7 +1987,7 @@ app.whenReady().then(async () => {
     await waitFor(() => run("!document.querySelector('#mix-editor')"), 'mix editor closes');
     await run("document.querySelector('.radio-sleeve').click()");
     assert.equal(await run("AppState.currentPage"), 'nowplaying');
-    assert.equal(await run("document.getElementById('np-source').textContent"), 'Shuffle Stations');
+    assert.equal(await run("document.getElementById('np-source').textContent"), 'Pandora Shuffle');
     assert.doesNotMatch(await run("document.querySelector('.np-toolbar').textContent"), /now playing/i);
     await capture('radio-player');
     await run("localStorage.removeItem('panedora-home-layout'); document.getElementById('np-back-btn').click()");
@@ -2180,6 +2190,22 @@ app.whenReady().then(async () => {
     assert.equal(await demoRun('AppState.playerState.isShuffle'), false, 'Save leaves the station playing');
     await demoRun("document.getElementById('library-shuffle-card').click()");
     await waitFor(() => demoRun('AppState.playerState.isShuffle'), 'start sample shuffle');
+    const desktopSize = site.getContentSize();
+    site.setContentSize(320, 900);
+    await waitFor(() => demoRun('innerWidth <= 320'), 'narrow Shuffle demo');
+    await demoRun("renderPage('home')");
+    assert.equal(await demoRun("document.querySelector('.radio-feature h1').textContent"), 'Sample mix');
+    assert.equal(await demoRun("document.querySelector('.radio-feature .radio-badge').textContent"), 'Local Shuffle');
+    const fitsDemo = selector => demoRun(`(() => {
+        const el = document.querySelector('${selector}');
+        return el.clientWidth > 0 && el.scrollWidth <= el.clientWidth;
+    })()`);
+    assert.equal(await fitsDemo('.radio-feature .radio-badge'), true, 'Local Shuffle fits on narrow Home');
+    await demoRun("document.querySelector('.radio-sleeve').click()");
+    assert.equal(await demoRun("document.getElementById('np-source').textContent"), 'Sample mix');
+    assert.equal(await fitsDemo('#np-source'), true, 'The mix name fits in narrow Now Playing');
+    site.setContentSize(...desktopSize);
+    await waitFor(() => siteRun(`innerWidth === ${desktopSize[0]}`), 'restore desktop demo');
     await demoRun("renderPage('library'); document.querySelector('#library-cards [data-id=\"evening-mix\"] .card-remove-button').click(); document.getElementById('station-remove-confirm').click()");
     await waitFor(() => demoRun("!document.getElementById('station-remove-dialog').open"), 'demo library removal confirmed');
     assert.equal(await demoRun("!!document.querySelector('#library-cards [data-id=\"evening-mix\"], #stations-list [data-id=\"evening-mix\"]')"), false, 'Library and sidebar update immediately');
