@@ -1645,7 +1645,7 @@ async function editLocalMix(fresh = false) {
         <div class="mix-sources">
           <label>Shuffle source
             <select aria-label="Shuffle source" aria-describedby="mix-source-description">
-              <option value="pandora">Pandora Shuffle</option>
+              <option value="pandora">Sample Shuffle</option>
               <option value="custom">Custom · Local</option>
             </select>
           </label>
@@ -1666,7 +1666,7 @@ async function editLocalMix(fresh = false) {
           <button type="button" id="mix-delete" hidden disabled>Remove mix</button></div>
           <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
           <button type="button" id="mix-none">Clear selection</button>
-          <button type="button" id="mix-import">Copy from Pandora</button></div>
+          <button type="button" id="mix-import">Copy sample mix</button></div>
           <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
           <div class="mix-options"></div>
           <details class="mix-smart">
@@ -1687,8 +1687,8 @@ async function editLocalMix(fresh = false) {
     const select = find('select'), status = find('[role=status]');
     const description = find('#mix-source-description');
     const sourceDescriptions = {
-        pandora: 'Plays your Pandora account’s Shuffle station. Edit that mix on Pandora.',
-        custom: 'One song per station each round. Saved on this device.'
+        pandora: 'Plays the sample stations in this demo.',
+        custom: 'One song per station each round. Reset or reload to clear your sample mixes.'
     };
     const tune = find('#mix-tune');
     const modeHelp = find('#mix-mode-help');
@@ -1806,7 +1806,7 @@ async function editLocalMix(fresh = false) {
         picker.value = active?.name || '';
         select.value = active ? 'custom' : 'pandora';
         picker.onchange();
-        status.textContent = active ? 'Save to confirm removal.' : 'Save to remove this mix and use Pandora Shuffle.';
+        status.textContent = active ? 'Save to confirm removal.' : 'Save to remove this mix and use Sample Shuffle.';
     };
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
     let pendingImport = null;
@@ -1864,14 +1864,14 @@ async function editLocalMix(fresh = false) {
         update();
     };
     find('#mix-import').onclick = async () => {
-        status.textContent = 'Copying from Pandora…';
+        status.textContent = 'Copying sample mix…';
         find('#mix-play').disabled = find('#mix-save').disabled = true;
         const pending = pendingImport = window.api.content.importMix().catch(() => null);
         const ids = await pending;
         if (!dialog.open || request !== mixRequest || pending !== pendingImport) return;
         if (ids?.length) for (const box of boxes) box.checked = ids.includes(box.value);
         update();
-        if (!ids?.length) status.textContent = 'Pandora did not return a selection. Your choices are unchanged.';
+        if (!ids?.length) status.textContent = 'No sample stations are available. Your choices are unchanged.';
     };
     find('#mix-cancel').onclick = () => dialog.close();
     for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
@@ -6034,7 +6034,7 @@ window.RadioHome = (() => {
         const ids = local ? settings.ids : stations.find(isShuffleCollectionStation)?.shuffleStationIds;
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
         const members = settings.mode === 'all' ? eligible : eligible.filter(s => ids?.includes(idOf(s)));
-        const name = local ? selectedMixName(settings) || 'Custom mix' : 'Pandora Shuffle';
+        const name = local ? selectedMixName(settings) || 'Custom mix' : 'Sample Shuffle';
         return { name, members, local };
     }
 
@@ -6143,7 +6143,7 @@ window.RadioHome = (() => {
         dialog.id = 'mix-shortcuts';
         dialog.setAttribute('aria-labelledby', 'mix-shortcuts-title');
         dialog.innerHTML = `<h2 id="mix-shortcuts-title">Choose mixes</h2>
-            <p>Show up to four saved mixes below Pandora Shuffle.</p>
+            <p>Show up to four saved mixes below Sample Shuffle.</p>
             <div class="shortcut-mixes"></div>
             <p role="status"></p>
             <footer><button class="latest">Use latest four</button>
@@ -6198,7 +6198,7 @@ window.RadioHome = (() => {
         const count = members.length;
         const presets = settings.presets || [];
         const key = local ? settings.activePreset ? 'preset:' + settings.activePreset : 'custom' : 'pandora';
-        const options = [['pandora', 'Pandora Shuffle']];
+        const options = [['pandora', 'Sample Shuffle']];
         const visible = mixShortcuts(presets);
         for (const item of visible) options.push(['preset:' + item.name, item.name]);
         if (presets.length > shortcutLimit && shortcutsKey) options.push(['choose', 'Choose mixes…']);
@@ -6215,7 +6215,7 @@ window.RadioHome = (() => {
         const tuneName = settings.tuneMode === 'Artist Only' && !premium ? 'My Station (Artist Only saved)' : settings.tuneMode;
         source.querySelector('small').textContent = count
             ? count + (count === 1 ? ' station' : ' stations') + (local ? ' · ' + (tuneName || 'Local') : '')
-            : local ? 'Local mix' : 'Pandora account mix';
+            : local ? 'Local mix' : 'All sample stations';
 
         const play = source.querySelector('.radio-play-mix');
         const same = state.isShuffle && (local ? state.shuffleMix &&

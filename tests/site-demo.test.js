@@ -56,6 +56,9 @@ test('the website demo snapshot matches the current desktop interface', () => {
     assert.match(html, /connect-src 'none'/);
     assert.match(html, /media-src 'none'/);
     assert.doesNotMatch(html, /titlebar-minimize/);
+    for (const file of ['docs/index.html', 'docs/demo/app.js', 'docs/demo/demo.js']) {
+        assert.doesNotMatch(read(file), /Pandora Shuffle|Pandora account mix/i);
+    }
 });
 
 test('New Home is the demo default and Settings can switch both ways', async t => {
@@ -191,6 +194,8 @@ test('artist browsing, album order, song radio and Reset use the silent sample c
 
 test('New local mix opens a blank custom editor while sample Shuffle keeps playing', async t => {
     const s = await setup(t), d = s.document;
+    assert.equal(d.querySelector('#radio-mix').textContent.trim(), 'Sample Shuffle');
+    assert.equal(d.querySelector('.radio-play-mix').getAttribute('aria-label'), 'Play Sample Shuffle');
     d.querySelector('.radio-play-mix').click();
     await tick();
     const generation = s.state.playbackGeneration;
@@ -251,12 +256,13 @@ test('New Home tracks the playing sample mix separately from the next selection'
     await s.w.api.player.next();
     assert.equal(badge(), 'Orbit');
     d.getElementById('radio-mix').click();
+    assert.equal(d.querySelector('#radio-mix-menu [value=pandora]').textContent.trim(), 'Sample Shuffle');
     d.querySelector('#radio-mix-menu [value=pandora]').click();
     await tick();
     assert.equal(badge(), 'Orbit');
     d.querySelector('.radio-play-mix').click();
     await tick();
-    assert.equal(badge(), 'Pandora Shuffle');
+    assert.equal(badge(), 'Sample Shuffle');
     assert.equal(s.forbidden(), 0);
 });
 
@@ -269,13 +275,17 @@ test('the sample editor separates Save from play and keeps draft changes local',
         const editor = d.getElementById('mix-editor');
         assert.equal(editor.open, true);
         assert.equal(d.getElementById('mix-import').textContent, 'Copy sample mix');
+        assert.equal(editor.querySelector('option[value="pandora"]').textContent, 'Sample Shuffle');
         return editor;
     }
     const generation = s.state.playbackGeneration;
     const editor = await open();
     const source = editor.querySelector('select');
+    const help = d.getElementById(source.getAttribute('aria-describedby'));
+    assert.match(help.textContent, /sample stations/);
     source.value = 'custom';
     source.dispatchEvent(new s.w.Event('change'));
+    assert.match(help.textContent, /Reset or reload/);
     assert.equal(d.getElementById('mix-tune-field').hidden, false);
     d.getElementById('mix-tune').value = 'Discovery';
     d.getElementById('mix-import').click();
@@ -293,6 +303,7 @@ test('the sample editor separates Save from play and keeps draft changes local',
     await open();
     assert.equal(d.getElementById('mix-tune').value, 'Discovery');
     d.getElementById('mix-delete').click();
+    assert.match(d.querySelector('#mix-editor [role=status]').textContent, /use Sample Shuffle/);
     d.getElementById('mix-cancel').click();
     assert.equal((await content.getMix()).presets.length, 1);
     await open();
