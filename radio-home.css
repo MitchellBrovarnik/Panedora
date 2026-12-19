@@ -90,11 +90,11 @@
     display: flex;
     flex-direction: column;
     padding-block: clamp(10px, 2.3vh, 34px) clamp(16px, 3.7vh, 52px);
-    background: linear-gradient(var(--accent-soft), #11111bee);
+    background:
+        radial-gradient(ellipse 88% 68% at 40% 34%, var(--accent-glow), transparent 90%),
+        linear-gradient(155deg, var(--grad-1), var(--grad-2) 52%, var(--bg-base));
 }
-.radio-wash { z-index: -1; position: absolute; inset: 0; border-radius: inherit; overflow: hidden; }
-.radio-wash img { width: 100%; height: 100%; object-fit: cover; filter: blur(44px) saturate(1.25); transform: scale(1.3); }
-.radio-wash::after { content: ''; position: absolute; inset: 0; background: linear-gradient(#0c0a2144, #110f2259 45%, #0d0a20de); }
+.radio-origin { color: var(--light); font-size: clamp(13px, .8vw, 18px); font-weight: 600; }
 .radio-art { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; container-type: size; }
 .radio-sleeve {
     position: relative;
@@ -159,15 +159,26 @@
     transition: opacity .18s ease;
 }
 :is(.radio-sleeve, .radio-start):is(:hover, :focus-visible) .radio-hint { opacity: 1; }
-.radio-feature h1 {
-    font-size: clamp(23px, min(2.45vw, 4.7vh), 58px);
-    letter-spacing: -.055em;
+.radio-heading {
     text-align: center;
-    line-height: 1.17;
+    margin-bottom: clamp(12px, 2.6vh, 38px);
+}
+.radio-heading h1, .radio-artist {
     white-space: nowrap;
     text-overflow: ellipsis;
     overflow: hidden;
-    margin-bottom: clamp(12px, 2.6vh, 38px);
+}
+.radio-heading h1 {
+    font-size: clamp(23px, min(2.45vw, 4.7vh), 58px);
+    letter-spacing: -.055em;
+    line-height: 1.17;
+}
+.radio-artist {
+    margin-top: clamp(4px, .65vh, 10px);
+    color: var(--light);
+    font-size: clamp(15px, min(1.4vw, 2.6vh), 30px);
+    font-weight: 550;
+    line-height: 1.25;
 }
 .radio-actions { gap: clamp(8px, .7vw, 18px); }
 .radio-action, .radio-play-mix {

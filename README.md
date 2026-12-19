@@ -87,9 +87,11 @@ If Pandora is already playing on another device, **Let me listen** moves playbac
 
 Search for artists, songs or albums. With Plus, selecting an artist starts their station. With Premium, you can browse an artist’s top songs and albums, play an eligible recording or start artist radio. Choose **Start radio** on a song result to create a station from it.
 
-Click **+** beside a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. Open **Song queue** beside Lyrics. Drag a song to reorder it or focus it and press **Alt + ↑ / ↓**. Click a title to play it immediately. The queue works in both Home layouts, holds up to 100 distinct recordings and clears on sign-out or exit.
+Click **+** beside a song in Search or an eligible recent track to add it to **Up next**. Click the check mark to remove it. Open **Song queue** beside Lyrics. Drag a song to reorder it or focus it and press **Alt + ↑ / ↓**. Click a title to play it immediately. Both Home layouts share one queue. Each recording can appear once at a time. Signing out or quitting clears it.
 
-Queued songs take priority when advancing. With the queue empty, playback stops by default after an on-demand song or the last album track. In **Settings → Playback → After on-demand playback**, Premium listeners can instead return to the previous station or start song radio. Song radio can add a station to your collection. You can skip the final song when Pandora allows it and the chosen destination is available. Returning without a previous station stops playback.
+Queued songs play first when a track ends, you press Next or you give a station song a thumbs-down. If the queue interrupts an album, the next album track plays when the queue ends. Choosing a new song, album or station directly replaces that plan.
+
+Playback stops by default after the last on-demand song or album track. In **Settings → Playback → After on-demand playback**, Premium listeners can instead return to the previous station or start song radio. Song radio can add a station to your collection. You can skip the final song when Pandora allows it and the chosen destination is available. Returning to Shuffle continues the mix you were playing, even if you saved another mix in the meantime. Returning without a previous station stops playback.
 
 Pandora determines [subscription and playback availability](https://developer.pandora.com/docs/getting-started/pandora-subscriptions-and-apis/). Individual recordings can be unavailable even with Premium.
 

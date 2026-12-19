@@ -2033,6 +2033,49 @@ test('New Home keeps the sleeve and tuning menu on pause and opens the windowed 
     assert.equal(window.localStorage.getItem('panedora-home-layout'), 'classic');
 });
 
+test('pinning the featured station puts it first in Jump back in after switching away', t => {
+    const { ui, choose } = radioHome(t);
+    const pin = choose('.radio-feature .radio-pin');
+    assert.match(pin.title, /Pin Station 1 to Jump back in/);
+    pin.click();
+    assert.equal(pin.getAttribute('aria-pressed'), 'true');
+    assert.match(pin.title, /Unpin Station 1 from Jump back in/);
+    assert.equal(choose('.radio-tile[data-id="station-1"]'), null);
+    ui.update({ stationId: 'station-2' });
+    assert.equal(choose('.radio-tile').dataset.id, 'station-1');
+    choose('.radio-tile .radio-pin').click();
+    assert.equal(choose('.radio-tile').dataset.id, 'station-0');
+});
+
+test('New Home identifies the artist and playback source without changing the station controls', t => {
+    const { ui, choose } = radioHome(t);
+    const card = selector => choose('.radio-feature ' + selector);
+    assert.equal(card('.radio-wash'), null);
+    assert.equal(card('.radio-artist'), null);
+    ui.update({ stationId: null, onDemand: true, onDemandSource: 'song', track: 'Same title', artist: 'A & B' });
+    assert.equal(card('h1').textContent, 'Same title');
+    assert.equal(card('.radio-artist').textContent, 'A & B');
+    assert.equal(card('.radio-origin').textContent, 'On demand');
+    assert.equal(card('.radio-live span').textContent, 'Playing');
+    assert.equal(card('.radio-pin'), null);
+    ui.update({ onDemandSource: 'queue', queue: [] });
+    assert.equal(card('.radio-origin').textContent, 'From queue');
+    ui.update({ artist: 'New <artist>' });
+    assert.equal(card('.radio-artist').textContent, 'New <artist>');
+    assert.equal(card('.radio-artist artist'), null);
+    const sleeve = card('.radio-sleeve');
+    ui.update({ isPlaying: false });
+    assert.equal(card('.radio-sleeve'), sleeve);
+    assert.equal(card('.radio-live span').textContent, 'Paused');
+    ui.update({ onDemandSource: 'album' });
+    assert.equal(card('.radio-origin').textContent, 'Album');
+    ui.update({ stationId: 'station-2', onDemand: false, isPlaying: true });
+    assert.equal(card('.radio-origin'), null);
+    assert.equal(card('.radio-artist'), null);
+    assert.equal(card('.radio-live span').textContent, 'On air');
+    assert.ok(card('.radio-pin'));
+});
+
 test('New Home limits Jump back in, isolates pins by account and preserves player history with Play again off', async t => {
     const { ui, choose, node, events, window, calls } = radioHome(t);
     const many = selector => window.document.querySelectorAll(selector);

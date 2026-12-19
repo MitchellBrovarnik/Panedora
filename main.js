@@ -443,6 +443,7 @@ function getCurrentState() {
         stationId: currentStation?.stationId || null,
         playbackGeneration,
         onDemand: !!catalogSession,
+        onDemandSource: catalogSession?.source ?? null,
         catalogCanSeek: !!track?.interactions?.includes('SEEK'),
         albumPlayback: !!catalogSession?.selection.album,
         catalogCanPrevious: !!catalogSession && catalogSession.position > 0 && !!track?.interactions?.includes('PREVIOUS'),
@@ -826,7 +827,7 @@ async function continueAfterCatalog(session, track, current) {
 function canSkipCatalog(track) {
     return !!catalogSession && !catalogSession.finished && !streamReclaimed &&
         !!track?.interactions?.includes('SKIP') && (songQueue.length > 0 ||
-        catalogSession.position + 1 < catalogSession.selection.ids.length ||
+        catalogSession.position + 1 < catalogSession.selection.ids.length || !!catalogSession.returnAlbum ||
         !!catalogContinuation(catalogSession, track));
 }
 
@@ -842,13 +843,13 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     if (!isAppRenderer(event) || !api?.hasPremiumAccess?.()) return false;
     if (action === 'get') return queueState();
     // Appending never invalidates the item currently being started.
-    if (queueAdvance === selectionRevision && action !== 'add') return false;
+    if (queueAdvance?.revision === selectionRevision && action !== 'add') return false;
     if (action === 'clear') songQueue.length = 0;
     else {
         if (typeof item?.id !== 'string' || !/^TR:\d{1,20}$/.test(item.id)) return false;
         const index = songQueue.findIndex(song => song.id === item.id);
         if (action === 'add') {
-            if (index >= 0 || songQueue.length >= 100 || typeof item.title !== 'string') return false;
+            if (index >= 0 || typeof item.title !== 'string') return false;
             songQueue.push({ id: item.id, title: item.title.slice(0, 240),
                 artist: typeof item.artist === 'string' ? item.artist.slice(0, 240) : '' });
         } else if (index < 0) return false;
@@ -872,30 +873,44 @@ ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     return true;
 });
 
-async function playQueued(item, position = {}) {
-    if (queueAdvance === selectionRevision || stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
-    const revision = ++selectionRevision;
+function canAdvanceQueue() {
+    return songQueue.length > 0 && api?.hasPremiumAccess?.() && !stationModeChange;
+}
+
+async function playQueued(item, position = {}, { skipDisliked = false } = {}) {
+    if (stationLoading || streamReclaimed || !api?.hasPremiumAccess?.()) return false;
+    if (queueAdvance?.revision === selectionRevision) {
+        // Next may still be resolving the recording when the old audio ends.
+        // Let that one request finish with the actual end position.
+        if (position.natural) queueAdvance.position = position;
+        return false;
+    }
+    const advance = { revision: ++selectionRevision, generation: playbackGeneration, item, position };
     const previousTrack = currentPlaylist[currentTrackIndex];
-    queueAdvance = revision;
+    const pause = pauseRevision;
+    queueAdvance = advance;
     try {
-        const result = await changeCatalogTrack('select', { id: item.id, queued: item,
-            elapsed: position.elapsed, natural: position.natural === true });
-        if (!result.success && position.natural && selectionRevision === revision &&
-            currentPlaylist[currentTrackIndex] === previousTrack) {
+        const result = await changeCatalogTrack('select', { id: item.id, queued: advance });
+        if (result.success || selectionRevision !== advance.revision || playbackGeneration !== advance.generation ||
+            currentPlaylist[currentTrackIndex] !== previousTrack) return result.success;
+        if (advance.position.natural) {
             // The old audio has ended. Play should retry the queue, even if the lookup failed.
-            endedBeforeQueue = { generation: playbackGeneration, position: { natural: true, elapsed: position.elapsed } };
+            endedBeforeQueue = { generation: playbackGeneration, position: { natural: true, elapsed: advance.position.elapsed } };
             if (!isPaused) {
                 isPaused = true;
                 sendPlayerState({ ...getCurrentState(), pausePlayback: true });
             }
+        } else if (skipDisliked && pause === pauseRevision) {
+            // An unavailable recording stays queued. Don't keep playing the disliked song.
+            await skipTrack();
         }
-        return result.success;
+        return false;
     } finally {
-        if (queueAdvance === revision) queueAdvance = null;
+        if (queueAdvance === advance) queueAdvance = null;
     }
 }
 
-async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {}) {
+async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
     const requestRevision = selectionRevision;
     const initialGeneration = playbackGeneration;
     const initialPause = pauseRevision;
@@ -910,6 +925,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
             return { success: false };
         }
         if (!selected()) return { success: false };
+        if (queued) elapsed = queued.position.elapsed;
     }
     const previous = catalogSession;
     const oldTrack = currentPlaylist[currentTrackIndex];
@@ -921,7 +937,8 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
 
     cancelMixPreparation();
     const generation = ++playbackGeneration;
-    const isCurrent = () => generation === playbackGeneration && (action !== 'select' || selectionRevision === requestRevision);
+    if (queued) queued.generation = generation;
+    const isCurrent = () => generation === playbackGeneration && selectionRevision === requestRevision;
     const revision = pauseRevision;
     const wasPlaying = !isPaused && !streamReclaimed;
     cancelStreamPrompt();
@@ -935,9 +952,17 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
         let position = previous?.position ?? 0;
         let track;
         let resumeAt = 0;
+        let returnAlbum = previous?.returnAlbum;
+        let resumeAlbum = false;
         if (action === 'select') {
+            // Bookmark only the album order and next index, never an old audio URL.
+            // More queued songs keep the bookmark. A direct choice replaces it.
+            if (!queued) returnAlbum = null;
+            else if (previous && position + 1 < selection.ids.length) {
+                returnAlbum = { selection, position: position + 1 };
+            }
             selection = requestedSelection;
-            if (previous && natural && !previous.finished) {
+            if (previous && queued?.position.natural && !previous.finished) {
                 await api.catalog.event(previous.selection, oldTrack, 'ended', elapsed ?? previous.elapsed, isCurrent);
                 previous.finished = true;
             } else if (wasPlaying && previous) await pauseCatalog(elapsed);
@@ -955,8 +980,12 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
             // The verified current item can keep using its buffered audio on a normal resume.
             if (action === 'resume' && track.trackToken === oldTrack.trackToken) track.audioURL = oldTrack.audioURL;
         } else if (action === 'restart') {
-            if (previous.finished) position = 0;
-            track = await api.catalog.start(selection, position, isCurrent);
+            // Play retries a failed return without replaying the last queued track.
+            resumeAlbum = previous.finished && !!returnAlbum;
+            if (!resumeAlbum) {
+                if (previous.finished) position = 0;
+                track = await api.catalog.start(selection, position, isCurrent);
+            }
         } else {
             const nextPosition = position + (action === 'previous' ? -1 : 1);
             const finished = nextPosition === selection.ids.length;
@@ -965,20 +994,30 @@ async function changeCatalogTrack(action, { id, elapsed, queued, natural } = {})
             if (finished) {
                 if (!isCurrent()) return { success: false };
                 previous.finished = true;
-                if ((wasPlaying && action === 'ended') || action === 'next') {
-                    await continueAfterCatalog(previous, oldTrack, () => isCurrent() &&
-                        revision === pauseRevision && selectionRevision === requestRevision);
+                if (revision !== pauseRevision || (!wasPlaying && action !== 'next')) return { success: true };
+                if (!returnAlbum) {
+                    await continueAfterCatalog(previous, oldTrack, () => isCurrent() && revision === pauseRevision);
+                    return { success: true };
                 }
-                return { success: true };
-            }
-            position = nextPosition;
+                resumeAlbum = true;
+            } else position = nextPosition;
+        }
+        if (resumeAlbum) {
+            ({ selection, position } = returnAlbum);
+            track = await api.catalog.start(selection, position, isCurrent);
+            returnAlbum = null;
         }
         if (!isCurrent()) return { success: false };
         const returnStation = previous?.returnStation || (currentStation && {
             id: currentStation.stationId, shuffle: !!activeMix || isShuffleStation(currentStation), mix: activeMix
         });
-        if (queued && songQueue.includes(queued)) songQueue.splice(songQueue.indexOf(queued), 1);
-        catalogSession = { selection, position, elapsed: resumeAt, finished: false, returnStation };
+        if (queued && songQueue.includes(queued.item)) songQueue.splice(songQueue.indexOf(queued.item), 1);
+        // The queue is already shorter here. Keep the playing source across
+        // pause and refresh, and restore the album label with its next track.
+        let source = previous?.source;
+        if (action === 'select') source = queued ? 'queue' : id.startsWith('AL:') ? 'album' : 'song';
+        if (resumeAlbum) source = 'album';
+        catalogSession = { selection, source, position, elapsed: resumeAt, finished: false, returnStation, returnAlbum };
         activeMix = null;
         currentStation = null;
         currentPlaylist = [track];
@@ -1655,6 +1694,8 @@ async function setTrackFeedback(isPositive) {
     if (!track?.trackToken) return { success: false, error: 'No track selected.' };
     const rating = isPositive ? 1 : -1;
     if (feedbackForTrack(track) === (isPositive ? 'thumbUp' : 'thumbDown')) return { success: true };
+    const selection = selectionRevision;
+    const pause = pauseRevision;
     const result = await api.addFeedback(track.trackToken, isPositive);
     if (!result.success) {
         sendPlayerState(getCurrentState());
@@ -1668,9 +1709,13 @@ async function setTrackFeedback(isPositive) {
         histItem.feedback = isPositive ? 'liked' : 'disliked';
         histItem.feedbackId = track.feedbackId;
     }
-    // A delayed thumbs-down must never skip a different song after a mode change.
-    if (!isPositive && currentPlaylist[currentTrackIndex] === track) {
-        await skipTrack();
+    // A later selection, mode change or pause wins over a delayed dislike.
+    if (!isPositive && currentPlaylist[currentTrackIndex] === track &&
+        selection === selectionRevision && pause === pauseRevision && pendingSelection?.revision !== selectionRevision) {
+        if (canAdvanceQueue()) {
+            sendPlayerState(getCurrentState());
+            await playQueued(songQueue[0], {}, { skipDisliked: true });
+        } else await skipTrack();
     } else sendPlayerState(getCurrentState());
     return { success: true };
 }
@@ -1981,7 +2026,7 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
             // A delayed audio error/end event must not advance a different song.
             if (value && (value.trackToken !== currentPlaylist[currentTrackIndex]?.trackToken ||
                 value.playbackGeneration !== playbackGeneration)) return getCurrentState();
-            if (songQueue.length && api?.hasPremiumAccess?.() && !stationModeChange) {
+            if (canAdvanceQueue()) {
                 if (catalogSession && !value?.natural && !currentPlaylist[currentTrackIndex]?.interactions?.includes('SKIP')) {
                     return { success: false };
                 }

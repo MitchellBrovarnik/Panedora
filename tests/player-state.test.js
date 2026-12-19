@@ -2594,6 +2594,27 @@ test('mix editing rejects invalid station selections and imports only known ids'
     assert.deepEqual(Array.from(await s.handlers.get('MIX:IMPORT')(event)),['station-1']);
 });
 
+test('the playback source follows the selected recording even after the queue empties', async () => {
+    const s = catalogPlayer();
+    const source = () => s.getCurrentState().onDemandSource;
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    assert.equal(source(), 'song');
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().queue.length, 0);
+    assert.equal(source(), 'queue');
+    await s.command('pause', s.position(10));
+    await s.command('play');
+    assert.equal(source(), 'queue');
+    await s.select('album:AL:1');
+    await s.command('next', s.position(10));
+    assert.equal(source(), 'album');
+    await s.select('catalog-track:TR:22');
+    assert.equal(source(), 'song');
+    await s.playStation('station-1');
+    assert.equal(source(), null);
+});
+
 test('Premium queue edits keep playback intact and advance once per natural end before after-playback', async () => {
     const s = catalogPlayer();
     const queue = (action, id) => s.handlers.get('CONTENT:QUEUE')({ sender: s.window.webContents }, action, { id, title: id });
@@ -2777,6 +2798,298 @@ test('a failed manual search lookup leaves the pending natural queue advance int
     await Promise.all([choice, end]);
     assert.equal(s.getCurrentState().trackToken, 'TR:22');
     assert.equal(s.getCurrentState().queue.length, 0);
+});
+
+test('the queue accepts more than 100 distinct recordings and still validates moves and duplicates', async () => {
+    const s = catalogPlayer();
+    for (let i = 1; i <= 275; i++) assert.equal(editQueue(s, 'add', 'TR:' + i), true);
+    assert.equal(editQueue(s, 'add', 'TR:101'), false);
+    assert.equal(editQueue(s, 'add', 'AL:276'), false);
+    const event = { sender: s.window.webContents };
+    const move = s.handlers.get('CONTENT:QUEUE');
+    assert.equal(move(event, 'move', { id: 'TR:275', index: 0, targetId: 'TR:2' }), false);
+    assert.equal(move(event, 'move', { id: 'TR:275', index: 0, targetId: 'TR:1' }), true);
+    await s.command('play');
+    assert.equal(s.getCurrentState().trackToken, 'TR:275');
+    assert.equal(s.getCurrentState().queue.length, 274);
+    assert.equal(editQueue(s, 'remove', 'TR:101'), true);
+    await s.handlers.get('AUTH:LOGOUT')();
+    assert.equal(s.getCurrentState().queue.length, 0);
+});
+
+test('queued songs interrupt an album once, then continue at the next track before after-playback', async () => {
+    for (const natural of [true, false]) {
+        const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+        s.seed([track()]);
+        await s.select('album:AL:1');
+        const advance = () => s.command('next', { ...s.position(180), natural });
+        editQueue(s, 'add', 'TR:31');
+        editQueue(s, 'add', 'TR:32');
+        await advance();
+        assert.equal(s.getCurrentState().trackToken, 'TR:31');
+        await s.command('pause', s.position(10));
+        await s.command('play');
+        await advance();
+        assert.equal(s.getCurrentState().trackToken, 'TR:32');
+        assert.equal(s.getCurrentState().onDemandSource, 'queue');
+        assert.equal(s.getCurrentState().queue.length, 0);
+        assert.equal(s.getCurrentState().catalogCanSkip, true);
+        const stale = s.position(180);
+        await advance();
+        assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        assert.equal(s.getCurrentState().trackIndex, 1);
+        assert.equal(s.getCurrentState().onDemandSource, 'album');
+        assert.equal(s.getCurrentState().playlistLength, 2);
+        assert.equal(s.getCurrentState().isPlaying, true);
+        await s.command('next', { ...stale, natural: true });
+        assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        await advance();
+        assert.equal(s.getCurrentState().stationId, 'station-1');
+    }
+});
+
+test('queue Play now returns to the album with Stop selected, subject to skip rights', async () => {
+    const s = catalogPlayer();
+    const start = s.api.catalog.start;
+    s.api.catalog.start = async (selection, index) => {
+        const song = await start(selection, index);
+        if (song.catalogId === 'TR:32') song.interactions = [];
+        return song;
+    };
+    await s.select('album:AL:1');
+    editQueue(s, 'add', 'TR:32');
+    assert.equal(await editQueue(s, 'play', 'TR:32'), true);
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    assert.equal((await s.command('next', s.position(5))).success, false);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().isPlaying, false);
+});
+
+test('an explicit song selection supersedes the interrupted album, and a final album track never wraps', async () => {
+    for (const direct of [true, false]) {
+        const s = catalogPlayer();
+        await s.select('album:AL:1');
+        if (!direct) await s.command('next', s.position(15));
+        editQueue(s, 'add', 'TR:31');
+        await s.command('next', { ...s.position(180), natural: true });
+        if (direct) await s.select('catalog-track:TR:44');
+        await s.command('next', { ...s.position(180), natural: true });
+        assert.equal(s.getCurrentState().trackToken, direct ? 'TR:44' : 'TR:31');
+        assert.equal(s.getCurrentState().isPlaying, false);
+    }
+});
+
+test('a failed album return can be retried without replaying the queue or reporting the same end twice', async () => {
+    const s = catalogPlayer();
+    await s.select('album:AL:1');
+    editQueue(s, 'add', 'TR:31');
+    await s.command('next', { ...s.position(180), natural: true });
+    const start = s.api.catalog.start;
+    s.api.catalog.start = async () => { throw new Error('Temporarily unavailable'); };
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().isPlaying, false);
+    s.api.catalog.start = start;
+    await s.command('play');
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180], ['ended', 'TR:31', 180]]);
+});
+
+test('the last queued song can skip back to the album with Stop selected', async () => {
+    const s = catalogPlayer();
+    await s.select('album:AL:1');
+    editQueue(s, 'add', 'TR:31');
+    await s.command('next', s.position(30));
+    assert.equal(s.getCurrentState().catalogCanSkip, true);
+    await s.command('next', s.position(15));
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    assert.equal(s.getCurrentState().onDemandSource, 'album');
+});
+
+test('a delayed album return respects pause, sign-out and a new selection', async () => {
+    for (const action of ['pause', 'logout', 'select']) {
+        const s = catalogPlayer();
+        await s.select('album:AL:1');
+        editQueue(s, 'add', 'TR:31');
+        await s.command('next', s.position(20));
+        const start = s.api.catalog.start;
+        let release;
+        s.api.catalog.start = (selection, index) => index === 1
+            ? new Promise(resolve => { release = () => resolve(start(selection, index)); })
+            : start(selection, index);
+        const pending = s.command('next', { ...s.position(180), natural: true });
+        await tick();
+        if (action === 'pause') await s.pausePlayer();
+        if (action === 'logout') await s.handlers.get('AUTH:LOGOUT')();
+        if (action === 'select') await s.select('catalog-track:TR:45');
+        release();
+        await pending;
+        const state = s.getCurrentState();
+        assert.equal(state.trackToken, action === 'pause' ? 'TR:22' : action === 'logout' ? null : 'TR:45');
+        assert.equal(state.isPlaying, action === 'select');
+    }
+});
+
+test('return to Shuffle continues the interrupted round and mode even after another mix is saved', async () => {
+    let saved = { mode: 'custom', ids: ['station-1', 'station-2'], activePreset: 'Morning', tuneMode: 'Discovery' };
+    const s = catalogPlayer({ getAfterPlayback: () => 'return', getLocalMix: () => saved });
+    s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const first = s.getCurrentState().stationId;
+    const mix = s.getCurrentState().shuffleMix;
+    editQueue(s, 'add', 'TR:31');
+    await s.command('next', s.position(5));
+    saved = { mode: 'custom', ids: [first], activePreset: 'Evening' };
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().isShuffle, true);
+    assert.notEqual(s.getCurrentState().stationId, first);
+    assert.deepEqual(s.getCurrentState().shuffleMix, mix);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().shuffleMix.name, 'Evening');
+});
+
+test('an unavailable interrupted mix cannot silently switch to another saved mix', async () => {
+    let saved = { mode: 'custom', ids: ['station-1'] };
+    const s = catalogPlayer({
+        getRememberedShuffle: () => null, getAfterPlayback: () => 'return', getLocalMix: () => saved
+    });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await s.select('catalog-track:TR:31');
+    saved = { mode: 'custom', ids: ['station-2'] };
+    s.api.getStations = async () => [{ stationId: 'station-2' }];
+    await s.loadStations();
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.equal(s.getCurrentState().stationId, null);
+});
+
+test('Pandora Shuffle stays the return destination after switching the saved choice to local', async () => {
+    let saved = { mode: 'pandora' };
+    const s = catalogPlayer({ getAfterPlayback: () => 'return', getLocalMix: () => saved, rememberShuffle() {} });
+    let loads = 0;
+    s.api.getShuffleStation = async () => ({ stationId: 'shuffle-' + (++loads), isShuffle: true });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await s.select('catalog-track:TR:31');
+    saved = { mode: 'custom', ids: ['station-1'], activePreset: 'After' };
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().stationId, 'shuffle-2');
+    assert.equal(s.getCurrentState().shuffleMix, null);
+});
+
+test('Play retries the queued song if Next fails after the old audio ends', async () => {
+    for (const radio of [true, false]) {
+        const s = catalogPlayer();
+        if (radio) s.seed([track(), track(0, 'other')]);
+        else await s.select('catalog-track:TR:21');
+        editQueue(s, 'add', 'TR:22');
+        const select = s.api.catalog.selection;
+        let fail;
+        s.api.catalog.selection = () => new Promise((_, reject) => { fail = reject; });
+        const next = s.command('next', s.position(179));
+        const end = s.command('next', { ...s.position(180), natural: true });
+        fail(new Error('Temporary failure'));
+        await Promise.all([next, end]);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+        s.api.catalog.selection = select;
+        await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
+        if (!radio) assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    }
+});
+
+test('an end during Next uses the same lookup and reports completion instead of a pause', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    editQueue(s, 'add', 'TR:23');
+    const select = s.api.catalog.selection;
+    let lookups = 0;
+    let release;
+    const gate = new Promise(resolve => { release = resolve; });
+    s.api.catalog.selection = async id => { lookups++; await gate; return select(id); };
+    const next = s.command('next', s.position(179));
+    const end = s.command('next', { ...s.position(180), natural: true });
+    release();
+    await Promise.all([next, end]);
+    assert.equal(lookups, 1);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:23']);
+});
+
+test('a successful current station dislike plays the queued recording first and can return to radio', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+    s.seed([track(0, 'disliked')]);
+    editQueue(s, 'add', 'TR:22');
+    assert.equal((await s.thumbDown()).success, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().history[0].feedback, 'disliked');
+    assert.equal(s.getCurrentState().queue.length, 0);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().stationId, 'station-1');
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('a failed dislike keeps playing and an unavailable queued song survives the station skip', async () => {
+    const s = catalogPlayer();
+    s.seed([track(0, 'first'), track(0, 'second')]);
+    editQueue(s, 'add', 'TR:22');
+    let lookups = 0;
+    s.api.catalog.selection = async () => { lookups++; throw new Error('Unavailable'); };
+    s.api.addFeedback = async () => ({ success: false });
+    assert.equal((await s.thumbDown()).success, false);
+    assert.equal(lookups, 0);
+    assert.equal(s.getCurrentState().trackToken, 'first');
+    s.api.addFeedback = async () => ({ success: true });
+    await s.thumbDown();
+    assert.equal(lookups, 1);
+    assert.equal(s.getCurrentState().trackToken, 'second');
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+});
+
+test('a failed stream start after a dislike leaves the song queued and moves off the disliked track', async () => {
+    const s = catalogPlayer();
+    s.seed([track(0, 'first'), track(0, 'second')]);
+    editQueue(s, 'add', 'TR:22');
+    s.api.catalog.start = async () => { throw new Error('Unavailable'); };
+    await s.thumbDown();
+    assert.equal(s.getCurrentState().trackToken, 'second');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+});
+
+test('a delayed dislike never takes the queue ahead of a newer selection or pause', async () => {
+    for (const pause of [true, false]) {
+        const s = catalogPlayer();
+        s.seed([track()]);
+        editQueue(s, 'add', 'TR:22');
+        let done;
+        s.api.addFeedback = () => new Promise(resolve => { done = resolve; });
+        const dislike = s.thumbDown();
+        let choice;
+        let release;
+        if (pause) await s.pausePlayer();
+        else {
+            const select = s.api.catalog.selection;
+            s.api.catalog.selection = id => id === 'TR:31'
+                ? new Promise(resolve => { release = () => resolve(select(id)); }) : select(id);
+            choice = s.select('catalog-track:TR:31');
+        }
+        done({ success: true });
+        await dislike;
+        if (choice) { release(); await choice; }
+        assert.equal(s.getCurrentState().trackToken, pause ? 'track-1' : 'TR:31');
+        assert.equal(s.getCurrentState().isPlaying, !pause);
+        assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+    }
 });
 
 test('a five-song queue respects reordering, removal and return to the original station', async () => {
