@@ -13,9 +13,9 @@ const { app, BrowserWindow, session, screen, powerMonitor, globalShortcut } = re
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-player-test-'));
 app.setPath('userData', testData);
 app.disableHardwareAcceleration();
-// Exercise the v1.2.9 highlights and the update checker with intercepted network fixtures.
+// Exercise the v2.0.0 highlights and the update checker with intercepted network fixtures.
 Object.defineProperty(app, 'isPackaged', { value: true });
-Object.defineProperty(app, 'getVersion', { value: () => '1.2.9' });
+Object.defineProperty(app, 'getVersion', { value: () => '2.0.0' });
 // Allow the interactive website demo, window movement, artwork deadlines and Discord rate limits;
 // each individual waitFor check still has its own short timeout.
 const deadline = setTimeout(() => { console.error('Native player test timed out'); app.exit(1); }, 180000);
@@ -283,6 +283,9 @@ app.whenReady().then(async () => {
         try { return await win.webContents.executeJavaScript(script, true); }
         catch (error) { throw new Error('Renderer script failed: ' + script, { cause: error }); }
     };
+    const search = query => run(`renderPage('search');
+        document.getElementById('search-input').value = ${JSON.stringify(query)};
+        document.getElementById('search-input').dispatchEvent(new Event('input', { bubbles: true }))`);
     const capture = async name => {
         // Wait for entry animations and a compositor frame, not just DOM changes.
         await run('new Promise(resolve => setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 500))');
@@ -513,6 +516,9 @@ app.whenReady().then(async () => {
             }
         }
         console.log(`Mini-player resize continuity passed in both directions with volume collapsed/expanded; largest playback movement per 1px resize: ${largestPlaybackStep.toFixed(2)}px.`);
+        // Toggle before the move timer fires to exercise the synchronous save.
+        win.setBounds({ x: 90, y: 55, width: 750, height: 72 });
+        await waitFor(() => win.getBounds().width === 750 && win.getBounds().x === 90, 'wide mini moved and resized');
         await run(`for (const id of ['now-playing-title', 'now-playing-artist']) document.getElementById(id).style.removeProperty('visibility');
             updatePlayerUI(${JSON.stringify(saved)}); window.api.window.toggleMini()`);
         await waitFor(() => !win.webContents.isLoading() && win.getSize()[1] === fullSize[1], 'full-player size restored');
@@ -791,7 +797,8 @@ app.whenReady().then(async () => {
         await run('window.api.window.toggleMini()');
         await waitFor(() => run("document.body.classList.contains('mini-mode')"), 'wide mini player');
         assert.equal(await run("document.body.classList.contains('classic-mini')"), false);
-        assert.deepEqual(win.getSize(), [540, 72]);
+        assert.deepEqual(win.getBounds(), { x: 90, y: 55, width: 750, height: 72 },
+            'The wide player retains its own position and width across classic mini sessions');
         await run(`window.api.window.toggleMini(); applyBgEffect(${JSON.stringify(savedEffect)}); updatePlayerUI(${JSON.stringify(saved)})`);
         await waitFor(() => !win.webContents.isLoading() && win.getSize()[1] === fullSize[1], 'full-player size restored again');
         console.log('Classic mini player passed: opt-in setting, fixed 280x' + minHeight + ' compact size, 256px cover with 12px margins, frosted centered 12pt artist/track/album box, full-player progress bar, centered controls, enlarged thumbs/history/volume row, history view, background visualizer canvas, and return to the resizable full and wide mini players.');
@@ -799,6 +806,8 @@ app.whenReady().then(async () => {
     async function exerciseVolumeMemory() {
         const initial = await run("Number(document.getElementById('volume-slider').value)");
         await run("renderPage('settings')");
+        assert.equal(await run("document.querySelector('[data-category=support]').getAttribute('aria-pressed')"), 'true');
+        await run("document.querySelector('[data-category=appearance]').click()");
         assert.equal(await run("document.getElementById('remember-volume-toggle') === null"), true,
             'Volume memory has no settings toggle');
         for (const volume of [37, 0, initial]) {
@@ -814,7 +823,10 @@ app.whenReady().then(async () => {
             assert.equal(await run("Number(document.getElementById('classic-volume-slider').value)"), volume);
         }
         await run('new Promise(resolve => setTimeout(resolve, 750))');
+        assert.equal(await run("document.querySelector('[data-category=appearance]').getAttribute('aria-pressed')"), 'true');
+        assert.equal(await run("document.getElementById('main-scroll').scrollWidth <= document.getElementById('main-scroll').clientWidth"), true);
         await capture('player-settings');
+        await run("document.querySelector('[data-category=integrations]').click()");
         // Native desktop preference is opt-in and persists via main-process IPC.
         assert.equal(await run('window.api.notifications.getEnabled()'), false);
         assert.equal(await run("document.getElementById('song-notifications-toggle').checked"), false);
@@ -823,11 +835,13 @@ app.whenReady().then(async () => {
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference save');
         await run("renderPage('home'); renderPage('settings')");
         assert.equal(await run("document.getElementById('song-notifications-toggle').checked"), true);
+        await run("document.querySelector('[data-category=integrations]').click()");
         await run("document.getElementById('song-notifications-toggle').scrollIntoView({block:'center'})");
         await capture('song-notifications-settings');
         await run("document.getElementById('song-notifications-toggle').click()");
         await waitFor(() => !require('../config').getSongNotificationsEnabled(), 'song notifications disabled');
         await waitFor(() => run("!document.getElementById('song-notifications-toggle').disabled"), 'notification preference disabled');
+        await run("document.querySelector('[data-category=playback]').click()");
         assert.equal(await run("document.getElementById('eq-enabled').checked"), false);
         await run(`(() => {
             document.getElementById('eq-enabled').click();
@@ -835,6 +849,7 @@ app.whenReady().then(async () => {
             slider.value = '5';
             slider.dispatchEvent(new Event('input'));
             renderPage('settings');
+            document.querySelector('[data-category=playback]').click();
         })()`);
         assert.equal(await run("document.querySelector('#eq-panel select').value"), 'Custom');
         assert.equal(await run("document.querySelector('#eq-panel input').value"), '5');
@@ -938,6 +953,7 @@ app.whenReady().then(async () => {
         assert.equal(measured.report?.epoch, 42);
         assert.ok(Math.abs(measured.report.measured - (-6.0206)) < 0.05);
         assert.ok(Math.abs(measured.report.measured + 20 * Math.log10(measured.report.gain) - (-16)) < 0.05);
+        await run("document.querySelector('[data-category=playback]').click()");
         await run("document.getElementById('normalize-volume-toggle').scrollIntoView({block:'center'})");
         await capture('volume-normalization-settings');
         await run("document.getElementById('normalize-volume-toggle').click()");
@@ -972,12 +988,11 @@ app.whenReady().then(async () => {
                     return bounds.x === expectedX && bounds.y === expectedY;
                 }, `${legacy ? 'classic' : 'wide'} mini player returns fully on screen`);
                 assert.deepEqual(win.getSize(), size, 'Position correction never changes player size');
-                if (legacy) {
-                    await waitFor(() => {
-                        const saved = require('../config').getClassicMiniBounds();
-                        return saved?.x === expectedX && saved?.y === expectedY;
-                    }, 'corrected classic position saved');
-                }
+                await waitFor(() => {
+                    const settings = require('../config');
+                    const saved = legacy ? settings.getClassicMiniBounds() : settings.getWideMiniBounds();
+                    return saved?.x === expectedX && saved?.y === expectedY && saved?.width === size[0];
+                }, 'corrected mini position and width saved');
             }
             await capture(legacy ? 'classic-mini-on-screen' : 'wide-mini-on-screen');
             await run('window.api.window.toggleMini()');
@@ -985,7 +1000,7 @@ app.whenReady().then(async () => {
             assert.deepEqual(win.getBounds(), fullBounds, 'The full player restores its original position and size');
         }
         await run('window.api.settings.setLegacyMiniplayer(false)');
-        console.log('Mini-player screen edges passed: both layouts return inside all four work-area edges without resizing; classic positions saved after correction, full bounds restored.');
+        console.log('Mini-player screen edges passed: both layouts return inside all four work-area edges without resizing; both positions saved after correction, full bounds restored.');
     }
 
     async function exerciseQueuedPlayback() {
@@ -1038,7 +1053,8 @@ app.whenReady().then(async () => {
         let finishRefill;
         slowAudioGate = new Promise(resolve => { finishAudio = resolve; });
         refillGate = new Promise(resolve => { finishRefill = resolve; });
-        const fragmentsBefore = calls.filter(c => c.path.endsWith('/getFragment')).length;
+        const fragmentCount = () => calls.filter(c => c.path.endsWith('/getFragment')).length;
+        const fragmentsBefore = fragmentCount();
         await run('nextPlayerTrack()');
         await waitFor(() => audioRequests.includes('/slow-audio.wav'), 'second song starts loading');
         await waitFor(() => run(`
@@ -1051,7 +1067,10 @@ app.whenReady().then(async () => {
         await run('delete window.preparedQueuedCover');
         await run('Promise.all([nextPlayerTrack(), nextPlayerTrack(), nextPlayerTrack()])');
         await waitFor(() => run("AppState.playerState.trackToken === 'stress-3' && !document.querySelector('audio').paused"), 'rapid skips reach the ready queued song without waiting for the refill');
-        assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBefore + 1);
+        // Playback can advance before the interceptor finishes reading the request body.
+        // Keep the response blocked while checking that only one refill was requested.
+        await waitFor(() => fragmentCount() > fragmentsBefore, 'background refill request reaches the fixture');
+        assert.equal(fragmentCount(), fragmentsBefore + 1, 'Rapid skips start only one refill');
         assert.equal(await run("document.getElementById('now-playing-art').src.startsWith('data:image/svg') && document.getElementById('np-large-art').src.startsWith('data:image/svg')"), true, 'A song without artwork clears the previous cover in both players');
         finishAudio();
         await waitFor(() => run("Number.isFinite(document.querySelector('audio').duration) && document.querySelector('audio').duration > 0"), 'seekable song duration');
@@ -1062,7 +1081,7 @@ app.whenReady().then(async () => {
         await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.08");
         await waitFor(() => run("document.querySelector('audio').ended"), 'last queued song finishes');
         await run("document.querySelector('audio').dispatchEvent(new Event('ended')); document.querySelector('audio').dispatchEvent(new Event('ended'))");
-        assert.equal(calls.filter(c => c.path.endsWith('/getFragment')).length, fragmentsBefore + 1, 'Natural endings share the existing refill');
+        assert.equal(fragmentCount(), fragmentsBefore + 1, 'Natural endings share the existing refill');
         finishRefill();
         await waitFor(() => run("AppState.playerState.trackToken === 'fresh-1' && !document.querySelector('audio').paused"), 'empty queue resumes automatically when the refill arrives');
         await run('nextPlayerTrack()');
@@ -1244,11 +1263,25 @@ app.whenReady().then(async () => {
     await waitFor(() => run('AppState.stations.length === 2'), 'station collection');
     await waitFor(() => run("document.getElementById('whats-new').open"), 'first sign-in after an upgrade');
     assert.equal(await run("document.querySelector('.release-version').textContent"), 'v' + app.getVersion());
-    await waitFor(() => require('../config').getWhatsNewVersion() === app.getVersion(), 'installed version recorded');
+    assert.notEqual(require('../config').getWhatsNewVersion(), app.getVersion());
     await capture('whats-new');
+    await run("document.getElementById('try-new-home').click()");
+    await waitFor(() => run("!document.getElementById('whats-new').open && !!document.getElementById('exit-home-preview')"), 'temporary Home after upgrade');
+    assert.equal(await run("localStorage.getItem('panedora-home-layout')"), null);
+    assert.equal(await run("document.activeElement.id"), 'exit-home-preview');
+    await capture('new-home-preview');
     win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
     win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
-    await waitFor(() => run("!document.getElementById('whats-new').open"), 'Escape closes highlights');
+    await waitFor(() => run("!!document.getElementById('home-recent')"), 'Escape returns to Classic Home');
+    assert.equal(await run("localStorage.getItem('panedora-home-layout')"), null);
+    await waitFor(() => run("document.getElementById('whats-new').open"), 'Escape restores What’s new');
+    await run("document.getElementById('try-new-home').click()");
+    await run("document.getElementById('exit-home-preview').click()");
+    assert.equal(await run("document.getElementById('whats-new').open"), true);
+    assert.notEqual(require('../config').getWhatsNewVersion(), app.getVersion());
+    await run("document.querySelector('#whats-new .release-done').click()");
+    await waitFor(() => require('../config').getWhatsNewVersion() === app.getVersion(), 'Got it records the installed version');
+    assert.equal(await run("document.getElementById('whats-new').open"), false);
     // The empty test profile emits a startup sign-in toast before fixture login.
     await run("document.querySelectorAll('.error-toast').forEach(toast => toast.remove())");
     await capture('update-banner');
@@ -1268,7 +1301,7 @@ app.whenReady().then(async () => {
     assert.ok(snooze.until > Date.now() + 23 * 60 * 60 * 1000);
     assert.equal(calls.filter(c => c.host === 'api.github.com').length, 1);
 
-    await run("AppState.searchQuery = 'fixture'; renderPage('search'); window.api.content.search('fixture')");
+    await search('fixture');
     assert.equal(await run("document.getElementById('main-header').hidden"), false, 'Search input stays available after update dismissal');
     await waitFor(() => run("document.querySelector('#search-songs img')?.naturalWidth > 0"), 'search artwork');
     assert.equal(await run("document.querySelector('#search-songs img').src"), art[0].url);
@@ -1553,6 +1586,7 @@ app.whenReady().then(async () => {
     assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
     await run("renderPage('settings')");
     await waitFor(() => run("!document.getElementById('after-playback-row').hidden"), 'Premium after-playback settings');
+    await run("document.querySelector('[data-category=playback]').click()");
     await run("document.getElementById('after-playback').scrollIntoView({ block: 'center' }); document.getElementById('after-playback').click()");
     assert.equal(await run("document.querySelector('#after-playback-menu [aria-selected=true]').value"), 'stop');
     await capture('after-playback-dropdown');
@@ -1628,6 +1662,76 @@ app.whenReady().then(async () => {
     assert.equal(calls.filter(c => c.path.includes('interactiveradio')).length, modeRequestsBeforeShuffle);
     await waitFor(() => run("!document.querySelector('audio').paused"), 'Shuffle audio');
     await capture('shuffle-without-tuning');
+
+    // A real audio handoff, with a repeat under a new token and two rated alternatives.
+    {
+        const sample = (id, rating, token) => ({ ...tracks[0], pandoraId: 'TR:' + id, rating,
+            songTitle: 'Smart ' + id, trackToken: token,
+            albumArt: [{ size: 500, url: 'https://fixture.invalid/' + token + '.svg' }],
+            audioURL: 'https://fixture.invalid/' + token + '.wav' });
+        activeMode = 0;
+        stressTracks = [sample(700, 1, 'rated-first'), sample(701, 0, 'smart-first')];
+        freshTracks = [sample(701, 0, 'repeat'), sample(702, 1, 'rated-up'),
+            sample(703, -1, 'rated-down'), sample(704, 0, 'smart-second')];
+        const fragments = () => calls.filter(c => c.path.endsWith('/getFragment'));
+        const starts = () => calls.filter(c => c.path.endsWith('/trackStarted'));
+        const config = require('../config');
+        const saved = config.getLocalMix();
+        await run("archive.configure('30')");
+        await run('editLocalMix(true)');
+        assert.equal(await run("document.querySelector('#mix-recent').closest('label').querySelector('small').textContent"), 'Uses saved History');
+        await run(`document.querySelector('.mix-smart').open = true;
+            for (const key of ['recent', 'unrated', 'preload']) document.getElementById('mix-' + key).click();
+            document.querySelector('.mix-options input[value="fixture-station"]').click();
+            document.querySelector('.mix-options input[value="removable-station"]').click();
+            document.querySelector('.mix-presets input').value = 'Smart mix';
+            document.querySelector('.mix-presets input').dispatchEvent(new Event('input'));
+            document.getElementById('mix-play').click()`);
+        await waitFor(() => run("AppState.playerState.trackToken === 'smart-first' && document.querySelector('audio').currentTime > 0"), 'first unthumbed track');
+        const original = await run('AppState.playerState.stationId');
+        const before = fragments().length;
+        const started = starts().length;
+        await waitFor(() => run('preparedMixAudio?.audio.readyState >= 2'), 'early paused audio preloaded');
+        assert.ok(await run("document.querySelector('audio').currentTime < 20"), 'ready for skips well before the final 20 seconds');
+        await waitFor(() => artworkRequests.includes('/smart-second.svg'), 'upcoming station artwork');
+        assert.equal(fragments().length, before + 1);
+        assert.equal(fragments().at(-1).body.isStationStart, false);
+        assert.notEqual(fragments().at(-1).body.stationId, original);
+        assert.equal(starts().length, started);
+        assert.equal(await run("AppState.playerState.trackToken === 'smart-first' && !document.querySelector('audio').paused && preparedMixAudio.audio.paused"), true);
+        await run("window.warmedAudio = preparedMixAudio.audio; document.querySelector('audio').currentTime = 59.8");
+        await waitFor(() => run("AppState.playerState.trackToken === 'smart-second' && document.querySelector('audio').currentTime > 0"), 'natural smart handoff');
+        assert.equal(await run("document.querySelectorAll('audio').length === 1 && document.querySelector('audio') === window.warmedAudio"), true);
+        assert.equal(await run("window.visualizer.source.mediaElement === window.warmedAudio"), true);
+        assert.notEqual(await run('AppState.playerState.stationId'), original);
+        assert.equal(fragments().length, before + 1, 'handoff reuses the fragment');
+        assert.equal(starts().length, started + 1);
+        assert.equal(starts().at(-1).body.trackToken, 'smart-second');
+        assert.equal(audioRequests.includes('/repeat.wav'), false);
+        assert.equal(audioRequests.includes('/rated-up.wav'), false);
+        assert.equal(audioRequests.includes('/rated-down.wav'), false);
+        await run('delete window.warmedAudio');
+
+        // End the session and discard the in-memory list. A new token and title
+        // for the same recording should still match the local IndexedDB entry.
+        await run('window.api.auth.logout()');
+        await waitFor(() => run('!AppState.isLoggedIn && !archive'), 'History closed on sign-out');
+        assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
+        stressTracks = [{ ...sample(701, 0, 'returning'), songTitle: 'Renamed song' }, sample(705, 0, 'fresh')];
+        await run('window.api.content.playShuffle()');
+        await waitFor(() => run("AppState.playerState.trackToken === 'fresh'"), 'saved play avoided after signing back in');
+        await run("archive.configure('off')");
+        await run('window.api.content.playShuffle()');
+        await waitFor(() => run("AppState.playerState.trackToken === 'returning'"), 'turning off History drops the saved play');
+        await run('archive.clear()');
+        config.setLocalMix(saved);
+        stressTracks = freshTracks = null;
+        // Sign-out also clears Pandora's remembered Shuffle station. Play it again
+        // so the following collection refresh checks start in the same state.
+        await run('window.api.content.playShuffle()');
+        assert.equal(await run('AppState.playerState.stationId'), 'fixture-shuffle');
+        console.log('Smarter Shuffle passed: saved History across sign-in, session-only fallback, rating preferences and preloaded audio handoff.');
+    }
 
     await run("window.api.content.playItem({type:'station', id:'fixture-station'})");
     assert.equal(await run("document.querySelector('#stations-list .active')?.dataset.id"), 'fixture-station');
@@ -1737,6 +1841,133 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelectorAll('#home-recent [data-id=\"fixture-shuffle\"]').length"), 1);
     assert.equal(await run("document.getElementById('update-banner').hidden"), true, 'Renderer reload respects the update choice');
     assert.equal(calls.filter(c => c.host === 'api.github.com').length, 2, 'Reloads and station changes do not bypass the daily deadline');
+
+    // Exercise the opt-in view with the real preload, renderer and Shuffle fixture.
+    await run(`renderPage('settings');
+        document.querySelector('[data-category=appearance]').click();
+        document.getElementById('home-layout').click();
+        document.querySelector('#home-layout-menu [value="radio"]').click();
+        renderPage('home')`);
+    await waitFor(() => run("!!document.getElementById('radio-mix')"), 'New Home (Beta) mix picker');
+    assert.equal(await run("document.querySelector('.radio-feature h1').textContent"), 'Shuffle Stations');
+    assert.equal(await run(`(() => {
+        const sleeve = document.querySelector('.radio-sleeve');
+        const playing = AppState.playerState.isPlaying;
+        updatePlayerUI({ isPlaying: !playing });
+        updatePlayerUI({ isPlaying: playing });
+        return sleeve.isConnected && sleeve.getBoundingClientRect().width > 80;
+    })()`), true, 'Pause and resume preserve the station sleeve');
+    await capture('radio-home');
+    const radioSize = win.getSize();
+    const checkStationCovers = async () => {
+        const sizes = await run(`(() => {
+            const state = AppState.playerState;
+            const history = state.history;
+            try {
+                return [0, 1, 2, 3, 4].map(count => {
+                    state.history = Array.from({ length: count }, (_, i) => ({
+                        trackToken: 'replay-' + i, catalogId: 'TR:' + i, songTitle: 'Recent ' + i,
+                        artistName: 'Artist', coverArt: 'assets/icon.png'
+                    }));
+                    window.RadioHome.sync();
+                    const thumb = document.querySelector('.radio-thumb').getBoundingClientRect();
+                    const recent = document.querySelector('.radio-recent');
+                    return [thumb.width, thumb.height, getComputedStyle(document.querySelector('.radio-title')).position,
+                        recent.hidden, recent.querySelectorAll('.radio-song').length];
+                });
+            } finally {
+                state.history = history;
+                window.RadioHome.sync();
+            }
+        })()`);
+        const [width, height, position] = sizes[0];
+        assert.ok(width > 0 && height > 0);
+        sizes.forEach((size, count) => assert.deepEqual(size, [width, height, position, !count, count],
+            'Play again can move the grid, but must not resize covers or change label placement'));
+    };
+    await checkStationCovers();
+    win.setSize(900, 600);
+    await waitFor(() => run('innerHeight <= 600'), 'compact desktop window');
+    await checkStationCovers();
+    assert.equal(await run(`(() => {
+        const home = document.getElementById('radio-home');
+        const saved = home.mix;
+        const presets = Array.from({ length: 50 }, (_, i) => ({ name: 'Mix ' + i, ids: ['fixture-station'] }));
+        home.mix = { mode: 'custom', ids: presets[49].ids, activePreset: presets[49].name, presets };
+        window.RadioHome.sync();
+        document.getElementById('radio-mix').click();
+        const menu = document.getElementById('radio-mix-menu');
+        const selected = menu.querySelector('[aria-selected=true]');
+        const visible = selected === document.activeElement && selected.value === 'preset:Mix 49' &&
+            menu.querySelectorAll('[value^="preset:"]').length === 4 &&
+            menu.querySelector('[value="choose"]') &&
+            menu.querySelector('button').value === 'pandora' &&
+            selected.getBoundingClientRect().bottom <= menu.getBoundingClientRect().bottom + 1;
+        home.mix = saved;
+        window.RadioHome.sync();
+        return visible;
+    })()`), true, 'a large collection shows Pandora and the four latest mixes with a chooser');
+    await run(`(async () => {
+        const saved = AppState.stations;
+        AppState.stations = Array.from({ length: 250 }, (_, i) => ({ name: 'Station ' + i, stationId: String(i) }));
+        try { await editLocalMix(); }
+        finally { AppState.stations = saved; }
+    })()`);
+    assert.equal(await run(`(() => {
+        const editor = document.getElementById('mix-editor');
+        const source = editor.querySelector('select');
+        source.value = 'custom';
+        source.dispatchEvent(new Event('change', { bubbles: true }));
+        const tune = editor.querySelector('#mix-tune');
+        tune.value = 'Discovery';
+        if (tune.value !== 'Discovery' || !tune.getBoundingClientRect().width ||
+            !editor.querySelector('#mix-mode-help').innerText.includes('My Station')) return false;
+        const presets = editor.querySelector('.mix-presets select');
+        const longName = 'Long local mix name for the small window';
+        const fieldHeight = presets.offsetHeight;
+        presets.add(new Option(longName, longName));
+        presets.value = longName;
+        if (![source, tune, presets].every(field => getComputedStyle(field, '::picker(select)').appearance === 'base-select') ||
+            presets.querySelector('selectedcontent').textContent !== longName || presets.offsetHeight !== fieldHeight ||
+            presets.scrollWidth > presets.clientWidth + 1) return false;
+        const smart = editor.querySelector('.mix-smart');
+        const hints = [...smart.querySelectorAll('.mix-help')];
+        if (hints.length !== 3 || smart.open || hints.some(hint => hint.checkVisibility())) return false;
+        smart.querySelector('summary').click();
+        if (hints.some(hint => !hint.checkVisibility() || hint.scrollWidth > hint.clientWidth + 1 ||
+            hint.getBoundingClientRect().bottom > editor.querySelector('[role=status]').getBoundingClientRect().top)) return false;
+        const list = editor.querySelector('.mix-options');
+        const filter = document.getElementById('mix-filter');
+        const top = filter.getBoundingClientRect().top;
+        const fits = editor.scrollHeight <= editor.clientHeight + 1 && list.scrollHeight > list.clientHeight &&
+            list.clientHeight >= list.querySelector('label').offsetHeight &&
+            document.querySelector('#mix-play').getBoundingClientRect().bottom <= innerHeight;
+        filter.value = 'Station 233';
+        filter.dispatchEvent(new Event('input'));
+        return fits && list.querySelectorAll('label:not([hidden])').length === 1 &&
+            Math.abs(filter.getBoundingClientRect().top - top) < 1;
+    })()`), true, 'themed Shuffle menus, long saved names and filtering fit at minimum window height');
+    await run("document.getElementById('mix-tune').showPicker()");
+    await waitFor(() => run(`(() => {
+        const tune = document.getElementById('mix-tune');
+        return tune.matches(':open') && [...tune.options].every(option => {
+            const row = option.getBoundingClientRect();
+            return document.elementFromPoint(row.left + 16, row.bottom - 2) === option;
+        });
+    })()`), 'every listening mode fits without scrolling at minimum window height');
+    win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' });
+    win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' });
+    await waitFor(() => run("!document.querySelector('#mix-tune:open')"), 'close listening mode picker');
+    await run("document.getElementById('mix-cancel').click()");
+    win.setSize(...radioSize);
+    await waitFor(() => run("!document.querySelector('#mix-editor')"), 'mix editor closes');
+    await run("document.querySelector('.radio-sleeve').click()");
+    assert.equal(await run("AppState.currentPage"), 'nowplaying');
+    assert.equal(await run("document.getElementById('np-source').textContent"), 'Shuffle Stations');
+    assert.doesNotMatch(await run("document.querySelector('.np-toolbar').textContent"), /now playing/i);
+    await capture('radio-player');
+    await run("localStorage.removeItem('panedora-home-layout'); document.getElementById('np-back-btn').click()");
+    assert.equal(await run("!!document.getElementById('home-recent')"), true);
 
     // Capture the real mini-player renderer with sample details for the website.
     // A separate session keeps these previews away from the playback fixtures.
@@ -1899,15 +2130,38 @@ app.whenReady().then(async () => {
     await waitFor(() => demoRun("document.querySelectorAll('#search-songs .track-row').length===1"), 'demo search results');
     await captureDemo('website-demo-search');
     await demoRun("document.querySelector('#search-songs .track-row').click(); document.getElementById('now-playing-art').click()");
-    assert.equal(await demoRun('AppState.playerState.stationName'), 'Focus Radio');
+    assert.equal(await demoRun('AppState.playerState.onDemand'), true);
+    assert.equal(await demoRun('AppState.playerState.stationId'), null);
     assert.equal(await demoRun('AppState.playerState.track'), 'Soft Focus', 'A search selection plays that exact sample song');
     await captureDemo('website-demo-now-playing');
     await demoRun("document.getElementById('play-pause-btn').click()");
     assert.equal(await demoRun('AppState.playerState.isPlaying'), false);
-    await demoRun("document.getElementById('play-pause-btn').click(); document.getElementById('np-thumbup').click()");
+    await demoRun("document.getElementById('play-pause-btn').click()");
+    assert.equal(await demoRun('AppState.playerState.isPlaying'), true);
+    await demoRun("renderPage('search'); document.querySelector('#search-songs .catalog-radio').click(); renderPage('nowplaying')");
+    assert.equal(await demoRun('AppState.playerState.onDemand'), false);
+    assert.equal(await demoRun('AppState.playerState.stationName'), 'Focus Radio');
+    assert.equal(await demoRun('AppState.playerState.track'), 'Quiet Current');
+    await demoRun("document.getElementById('np-thumbup').click()");
     await waitFor(() => demoRun("AppState.playerState.feedback==='thumbUp'"), 'demo thumbs');
     await demoRun("document.getElementById('next-btn').click()");
-    await waitFor(() => demoRun("AppState.playerState.track==='Small Hours'"), 'demo next song');
+    await waitFor(() => demoRun("AppState.playerState.track==='Soft Focus'"), 'demo next song');
+    await demoRun("renderPage('library'); document.querySelector('#library-shuffle-card .mix-edit').click()");
+    await waitFor(() => demoRun("!!document.querySelector('#mix-editor[open]')"), 'demo mix editor');
+    await demoRun(`{
+        const source = document.querySelector('#mix-editor select');
+        source.value = 'custom';
+        source.dispatchEvent(new Event('change'));
+        document.querySelector('.mix-presets input').value = 'Sample mix';
+        document.querySelector('.mix-presets input').dispatchEvent(new Event('input'));
+        document.getElementById('mix-import').click();
+    }`);
+    await waitFor(() => demoRun("document.querySelectorAll('#mix-editor input:checked').length === 3"), 'sample station selection');
+    await demoRun("document.getElementById('mix-save').click()");
+    await waitFor(() => demoRun("!document.getElementById('mix-editor')"), 'demo mix saved');
+    assert.equal(await demoRun('AppState.playerState.isShuffle'), false, 'Save leaves the station playing');
+    await demoRun("document.getElementById('library-shuffle-card').click()");
+    await waitFor(() => demoRun('AppState.playerState.isShuffle'), 'start sample shuffle');
     await demoRun("renderPage('library'); document.querySelector('#library-cards [data-id=\"evening-mix\"] .card-remove-button').click(); document.getElementById('station-remove-confirm').click()");
     await waitFor(() => demoRun("!document.getElementById('station-remove-dialog').open"), 'demo library removal confirmed');
     assert.equal(await demoRun("!!document.querySelector('#library-cards [data-id=\"evening-mix\"], #stations-list [data-id=\"evening-mix\"]')"), false, 'Library and sidebar update immediately');
@@ -1964,7 +2218,10 @@ app.whenReady().then(async () => {
     // Review a locally persisted report through the real Settings and preload.
     win.webContents.emit('unresponsive');
     win.webContents.emit('responsive');
-    await run("renderPage('settings'); document.getElementById('submit-diagnostic-log').click()");
+    await run("renderPage('settings'); document.querySelector('[data-category=support]').click()");
+    assert.equal(await run("document.getElementById('settings-support').textContent.includes('Version ' + AppState.appVersion)"), true);
+    assert.equal(await run('AppState.appVersion'), app.getVersion());
+    await run("document.getElementById('submit-diagnostic-log').click()");
     await waitFor(() => run("document.getElementById('diagnostics-dialog').open"), 'diagnostic log preview');
     const diagnosticReport = JSON.parse(await run("document.getElementById('diagnostics-preview').value"));
     assert.equal(diagnosticReport.format, 'Panedora diagnostics');
@@ -2078,6 +2335,7 @@ x11.XCloseDisplay(display)
         win.focus();
         await waitFor(() => win.isFocused(), 'Panedora has keyboard focus');
         await run("renderPage('settings')");
+        await run("document.querySelector('[data-category=shortcuts]').click()");
         await waitFor(() => run("!document.getElementById('shortcut-background').disabled"), 'keyboard shortcut settings load');
         assert.equal(await run("document.getElementById('shortcut-background').checked"), true);
         assert.deepEqual((await settings()).bindings, {});
@@ -2162,7 +2420,7 @@ x11.XCloseDisplay(display)
         await exerciseKeyboardShortcuts();
     }
     // Drive the normal Search rows through Chromium's actual audio element.
-    await run("renderPage('search'); window.api.content.search('catalog')");
+    await search('catalog');
     await waitFor(() => run("!!document.querySelector('#search-albums .card')"), 'Premium album results');
     const covers = '#search-songs img, #search-albums img, #search-artists img, #search-stations img';
     assert.equal(await run(`document.querySelectorAll('${covers}').length`), 5);
@@ -2186,15 +2444,49 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'single recording stops at its end');
     await run("document.querySelector('#search-albums .card').click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (studio)' && document.querySelector('audio').currentTime > 0.1"), 'first album track');
+    const albumControlIs = label => run(`['prev-btn', 'classic-prev'].every(id => {
+        const button = document.getElementById(id);
+        return button.title === '${label}' && button.getAttribute('aria-label') === '${label}' && !button.disabled;
+    })`);
+    assert.ok(await albumControlIs('Replay current song'), 'First track starts with Replay');
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime > 0.1"), 'album naturally advances to the second recording');
+    assert.ok(await albumControlIs('Previous track'), 'Second track starts with Previous');
+    await run("document.querySelector('audio').currentTime = 9");
+    await waitFor(() => albumControlIs('Replay current song'), 'album switches to Replay during playback');
+    await run("document.getElementById('prev-btn').click()");
+    assert.ok(await albumControlIs('Previous track'), 'Restart immediately restores Previous');
+    assert.equal(await run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime < 2"), true);
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'album finishes');
+    // Queue from an idle player, then add another song during playback.
+    await run("document.querySelector('#search-songs .queue-add').click()");
+    await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:101'"), 'studio version queued');
+    // A real backdrop click should dismiss Up next without consuming the queue.
+    win.focus();
+    win.webContents.focus();
+    await run("document.getElementById('queue-button').click()");
+    await waitFor(() => run("!!document.querySelector('#song-queue[open] .queue-track')"), 'Up next opens');
+    for (const type of ['mouseDown', 'mouseUp']) {
+        win.webContents.sendInputEvent({ type, x: 24, y: 160, button: 'left', clickCount: 1 });
+    }
+    await waitFor(() => run("!document.getElementById('song-queue')"), 'backdrop click dismisses Up next');
+    assert.deepEqual(await run("AppState.playerState.queue.map(item => item.id)"), ['TR:101']);
+    assert.equal(await run("document.querySelector('audio').ended"), true, 'queuing leaves stopped audio alone');
+    await run("document.getElementById('play-pause-btn').click()");
+    await waitFor(() => run("AppState.playerState.track === 'Song (studio)' && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1"), 'Play starts the queue');
+    await run("document.querySelectorAll('#search-songs .queue-add')[1].click()");
+    await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:102' && !document.getElementById('next-btn').disabled"), 'live version queued during playback');
+    assert.equal(await run("AppState.playerState.track === 'Song (studio)' && !document.querySelector('audio').paused"), true);
+    await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    await waitFor(() => run("AppState.playerState.track === 'Song (live)' && !AppState.playerState.queue.length && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1"), 'natural end consumes exactly one queued recording');
+    await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'queue completes');
     const catalogCalls = calls.slice(catalogCallsAt);
     assert.ok(catalogCalls.some(c => c.path === '/api/v1/event/started'));
     assert.equal(new Set(catalogCalls.filter(c => c.body?.deviceUuid).map(c => c.body.deviceUuid)).size, 1);
     assert.ok(!catalogCalls.some(c => /createStation|getFragment/.test(c.path)));
-    console.log('Premium fixtures passed in Electron: Search and artist artwork, exact song selection, pause/resume, album order and clean completion.');
+    console.log('Premium fixtures passed in Electron: Search and artist artwork, exact song selection, pause/resume, album order, queue playback and clean completion.');
 
     // Real audio -> renderer -> isolated preload -> main -> actual local IPC frames.
     assert.equal(discordServer.connections.length, 0, 'Discord is opt-in throughout normal playback');
@@ -2203,6 +2495,7 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("document.querySelector('audio').readyState >= 3 && !document.querySelector('audio').paused"), 'Discord fixture audio');
     // Feedback accessibility: all presets preview live, persist, and leave the theme intact.
     await run("renderPage('settings')");
+    await run("document.querySelector('[data-category=accessibility]').click()");
     const feedbackThemeBefore = await run("getComputedStyle(document.documentElement).getPropertyValue('--accent')");
     const feedbackPalettes = {
         none: ['rgb(29, 185, 84)', 'rgb(17, 120, 59)', 'rgb(232, 17, 35)', 'rgb(151, 11, 23)'],
@@ -2229,7 +2522,7 @@ x11.XCloseDisplay(display)
     await run("localStorage.setItem('panedora-colorblind-mode', 'invalid'); loadSavedColorblindMode(); renderSettingsPage()");
     assert.equal(await run("document.getElementById('colorblind-mode').value"), 'none');
 
-    await run("renderPage('settings'); document.getElementById('discord-sharing-toggle').click()");
+    await run("renderPage('settings'); document.querySelector('[data-category=integrations]').click(); document.getElementById('discord-sharing-toggle').click()");
     await waitFor(() => discordServer.active?.details === 'Fixture Song 1', 'listening activity');
     assert.equal(discordServer.active.type, 2);
     assert.equal(discordServer.active.state, 'Fixture Artist');

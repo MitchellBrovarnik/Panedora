@@ -8,6 +8,7 @@
         content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: https: blob:; media-src 'self' https: blob:;">
     <title>Panedora</title>
     <link rel="stylesheet" href="styles.css">
+    <link rel="stylesheet" href="radio-home.css">
 </head>
 
 <body style="background: transparent !important;">
@@ -202,10 +203,8 @@
             <div class="player-controls">
                 <div class="control-buttons">
                     <!-- shuffle removed -->
-                    <button class="control-btn" id="prev-btn" aria-label="Previous">
-                        <svg viewBox="0 0 24 24" fill="currentColor">
-                            <path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" />
-                        </svg>
+                    <button class="control-btn" id="prev-btn" aria-label="Replay current song" title="Replay current song">
+                        <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7a7 7 0 1 1-7 7H3a9 9 0 1 0 9-9Z"/></svg>
                     </button>
                     <button class="play-pause-btn" id="play-pause-btn" aria-label="Play">
                         <svg viewBox="0 0 24 24" fill="currentColor" id="play-icon">
@@ -286,8 +285,8 @@
 
         <div class="classic-controls">
             <!-- Same control styles as the full player, so they follow the color theme -->
-            <button class="control-btn" id="classic-prev" aria-label="Previous">
-                <svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z" /></svg>
+            <button class="control-btn" id="classic-prev" aria-label="Replay current song" title="Replay current song">
+                <svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7a7 7 0 1 1-7 7H3a9 9 0 1 0 9-9Z"/></svg>
             </button>
             <button class="play-pause-btn" id="classic-play" aria-label="Play">
                 <svg viewBox="0 0 24 24" fill="currentColor" id="classic-play-icon"><path d="M8 5v14l11-7z" /></svg>
@@ -402,35 +401,43 @@
             <div class="release-body" tabindex="0" role="region" aria-label="Update highlights">
                 <ul>
                     <li>
+                        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="8" height="16" rx="2"/><rect x="15" y="4" width="6" height="6" rx="1.5"/><rect x="15" y="14" width="6" height="6" rx="1.5"/></svg>
+                        <div><h3>New Home (Beta)</h3>
+                            <p>Pin stations and open a larger player. Keep this layout in <b>Settings → Appearance</b>.</p>
+                        </div>
+                        <button type="button" id="try-new-home" title="Preview without changing your saved layout" hidden>Try New Home</button>
+                    </li>
+                    <li>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c2 0 3.5-1.5 5-3.5m4-5C15.5 7.5 17 6 19 6h2m-3-3 3 3-3 3"/></svg>
                         <div><h3>Custom Shuffle</h3>
-                            <p>On the <b>Shuffle Stations</b> card in Home or Library, choose <b>Edit mix</b> to pick stations and save mixes on this device.</p>
+                            <p>Choose <b>Edit mix</b> on Home or in Library to save station mixes.</p>
                         </div>
                     </li>
                     <li>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/><path d="m10 9 5 3-5 3z" fill="currentColor"/></svg>
                         <div><h3>Cinematic fullscreen</h3>
-                            <p>Press <b>F11</b> to go fullscreen. In the <b>Layout</b> menu, choose <b>Cinematic</b> for large album art or <b>Cinematic with Lyrics</b> to see synced lyrics beside it.</p>
+                            <p>Press <b>F11</b> for large album art. Add lyrics from <b>Layout</b>.</p>
                         </div>
                     </li>
                     <li>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 3v9m0 5v4m8-18v4m0 5v9m8-18v11m0 5v2"/><circle cx="4" cy="14.5" r="2.5"/><circle cx="12" cy="9.5" r="2.5"/><circle cx="20" cy="16.5" r="2.5"/></svg>
                         <div><h3>Five-band equalizer</h3>
-                            <p>Go to <b>Settings → Playback</b> to turn on the equalizer. Try a preset or adjust the bass, mids and treble yourself.</p>
+                            <p>Try a preset or adjust each band in <b>Settings → Playback</b>.</p>
                         </div>
                     </li>
                     <li>
                         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l4 2"/></svg>
                         <div><h3>Listening history &amp; Wrapped</h3>
-                            <p>Turn on <b>History</b> in the sidebar to save plays on this device. Search past songs, see your stats and save a yearly recap.</p>
+                            <p>Turn on <b>History</b> to track plays and save a yearly recap.</p>
                         </div>
                     </li>
                 </ul>
                 <details>
                     <summary>More in this update</summary>
-                    <p><b>Adaptive+</b> uses two colors from the current cover throughout the player. Try it in Settings → Color Theme.</p>
-                    <p><b>System tray and startup</b> in Settings lets you launch minimized or keep listening when you close the window.</p>
-                    <p><b>Artist search</b> lets you start artist radio from Search. Premium listeners can also browse top songs and albums.</p>
+                    <p>Search <b>Settings</b> for “tray” or “EQ” to jump to a control. You can also reset one category at a time.</p>
+                    <p>With Premium, choose <b>+</b> beside a song in Search to queue it. Open <b>Song queue</b> in the player bar to change the order.</p>
+                    <p><b>Adaptive+</b> uses two colors from the current cover throughout the player. Try it in Settings → Appearance → Color theme.</p>
+                    <p><b>System tray and startup</b> in Settings → General lets you launch minimized or keep listening when you close the window.</p>
                     <p><b>After on-demand playback</b> in Settings → Playback lets Premium listeners stop, return to their station or start song radio.</p>
                 </details>
             </div>
@@ -441,7 +448,7 @@
                     </button>
                     <p class="release-error" role="alert" hidden>Couldn’t open GitHub. Try again.</p>
                 </div>
-                <button class="release-done" autofocus>Got it</button>
+                <button type="button" class="release-done" autofocus>Got it</button>
             </footer>
         </form>
     </dialog>
@@ -449,6 +456,7 @@
     <script src="components.js"></script>
     <script src="visualizer.js"></script>
     <script src="listening-history.js"></script>
+    <script src="radio-home.js"></script>
     <script src="renderer.js"></script>
 </body>
 

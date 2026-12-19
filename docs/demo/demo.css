@@ -24,6 +24,20 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
 .card { padding: 12px; }
 .card-title { overflow-wrap: anywhere; }
 .main-header[hidden] { display: none; }
+.catalog-artist-heading { flex-wrap: wrap; }
+#mix-editor { max-height: 94vh; overflow-y: auto; }
+#mix-editor .mix-options { max-height: 24vh; }
+#mix-editor #mix-filter { width: 100%; padding: 9px; margin-top: 10px; border: 1px solid var(--glass-border); border-radius: 8px; background: var(--glass); color: var(--text-1); }
+#mix-editor .mix-options label[hidden] { display: none; }
+@media (max-height: 640px) {
+    #mix-editor { padding: 16px; }
+    #mix-editor h2 { margin-bottom: 8px; }
+    #mix-editor p, #mix-editor .mix-options { margin-block: 7px; }
+    #mix-editor .mix-options { max-height: 20vh; }
+}
+@media (max-width: 860px) {
+    .mini-thumbs { display: none; }
+}
 @media (max-width: 700px) {
     :root { --sidebar-collapsed: 54px; --sidebar-expanded: 220px; --gap: 8px; --r-lg: 14px; --player-h: 114px; }
     .sidebar-logo { padding: 14px 10px; }
@@ -33,7 +47,7 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .sidebar-nav { padding-inline: 6px; }
     .nav-item { padding-inline: 10px; min-height: 44px; }
     .main-scroll { padding: 20px 16px; }
-    .main-header { padding: 10px 14px; }
+    .main-header { padding: 10px 14px; grid-template-columns: minmax(0, 1fr); }
     .main-header .header-nav { display: none; }
     .search-container { width: 100%; }
     .search-input { font-size: 16px; }
@@ -41,13 +55,12 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .section-title { font-size: 17px; }
     .card-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
     .card { padding: 9px; border-radius: 10px; }
-    .card-title { font-size: 12px; }
+    .card-title { font-size: 12px; white-space: normal; }
     .card-subtitle { font-size: 10px; }
     .theme-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 10px; }
     .swatch-label { font-size: 11px; padding-inline: 8px; }
     .swatch-preview { height: 64px; }
     .theme-swatch { overflow-wrap: anywhere; }
-    .settings-description { font-size: 12px; }
     .settings-section { min-width: 0; }
     .player-footer { grid-template-columns: 1fr auto; grid-template-rows: 1fr auto; padding: 10px 12px; row-gap: 7px; }
     .now-playing { grid-column: 1; grid-row: 1; }
@@ -74,6 +87,14 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .track-art { width: 36px; height: 36px; }
     .track-details { flex: 1; }
     .track-duration { display: none; }
+    .track-row:has(.catalog-radio) { grid-template-columns: minmax(0, 1fr) auto; }
+    .track-row:has(.catalog-radio) .track-number { display: none; }
+    .track-row .catalog-radio { padding: 7px; font-size: 11px; }
+    #mix-editor { width: min(480px, 96vw); padding: 14px; }
+    #mix-editor .mix-options { max-height: 20vh; }
+    #mix-editor :is(input, select), .library-filter-input { font-size: 16px; }
+    #mix-editor .mix-actions { position: sticky; bottom: -14px; padding: 10px 0; background: #171721; }
+    #mix-editor button { padding: 8px 9px; font-size: 12px; }
 }
 @media (max-width: 430px) {
     .titlebar-drag { display: none; }
@@ -83,9 +104,23 @@ html, body { min-width: 0; width: 100%; height: 100%; color-scheme: dark; }
     .main-scroll { padding: 18px 10px; }
     .card-grid { gap: 7px; }
     .card { padding-inline: 7px; }
+    .track-row:has(.catalog-radio) { grid-template-columns: minmax(0, 1fr); }
+    .track-row .catalog-radio { justify-self: start; margin-left: 44px; }
+    .track-title, .track-artist { white-space: normal; }
+    #mix-editor .mix-actions { gap: 4px; }
+    #mix-editor .mix-actions button { font-size: 11px; padding-inline: 5px; white-space: nowrap; }
+    #mix-editor p { margin-block: 8px; font-size: 12px; }
+    #mix-editor h2 { margin-bottom: 8px; }
+    #mix-editor .mix-selection-actions { gap: 4px; }
+    #mix-editor .mix-options { margin-block: 6px; }
     .theme-grid:has([data-effect]), .theme-grid:has([data-lyrics-style]) { grid-template-columns: 1fr !important; }
 }
 @media (prefers-reduced-motion: reduce) {
     .sidebar, .card { transition: none; }
     .fade-in { animation: none; }
+}
+
+@media (max-width: 440px) {
+    #mix-editor .mix-sources { flex-direction: column; gap: 6px; }
+    #mix-editor .mix-sources select { font-size: 16px; }
 }

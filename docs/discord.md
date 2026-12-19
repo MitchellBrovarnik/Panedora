@@ -32,7 +32,7 @@ The environment override only affects that launch environment; use `discord-conf
 
 1. Run the Discord **desktop** app on the same computer and sign in. The browser version alone is insufficient.
 2. In Discord's **User Settings → Activity Privacy**, enable sharing your activity. Discord's own profile/server privacy settings still apply.
-3. In Panedora, turn on **Settings → Discord → Share what I'm listening to** and play a station.
+3. In Panedora, turn on **Settings → Integrations → Share what I’m listening to on Discord** and play a station.
 4. View your Discord profile (or have a friend check it): expect **Listening to Panedora**, the current title and artist, the album cover, and playback progress. The album name is included as artwork hover text; exact presentation varies with Discord's UI.
 5. Try consecutive skips, replay/seek, pause/resume, changing stations/modes, mini mode, and signing out. Pausing keeps the title and artwork visible with **Paused** beside the artist and omits song timestamps. Discord may replace the song progress bar with its own elapsed-activity clock, which is not the playback position. There is no documented switch to hide that clock while retaining the activity, or to freeze progress at the paused position. Resuming restores progress from the actual audio position. A long loading/buffering interruption clears the activity, while brief song transitions keep the connection open. Disabling sharing, signing out, device takeover, or closing the player clears it immediately. Mini mode keeps sharing.
 6. Close Discord while music plays, then reopen it. Panedora retries quietly, starting at 30 seconds and backing off to at most five minutes. Toggling sharing off and on retries immediately. Music must continue unaffected.
@@ -41,7 +41,7 @@ Updates are coalesced to at most one activity write every five seconds, includin
 
 ## Implementation and verification
 
-`discord-rpc.js` implements the documented Discord IPC handshake, framing, ping/pong, and `SET_ACTIVITY` command with Node built-ins compatible with Panedora's Electron 28 runtime. It uses named pipes on Windows and Unix sockets on macOS/Linux (including the standard Flatpak Discord runtime path). Sandboxed packaging can still require access to Discord's socket.
+`discord-rpc.js` implements the documented Discord IPC handshake, framing, ping/pong, and `SET_ACTIVITY` command with the Node.js modules built into Electron. It uses named pipes on Windows and Unix sockets on macOS/Linux (including the standard Flatpak Discord runtime path). Sandboxed packaging can still require access to Discord's socket.
 
 `discord-presence.js` validates the current playback generation and track identity, takes publishable metadata from the main process, and handles reconnects, bounded updates, and clearing. It sends no Pandora credentials, session tokens, track tokens, or audio URLs to Discord. It never controls or waits on the audio player.
 

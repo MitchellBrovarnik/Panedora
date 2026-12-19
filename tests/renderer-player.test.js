@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 // Run the actual renderer listeners with a small DOM/audio stand-in. These
 // checks verify playback ordering; native Electron fixtures cover real media.
-function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
+function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix } = {}) {
     function element() {
         const listeners = new Map();
         const classes = new Set();
@@ -31,6 +31,7 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
     let resumeRequests = 0;
     let pauseRequests = 0;
     const nextRequests = [];
+    const previousRequests = [];
     const recoveryRequests = [];
     const playRequests = [];
     const toasts = [];
@@ -55,13 +56,15 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
         querySelector: selector => selector === 'audio' ? audio : null,
         querySelectorAll: () => [],
         addEventListener() {},
-        body: { ...element(), appendChild(node) { if (node.className === 'error-toast') toasts.push(node); } },
+        body: { ...element(), appendChild(node) { if (node.className?.endsWith('-toast')) toasts.push(node); } },
         createElement: type => {
-            if (type === 'div') return { ...element(), remove() {} };
+            if (type === 'div') return { ...element(), remove() { this.removed = true; } };
             assert.equal(type, 'audio');
             audio = {
                 ...element(), paused: true, currentTime: 0, plays: 0, error: null, ended: false, readyState: 4,
                 get src() { return this._src || ''; },
+                removeAttribute(name) { if (name === 'src') delete this._src; },
+                load() { this.currentTime = 0; this.error = null; this.ended = false; },
                 set src(value) { this._src = value; this.currentTime = 0; this.error = null; this.ended = false; this.paused = true; },
                 play() {
                     this.plays++; this.paused = false; this.dispatch('play');
@@ -75,9 +78,11 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
     };
     const api = {
         player: { play: async () => { resumeRequests++; return { success: true }; },
+            heard, prepareMix,
             pause: async () => { pauseRequests++; return { success: true }; },
             catalogEvent: value => catalogReports.push(value),
             recoverAudio: async expected => { recoveryRequests.push(expected); return { success: true }; },
+            prev: async expected => { previousRequests.push(expected); },
             next: async expected => { nextRequests.push(expected); } },
         onState: listener => { onState = listener; },
         onMiniMode: listener => { onMiniMode = listener; },
@@ -108,10 +113,45 @@ function setup({ deferPlay = false, withDiscord = false, volume } = {}) {
         get audio() { return audio; },
         get resumeRequests() { return resumeRequests; },
         get pauseRequests() { return pauseRequests; }, get visualizerInits() { return visualizerInits; },
-        nextRequests, recoveryRequests, playRequests, timers, toasts, discordReports, notificationReports, catalogReports, normalizationSeeks,
+        nextRequests, previousRequests, recoveryRequests, playRequests, timers, toasts, discordReports, notificationReports, catalogReports, normalizationSeeks,
         fireTimers: () => { for (const timer of [...timers]) { timers.delete(timer); timer.callback(); } }
     };
 }
+
+test('a fallback notice appears only once audio plays and expires after four seconds', async () => {
+    const message = 'Deep Cuts is unavailable on <Station>. Playing My Station instead.';
+    const s = setup({ heard: async () => message });
+    s.state({ isPlaying: true });
+    assert.equal(s.toasts.length, 0);
+    s.audio.dispatch('playing');
+    s.audio.dispatch('playing');
+    await Promise.resolve();
+    assert.equal(s.toasts.length, 1);
+    const [notice] = s.toasts;
+    assert.equal(notice.className, 'mix-mode-toast');
+    assert.equal(notice.role, 'status');
+    assert.equal(notice.textContent, message);
+    const expiry = [...s.timers].find(timer => timer.delay === 4000);
+    assert.ok(expiry);
+    expiry.callback();
+    assert.equal(notice.removed, true);
+});
+
+test('entering mini or changing tracks clears the fallback and ignores late replies', async () => {
+    for (const mini of [true, false]) {
+        for (const delayed of [true, false]) {
+            const s = setup({ heard: async () => 'Fallback' });
+            s.state({ isPlaying: true });
+            s.audio.dispatch('playing');
+            if (!delayed) await Promise.resolve();
+            if (mini) s.mini();
+            else s.state({ isPlaying: true, trackToken: 'different' });
+            await Promise.resolve();
+            assert.equal(s.toasts.length, delayed ? 0 : 1);
+            assert.ok(s.toasts.every(toast => toast.removed));
+        }
+    }
+});
 
 test('normalization follows the current audio seek and ignores stale seek events', () => {
     const s = setup();
@@ -378,6 +418,86 @@ test('successful playback and explicit station changes each reset the recovery b
     }
 });
 
+test('the footer and classic mini player follow the same 10-second album window', () => {
+    const s = setup();
+    s.state({ isPlaying: true, canRestart: true });
+    const button = s.node('prev-btn');
+    const classic = s.node('classic-prev');
+    const check = label => {
+        for (const control of [button, classic]) {
+            assert.equal(control.title, label);
+            assert.equal(control.getAttribute('aria-label'), label);
+            assert.equal(control.disabled, false);
+        }
+        assert.equal(button.innerHTML, classic.innerHTML);
+    };
+    check('Replay current song');
+    const replayIcon = button.innerHTML;
+    s.audio.currentTime = 1;
+    button.dispatch('click');
+    assert.equal(s.audio.currentTime, 0);
+    s.action('previoustrack');
+    assert.equal(s.previousRequests.length, 0);
+    const album = { onDemand: true, albumPlayback: true, catalogCanSeek: true, isPlaying: true };
+    s.state({ ...album, catalogCanPrevious: false });
+    check('Replay current song');
+    s.state({ ...album, catalogCanPrevious: true });
+    check('Previous track');
+    assert.notEqual(button.innerHTML, replayIcon);
+    s.audio.currentTime = 9.999;
+    s.audio.dispatch('timeupdate');
+    check('Previous track');
+    s.audio.currentTime = 10;
+    s.audio.dispatch('timeupdate');
+    check('Replay current song');
+    assert.equal(button.innerHTML, replayIcon);
+    button.dispatch('click');
+    assert.equal(s.audio.currentTime, 0);
+    assert.equal(s.previousRequests.length, 0);
+    check('Previous track');
+    s.audio.currentTime = 8;
+    s.action('previoustrack');
+    assert.equal(s.previousRequests.length, 1);
+    assert.equal(s.previousRequests[0].trackToken, 'saved-track');
+});
+
+test('a click between audio updates at ten seconds follows the icon still on screen', () => {
+    const s = setup();
+    s.state({ onDemand: true, albumPlayback: true, catalogCanPrevious: true, catalogCanSeek: true, isPlaying: true });
+    s.audio.currentTime = 9.95;
+    s.audio.dispatch('timeupdate');
+    s.audio.currentTime = 10.05;
+    assert.equal(s.node('prev-btn').title, 'Previous track');
+    s.node('prev-btn').dispatch('click');
+    assert.equal(s.previousRequests.length, 1);
+});
+
+test('album controls follow paused seeks, restored positions, new tracks and Pandora restrictions', () => {
+    const s = setup();
+    const album = { onDemand: true, albumPlayback: true, catalogCanPrevious: true, catalogCanSeek: true };
+    const button = s.node('prev-btn');
+    s.state({ ...album, resumeAt: 21 });
+    assert.equal(button.title, 'Replay current song');
+    s.audio.currentTime = 6;
+    s.audio.dispatch('seeking');
+    assert.equal(button.title, 'Previous track');
+    s.audio.currentTime = 30;
+    s.audio.dispatch('timeupdate');
+    assert.equal(button.title, 'Replay current song');
+    s.state({ ...album, trackToken: 'new-track' });
+    assert.equal(button.title, 'Previous track');
+    s.state({ ...album, catalogCanSeek: false, canRestart: false });
+    s.audio.currentTime = 30;
+    s.audio.dispatch('timeupdate');
+    assert.equal(button.title, 'Previous track');
+    button.dispatch('click');
+    assert.equal(s.previousRequests.length, 1);
+    assert.equal(s.audio.currentTime, 30);
+    s.state({ ...album, catalogCanSeek: false, catalogCanPrevious: false, canRestart: false });
+    assert.equal(button.disabled, true);
+    assert.equal(s.node('classic-prev').disabled, true);
+});
+
 test('OS Play and Previous wait for Pandora approval before playing buffered audio', () => {
     for (const action of ['play', 'previoustrack']) {
         const s = setup();
@@ -402,6 +522,7 @@ test('conflicts stop buffered audio and saved thumbs survive source and partial 
     s.state({ audioURL: null, streamBlocked: true });
     assert.equal(s.audio.paused, true);
     assert.equal(s.audio.src, '');
+    assert.equal(s.audio._src, undefined, 'clearing playback removes the URL instead of requesting an empty URL');
     const plays = s.audio.plays;
     s.node('play-pause-btn').dispatch('click');
     assert.equal(s.audio.plays, plays, 'Reopening the listening choice must not start audio');
@@ -449,4 +570,36 @@ test('catalog media errors refresh the same recording and never schedule a stati
     assert.equal(s.recoveryRequests[0].trackToken, 'saved-track');
     s.fireTimers();
     assert.equal(s.nextRequests.length, 0);
+});
+
+test('Shuffle prepares once after a second of playback, even on a long track', async () => {
+    const attempts = [];
+    const s = setup({ prepareMix: async value => { attempts.push(value); return null; } });
+    const mix = { smart: { preload: true }, canPreload: true };
+    const playing = { isPlaying: true, isShuffle: true, shuffleMix: mix, duration: 240 };
+    s.state(playing);
+    const advance = time => { s.audio.currentTime = time; s.audio.dispatch('timeupdate'); };
+    advance(0.15);
+    s.audio.seeking = true;
+    advance(1.1);
+    s.audio.seeking = false;
+    s.audio.readyState = 2;
+    advance(1.2);
+    assert.equal(attempts.length, 0);
+    s.audio.readyState = 4;
+    advance(1.5);
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].remaining, 238.5);
+    await Promise.resolve();
+    for (const time of [5, 60, 221, 235, 238]) advance(time);
+    assert.equal(attempts.length, 1);
+    s.state({ ...playing, playbackGeneration: 2, trackToken: 'another', queue: [{ id:'TR:1' }] });
+    advance(2);
+    assert.equal(attempts.length, 1);
+    s.state({ ...playing, playbackGeneration: 2, trackToken: 'another', queue: [] });
+    advance(3);
+    assert.equal(attempts.length, 2);
+    s.state({ ...playing, playbackGeneration: 3, trackToken: 'blocked', shuffleMix: { ...mix, canPreload: false } });
+    advance(3);
+    assert.equal(attempts.length, 2);
 });

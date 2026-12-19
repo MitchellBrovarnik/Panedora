@@ -21,6 +21,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
     const shuffleReturnModes = new Map();
     config = { getStationRecency: () => ({}), rememberStationPlayed() {}, forgetStationRecency() {},
         getClassicMiniBounds: () => null, setClassicMiniBounds() {},
+        getWideMiniBounds: () => null, setWideMiniBounds() {},
         getShuffleReturnMode: id => shuffleReturnModes.get(id) ?? null,
         setShuffleReturnMode: (id, mode) => { shuffleReturnModes.set(id, mode); return true; },
         ...config };
@@ -77,6 +78,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
                 getHighResArt: art => art?.[0]?.url || null,
                 getArtUrls: art => (art || []).map(image => image.url).filter(Boolean)
             };
+            if (name === './smart-shuffle') return require('../smart-shuffle');
             if (name === './lyrics') return require('../lyrics');
             if (name === './update-checker') return require('../update-checker');
             if (name === './keyboard-shortcuts') return require('../keyboard-shortcuts');
@@ -88,12 +90,99 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             if (name === './pandora-verification') return { PandoraVerification: class { cancel() {} } };
             return require(name);
         },
-        __dirname: path.join(__dirname, '..'), process,
+        __dirname: path.join(__dirname, '..'), process, AbortController,
         setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout,
         console: { log() {}, error() {} }
     });
     return { ...module.exports, api, handlers, prompts, window, messages, calls, started, playlists, electron };
 }
+
+function radioReplay(s) {
+    const event = { sender: s.window.webContents };
+    return {
+        prepare: token => s.handlers.get('PLAYER:PREPARE_REPLAY')(event, token, s.getCurrentState()),
+        play: id => s.handlers.get('PLAYER:REPLAY')(event, id)
+    };
+}
+
+for (const premium of [false, true]) {
+    test(`recent station replay keeps the next song, thumbs and queue on ${premium ? 'Premium' : 'Plus'}`, async () => {
+        const s = setup();
+        s.api.hasPremiumAccess = () => premium;
+        const replay = radioReplay(s);
+        const first = { ...track(1, 'first'), rights: ['allowReplay'], pandoraId: 'TR:11' };
+        s.playlists.push({ tracks: [first, track(0, 'second'), track(0, 'third'), track(0, 'fourth')] });
+        await s.playStation('station-1');
+        assert.equal(replay.prepare('first'), null);
+        await s.skipTrack();
+        const recent = s.getCurrentState().history[0];
+        assert.equal(recent.replay, 'station');
+        assert.equal(recent.audioURL, undefined);
+        const queue = s.handlers.get('CONTENT:QUEUE');
+        if (premium) await queue({ sender: s.window.webContents }, 'add', { id: 'TR:900', title: 'Manual' });
+        const pending = replay.prepare('first');
+        assert.equal(pending.audioURL, first.audioURL);
+        assert.equal(s.getCurrentState().trackToken, 'second');
+        assert.equal(await replay.play(pending.id), true);
+        assert.equal(await replay.play(pending.id), false);
+        assert.equal(s.getCurrentState().trackToken, 'first');
+        assert.equal(s.getCurrentState().feedback, 'thumbUp');
+        assert.deepEqual(s.started.at(-1), ['station-1', 'first']);
+        assert.equal(s.getCurrentState().history.at(-1).replay, undefined);
+        if (premium) {
+            assert.equal(s.getCurrentState().queue[0].id, 'TR:900');
+            await queue({ sender: s.window.webContents }, 'clear');
+        }
+        await s.skipTrack();
+        assert.equal(s.getCurrentState().trackToken, 'third');
+    });
+}
+
+test('recent radio replay checks rights, the last 20 songs and the active track at commit time', async () => {
+    const s = setup();
+    s.api.hasPremiumAccess = () => true;
+    const replay = radioReplay(s);
+    const songs = Array.from({ length: 26 }, (_, i) => ({ ...track(0, 't' + i),
+        pandoraId: 'TR:' + (100 + i), rights: ['allowReplay'] }));
+    delete songs[2].rights;
+    songs[3].rights = ['allowReplay', 'replayRequiresReward'];
+    songs[4].isAd = true;
+    songs[5].rights = ['showReplayButton'];
+    songs[6].audioURL = 'http://fixture.invalid/song';
+    s.playlists.push({ tracks: songs });
+    await s.playStation('station-1');
+    for (let i = 0; i < 21; i++) await s.skipTrack();
+    for (const token of ['t0', 't2', 't3', 't4', 't5', 't6', 't21', 't22', 'other']) {
+        assert.equal(replay.prepare(token), null, token);
+    }
+    assert.equal(s.getCurrentState().history.filter(row => row.replay).length, 15);
+    const older = replay.prepare('t1');
+    const latest = replay.prepare('t20');
+    assert.equal(await replay.play(older.id), false);
+    await s.skipTrack();
+    assert.equal(await replay.play(latest.id), false);
+    assert.equal(replay.prepare('t1'), null);
+    assert.equal(s.getCurrentState().trackToken, 't22');
+    const paused = replay.prepare('t20');
+    await s.pausePlayer();
+    assert.equal(await replay.play(paused.id), false);
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.equal(await replay.play(replay.prepare('t20').id), true);
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('an album keeps Previous while individual Premium songs use Replay', async () => {
+    const s = catalogPlayer();
+    await s.select('album:AL:1');
+    assert.equal(s.getCurrentState().albumPlayback, true);
+    assert.equal(s.getCurrentState().catalogCanPrevious, false);
+    await s.command('next', s.position(12));
+    assert.equal(s.getCurrentState().catalogCanPrevious, true);
+    assert.equal(s.getCurrentState().history[0].replay, 'catalog');
+    await s.select('catalog-track:TR:22');
+    assert.equal(s.getCurrentState().albumPlayback, false);
+    assert.equal(s.getCurrentState().canRestart, true);
+});
 
 test('player state supplies only the next two queued covers before their songs start', async () => {
     const s = setup();
@@ -139,14 +228,14 @@ test('a background refill publishes upcoming cover sizes before the current song
     assert.equal(s.started.some(([, token]) => token === 'refilled'), false);
 });
 
-test('What’s new opens once when upgrading to v1.2.9 and links to that release', async () => {
+test('What’s new opens once when upgrading to v2.0.0 and links to that release', async () => {
     let marker;
     const s = setup({
         hasProfile: () => true,
         getWhatsNewVersion: () => marker,
         setWhatsNewVersion: version => { marker = version; }
     });
-    s.electron.app.getVersion = () => '1.2.9';
+    s.electron.app.getVersion = () => '2.0.0';
     const shown = s.handlers.get('APP:WHATS_NEW_SHOWN');
     const event = { sender: s.window.webContents };
     assert.equal(s.initRelease().pending, true);
@@ -155,32 +244,32 @@ test('What’s new opens once when upgrading to v1.2.9 and links to that release
     assert.equal(marker, undefined);
     assert.equal(s.initRelease().pending, true, 'An unseen update is still pending on restart');
     shown(event);
-    assert.equal(marker, '1.2.9');
+    assert.equal(marker, '2.0.0');
     assert.equal(s.initRelease().pending, false);
 
     const notes = s.handlers.get('APP:RELEASE_NOTES');
     assert.equal(await notes({ sender: {} }), false);
     assert.equal(await notes(event, 'https://example.invalid'), true);
-    assert.deepEqual(s.calls, [['openExternal', 'https://github.com/MitchellBrovarnik/Panedora/releases/tag/v1.2.9']]);
+    assert.deepEqual(s.calls, [['openExternal', 'https://github.com/MitchellBrovarnik/Panedora/releases/tag/v2.0.0']]);
 });
 
-test('What’s new skips fresh installs and packaged versions outside v1.2.9', () => {
+test('What’s new skips fresh installs and packaged versions outside v2.0.0', () => {
     const s = setup({
         hasProfile: () => true,
         getWhatsNewVersion: () => undefined,
         setWhatsNewVersion: () => assert.fail('Other releases must not record What’s new')
     });
-    for (const version of ['1.2.8', '1.2.9-beta.1', '1.2.10', '1.3.0']) {
+    for (const version of ['1.2.9', '2.0.0-beta.1', '2.0.1', '2.1.0']) {
         s.electron.app.getVersion = () => version;
-        assert.equal(s.initRelease(), null, `No highlights or Settings entry in ${version}`);
+        assert.equal(s.initRelease(), null, `No highlights in ${version}`);
         s.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: s.window.webContents });
     }
 
     const saved = [];
     const fresh = setup({ hasProfile: () => false, setWhatsNewVersion: version => saved.push(version) });
-    fresh.electron.app.getVersion = () => '1.2.9';
+    fresh.electron.app.getVersion = () => '2.0.0';
     assert.equal(fresh.initRelease().pending, false);
-    assert.deepEqual(saved, ['1.2.9']);
+    assert.deepEqual(saved, ['2.0.0']);
 });
 
 test('source previews never write an installed version', () => {
@@ -1193,6 +1282,23 @@ test('ordinary playlist errors do not open a device conflict popup', async () =>
     assert.equal(s.getCurrentState().streamBlocked, false);
 });
 
+test('a station ID outside the loaded collection can play, and a rejected ID leaves the player usable', async () => {
+    const s = setup();
+    const play = id => s.handlers.get('NAV:PLAY_URI')({}, 'station:ST:' + id);
+    const created = [];
+    s.api.createStation = async id => { created.push(id); };
+    await play('251');
+    assert.equal(s.getCurrentState().stationId, '251');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    s.playlists.push({ tracks: [], error: 'Failed to load playlist. Please try again.' });
+    await play('252');
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.ok(s.messages.some(m => m.name === 'UI:ERROR' && /Failed to load playlist/.test(m.data.message)));
+    assert.deepEqual(created, []);
+    await s.playStation('station-1');
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
 test('normal pause and resume notify Pandora without forcing takeover', async () => {
     const s = setup();
     s.seed([track(1)]);
@@ -1497,6 +1603,62 @@ test('toggling the mini player sizes the window for the classic or wide layout a
         { isMini: true, legacy: false }, { isMini: false, legacy: false }]);
 });
 
+test('wide mini returns to its own monitor and width after expanding, switching layouts or restarting', async () => {
+    let legacy = false, wide = null, classic = null;
+    const config = {
+        getLegacyMiniplayer: () => legacy,
+        getWideMiniBounds: () => wide, setWideMiniBounds: value => { wide = { ...value }; },
+        getClassicMiniBounds: () => classic, setClassicMiniBounds: value => { classic = { ...value }; }
+    };
+    const primary = { x: 0, y: 0, width: 1920, height: 1040 };
+    const left = { x: -1600, y: -200, width: 1600, height: 900 };
+    const start = () => {
+        const s = setup(config);
+        s.electron.screen.getDisplayMatching = rect => ({ workArea: rect.x < 0 ? left : primary });
+        return { ...miniWindow(s), s };
+    };
+    const { state, toggle } = start();
+    const full = { ...state.bounds };
+    await toggle();
+    const moved = { x: -1580, y: -180, width: 750, height: 72 };
+    state.bounds = { ...moved };
+    // Expand immediately, before the delayed move/resize save runs.
+    await toggle();
+    assert.deepEqual(state.bounds, full);
+    assert.deepEqual(wide, moved);
+    await toggle();
+    assert.deepEqual(state.bounds, moved);
+    await toggle();
+    legacy = true;
+    await toggle();
+    state.bounds = { x: 150, y: 80, width: 280, height: 500 };
+    await toggle();
+    legacy = false;
+    const reopened = start();
+    await reopened.toggle();
+    assert.deepEqual(reopened.state.bounds, moved);
+    assert.deepEqual(classic, { x: 150, y: 80, width: 280, height: 500 });
+    reopened.s.electron.screen.getDisplayMatching = () => ({ workArea: primary });
+    reopened.s.saveMiniBoundsNow();
+    assert.deepEqual(reopened.state.bounds, { x: 0, y: 0, width: 750, height: 72 });
+    reopened.s.electron.screen.getDisplayMatching = () => ({ workArea: { ...primary, width: 700 } });
+    reopened.s.saveMiniBoundsNow();
+    assert.equal(reopened.state.bounds.width, 700, 'Fits a narrower work area after a scale change');
+    await reopened.toggle();
+    assert.deepEqual(reopened.state.bounds, full);
+});
+
+test('wide mini clamps old dimensions and positions to the available work area', async () => {
+    for (const [width, expected] of [[200, 540], [4000, 900]]) {
+        const s = setup({ getLegacyMiniplayer: () => false,
+            getWideMiniBounds: () => ({ x: 3900, y: 3000, width, height: 600 }) });
+        const { state, toggle } = miniWindow(s);
+        await toggle();
+        assert.deepEqual(state.bounds, { x: 1920 - expected, y: 1008, width: expected, height: 72 });
+        await toggle();
+    }
+});
+
 test('the classic mini player reopens where it was left, kept fully on screen', async () => {
     const remembered = { value: { x: 300, y: 200, width: 400, height: 700 } };
     const s = setup({ getLegacyMiniplayer: () => true, getClassicMiniBounds: () => remembered.value });
@@ -1790,6 +1952,284 @@ test('local shuffle cycles eligible stations without changing Pandora Shuffle, a
     assert.equal(s.getCurrentState().trackToken,'station-1-next');
 });
 
+test('mix tuning uses each station’s offer and leaves the original mode intact when opened directly', async () => {
+    for (const reset of [true, false]) {
+        const ids = ['station-1', 'station-2'];
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids, tuneMode: 'Discovery' }) });
+        const current = new Map([[ids[0], 0], [ids[1], 3]]);
+        const offer = id => ({ success: true, available: true, currentModeId: current.get(id), modes: [
+            { id: 0, name: 'My Station', available: true },
+            { id: 3, name: 'Deep Cuts', available: true },
+            { id: 47, name: 'Discovery', available: id === ids[0] }
+        ] });
+        s.api.getStationModes = async id => offer(id);
+        s.api.setStationMode = async (id, mode) => {
+            assert.ok(offer(id).modes.some(m => m.id === mode && m.available));
+            current.set(id, mode);
+            return offer(id);
+        };
+        s.api.getPlaylist = async (id, start) => {
+            const item = track(0, id + '-' + current.get(id));
+            if (reset && start) current.set(id, 0);
+            return { tracks: [item] };
+        };
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        for (let i = 0; i < 3; i++) await s.skipTrack();
+        assert.deepEqual(s.started.map(([, token]) => token).sort(),
+            ['station-1-47', 'station-1-47', 'station-2-0', 'station-2-0']);
+        assert.equal(s.getCurrentState().shuffleMix.tuneMode, 'Discovery');
+        await s.playStation(ids[0]);
+        assert.equal(s.getCurrentState().trackToken, 'station-1-0');
+        await s.playStation(ids[1]);
+        assert.equal(s.getCurrentState().trackToken, 'station-2-3');
+    }
+});
+
+test('Energy Boost and Relax save per mix and use the mode offered by each station', async () => {
+    const ids = ['station-1', 'station-2'];
+    const presets = [{ name: 'Workout', ids, tuneMode: 'Energy Boost' }, { name: 'Evening', ids, tuneMode: 'Relax' }];
+    let saved;
+    const config = { getLocalMix: () => saved, setLocalMix: value => { saved = value; return true; } };
+    for (const preset of presets) {
+        const editor = setup(config);
+        const event = { sender: editor.window.webContents };
+        assert.equal(editor.handlers.get('MIX:SAVE')(event, { mode: 'custom', ids, presets,
+            activePreset: preset.name, tuneMode: preset.tuneMode }), true);
+        const s = setup(config);
+        const sender = { sender: s.window.webContents };
+        const restored = s.handlers.get('MIX:GET')(sender);
+        assert.equal(restored.tuneMode, preset.tuneMode);
+        assert.deepEqual(Array.from(restored.presets, p => p.tuneMode), ['Energy Boost', 'Relax']);
+
+        // Only the first station offers this mode. Use its advertised ID.
+        let active = 0;
+        s.api.hasPremiumAccess = () => false;
+        s.api.getStationModes = async id => ({
+            success: true, available: true, currentModeId: id === ids[0] ? active : 0,
+            modes: [{ id: 0, name: 'My Station', available: true },
+                { id: 71, name: preset.tuneMode, available: id === ids[0] }]
+        });
+        s.api.setStationMode = async (id, mode) => {
+            assert.equal(id, ids[0]);
+            active = mode;
+            return s.api.getStationModes(id);
+        };
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id + '-' + (id === ids[0] ? active : 0))] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')(sender);
+        for (let turn = 0; turn < 2; turn++) {
+            if (turn) await s.skipTrack();
+            const state = s.getCurrentState();
+            assert.equal(state.shuffleMix.tuneMode, preset.tuneMode);
+            const notice = s.handlers.get('PLAYER:HEARD')(sender, state);
+            assert.equal(notice, state.stationId === ids[0] ? undefined :
+                preset.tuneMode + ' is unavailable on this station. Playing My Station instead.');
+        }
+        assert.deepEqual(s.started.map(([, token]) => token).sort(), ['station-1-71', 'station-2-0']);
+        await s.playStation(ids[0]);
+        assert.equal(active, 0, 'direct playback restores My Station');
+    }
+});
+
+test('Artist Only falls back on an ineligible station or account, including a change during preflight', async () => {
+    for (const scenario of ['eligible', 'plus', 'missing', 'unavailable', 'lost', 'no modes']) {
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'], tuneMode: 'Artist Only' }) });
+        s.api.hasPremiumAccess = () => scenario !== 'plus';
+        let current = 0, lost = false;
+        const changes = [];
+        s.api.getStationModes = async () => {
+            if (scenario === 'no modes') return { success: true, available: false, modes: [], currentModeId: null };
+            const result = modes(current);
+            if (scenario === 'missing') result.modes = result.modes.filter(m => m.id !== 5);
+            else result.modes.find(m => m.id === 5).available = !lost && scenario !== 'unavailable';
+            return result;
+        };
+        s.api.setStationMode = async (_, mode) => {
+            changes.push(mode);
+            if (scenario === 'lost') {
+                lost = true;
+                return { ...await s.api.getStationModes(), success: false, modeRequestSent: false };
+            }
+            current = mode;
+            return s.api.getStationModes();
+        };
+        s.api.getPlaylist = async () => ({ tracks: [track(0, current ? 'artist' : 'normal')] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        assert.deepEqual(changes, ['eligible', 'lost'].includes(scenario) ? [5] : [], scenario);
+        assert.deepEqual(s.started, [['station-1', scenario === 'eligible' ? 'artist' : 'normal']], scenario);
+        const { trackToken, playbackGeneration } = s.getCurrentState();
+        const notice = s.handlers.get('PLAYER:HEARD')({ sender: s.window.webContents }, { trackToken, playbackGeneration });
+        assert.equal(notice, scenario === 'eligible' ? undefined :
+            'Artist Only is unavailable on this station. Playing My Station instead.', scenario);
+    }
+});
+
+test('Home remembers only heard Shuffle playback and plays that mix independently of the picker', async () => {
+    const evening = { name: 'Evening', ids: ['station-1'], smart: { preload: true } };
+    const morning = { name: 'Morning', ids: ['station-2'] };
+    const draft = (active, presets = [evening, morning]) =>
+        ({ mode: 'custom', activePreset: active.name, ids: active.ids, presets });
+    let saved, writes = 0;
+    const config = { getLocalMix: () => saved, setLocalMix: value => { saved = value; writes++; return true; } };
+    const s = setup(config);
+    const event = { sender: s.window.webContents };
+    const save = options => s.handlers.get('MIX:SAVE')(event, options);
+    const heard = s.handlers.get('PLAYER:HEARD');
+    assert.equal(save({ ...draft(evening), lastShuffle: 'preset:Morning' }), true);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const first = s.getCurrentState();
+    heard({}, first);
+    heard(event, { ...first, trackToken: 'stale' });
+    assert.equal(saved.lastShuffle, undefined);
+    heard(event, first);
+    heard(event, first);
+    assert.equal(writes, 2);
+    assert.equal(save(draft(morning)), true);
+    const restarted = catalogPlayer({ ...config, getAfterPlayback: () => 'return' });
+    const sender = { sender: restarted.window.webContents };
+    const last = restarted.handlers.get('MIX:GET')(sender).lastShuffle;
+    assert.equal(last.activePreset, 'Evening');
+    assert.deepEqual([...last.ids], ['station-1']);
+    assert.equal(restarted.started.length, 0);
+    const play = restarted.handlers.get('CONTENT:PLAY_LAST_SHUFFLE');
+    assert.ok((await play({})).error);
+    assert.equal(restarted.started.length, 0);
+    await play(sender);
+    const state = restarted.getCurrentState();
+    assert.equal(state.stationId, 'station-1');
+    assert.equal(state.shuffleMix.name, 'Evening');
+    assert.equal(state.shuffleMix.smart.preload, true);
+    assert.equal(saved.activePreset, 'Morning');
+    // An intervening queue item must return to the mix we played from Home.
+    editQueue(restarted, 'add', 'TR:31');
+    await restarted.command('next', restarted.position(5));
+    assert.equal(restarted.getCurrentState().trackToken, 'TR:31');
+    await restarted.command('next', { ...restarted.position(180), natural: true });
+    assert.equal(restarted.getCurrentState().shuffleMix.name, 'Evening');
+    await restarted.playStation('station-2');
+    restarted.handlers.get('PLAYER:HEARD')(sender, restarted.getCurrentState());
+    assert.equal(saved.lastShuffle, undefined);
+    assert.ok((await play(sender)).error);
+    assert.equal(restarted.getCurrentState().stationId, 'station-2');
+});
+
+test('the last mix follows renames and is forgotten on deletion even while playing', async () => {
+    const before = { name: 'Before', ids: ['station-1'] };
+    const after = { ...before, name: 'After' };
+    let saved = { mode: 'custom', activePreset: before.name, ids: before.ids, presets: [before] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: next => { saved = next; return true; } });
+    const event = { sender: s.window.webContents };
+    const last = () => s.handlers.get('MIX:GET')(event).lastShuffle;
+    const heard = () => s.handlers.get('PLAYER:HEARD')(event, s.getCurrentState());
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    heard();
+    assert.equal(s.handlers.get('MIX:SAVE')(event, { mode: 'custom', activePreset: after.name, ids: after.ids,
+        renamedFrom: before.name, presets: [after] }), true);
+    assert.equal(last().activePreset, after.name);
+    heard();
+    assert.equal(last().activePreset, after.name);
+    assert.equal(s.handlers.get('MIX:SAVE')(event, { mode: 'pandora', ids: [], presets: [] }), true);
+    assert.equal(last(), undefined);
+    heard();
+    assert.equal(last(), undefined);
+});
+
+for (const source of ['queue', 'album']) {
+    test(`a mix renamed during an interrupted round keeps its new name after the ${source} and restart`, async () => {
+        const before = { name: 'Evening', ids: ['station-1', 'station-2'] };
+        const after = { ...before, name: 'Night' };
+        let saved = { mode: 'custom', ids: before.ids, activePreset: before.name, presets: [before] };
+        const config = { getAfterPlayback: () => 'return', getLocalMix: () => saved,
+            setLocalMix: mix => { saved = mix; return true; } };
+        const s = catalogPlayer(config);
+        const event = { sender: s.window.webContents };
+        const heard = () => s.handlers.get('PLAYER:HEARD')(event, s.getCurrentState());
+        const finish = () => s.command('next', { ...s.position(180), natural: true });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        heard();
+        const first = s.getCurrentState().stationId;
+        if (source === 'album') await s.select('album:AL:1');
+        else {
+            editQueue(s, 'add', 'TR:31');
+            await s.command('next', s.position(5));
+        }
+        heard();
+        const interruptedBy = s.getCurrentState().trackToken;
+        assert.equal(interruptedBy, source === 'album' ? 'TR:21' : 'TR:31');
+        const save = options => s.handlers.get('MIX:SAVE')(event, { mode: 'custom', ...options });
+        assert.equal(save({ ids: after.ids, activePreset: after.name, renamedFrom: before.name, presets: [after] }), true);
+        if (source === 'queue') {
+            // Reusing the old name must not redirect Home to the new preset.
+            const other = { name: before.name, ids: ['station-1'] };
+            assert.equal(save({ ids: other.ids, activePreset: other.name, presets: [after, other] }), true);
+        }
+        assert.equal(s.getCurrentState().trackToken, interruptedBy);
+        if (source === 'album') await finish();
+        await finish();
+        heard();
+        assert.notEqual(s.getCurrentState().stationId, first);
+        assert.equal(s.getCurrentState().shuffleMix.name, after.name);
+        const restarted = catalogPlayer(config);
+        const last = restarted.handlers.get('MIX:GET')({ sender: restarted.window.webContents }).lastShuffle;
+        assert.equal(last.activePreset, after.name);
+        assert.deepEqual([...last.ids], after.ids);
+    });
+}
+
+test('Pandora Shuffle can be the last mix even if the picker now shows a local preset', async () => {
+    let saved = { mode: 'pandora', ids: [] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: next => { saved = next; return true; }, rememberShuffle() {} });
+    const event = { sender: s.window.webContents };
+    let calls = 0;
+    s.api.getShuffleStation = async () => ({ stationId: 'shuffle-' + (++calls) });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    s.handlers.get('PLAYER:HEARD')(event, s.getCurrentState());
+    assert.equal(s.handlers.get('MIX:SAVE')(event, { mode: 'custom', activePreset: 'Local', ids: ['station-1'],
+        presets: [{ name: 'Local', ids: ['station-1'] }] }), true);
+    assert.equal(s.handlers.get('MIX:GET')(event).lastShuffle.mode, 'pandora');
+    assert.equal(calls, 1);
+    await s.handlers.get('CONTENT:PLAY_LAST_SHUFFLE')(event);
+    assert.equal(calls, 2);
+    assert.equal(s.getCurrentState().stationId, 'shuffle-2');
+    assert.equal(saved.activePreset, 'Local');
+});
+
+test('a saved mode applies on recovery and the next station, without changing the playing mix on Save', async () => {
+    const presets = [{ name: 'Daily', ids: ['station-1'], tuneMode: 'Deep Cuts' }];
+    let saved;
+    const s = setup({ getLocalMix: () => saved, setLocalMix: value => { saved = value; return true; } });
+    const save = options => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, options);
+    const draft = { mode: 'custom', ids: ['station-1'], activePreset: 'Daily', presets };
+    assert.equal(save({ ...draft, tuneMode: 'Unknown' }), false);
+    assert.equal(save({ ...draft, presets: [{ ...presets[0], tuneMode: 5 }] }), false);
+    assert.equal(save(draft), true);
+    assert.equal(saved.tuneMode, 'Deep Cuts');
+    let current = 0;
+    const offer = () => ({ ...modes(current), modes: [
+        { id: 0, name: 'My Station', available: true }, { id: 3, name: 'Deep Cuts', available: true },
+        { id: 4, name: 'Newly Released', available: true }
+    ] });
+    s.api.getStationModes = async () => offer();
+    s.api.setStationMode = async (_, mode) => { current = mode; return offer(); };
+    s.api.getPlaylist = async () => ({ tracks: [track(0, 'mode-' + current)] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().trackToken, 'mode-3');
+    const releases = { name: 'Releases', ids: draft.ids, tuneMode: 'Newly Released' };
+    assert.equal(save({ mode: 'custom', ids: draft.ids, activePreset: releases.name, presets: [...presets, releases] }), true);
+    assert.equal(saved.tuneMode, 'Newly Released');
+    assert.equal(saved.presets[0].tuneMode, 'Deep Cuts');
+    current = 0;
+    await recoverAudio(s);
+    assert.equal(s.getCurrentState().trackToken, 'mode-3');
+    current = 0;
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'mode-3');
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().trackToken, 'mode-4');
+    assert.equal(save({ mode: 'pandora', ids: [], presets }), true);
+    assert.equal(saved.tuneMode, undefined);
+    assert.equal(saved.presets[0].tuneMode, 'Deep Cuts');
+});
+
 test('local shuffle resets a tuned station and discards its old queue before playing', async () => {
     const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'] }) });
     const modeByStation = new Map([['station-1', 5], ['station-2', 0]]);
@@ -1959,20 +2399,885 @@ test('taking over a local shuffle stream checks the mode before starting audio',
     assert.equal(s.getCurrentState().isPlaying, true);
 });
 
+test('stations beyond the first page reach the library, import, named mixes and playback', async () => {
+    let saved;
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const ids = Array.from({ length: 264 }, (_, i) => 'station-' + (i + 1));
+    s.api.getStations = async () => [...ids.map(stationId => ({ stationId })),
+        { stationId: 'shuffle', isShuffle: true }, { stationId: 'excluded', canShuffleStation: false }];
+    await s.loadStations();
+    const collection = s.messages.find(message => message.name === 'UI:COLLECTION_DATA');
+    assert.equal(collection.data[263].stationId, 'station-264');
+    s.api.getStations = async () => null;
+    assert.equal(await s.loadStations(), null);
+    assert.equal(s.messages.filter(message => message.name === 'UI:COLLECTION_DATA').length, 1);
+    const event = { sender: s.window.webContents };
+    s.api.getShuffleStation = async () => ({ shuffleStationIds: [...ids, 'shuffle', 'excluded'] });
+    const imported = await s.handlers.get('MIX:IMPORT')(event);
+    assert.deepEqual(Array.from(imported), ids);
+    const save = s.handlers.get('MIX:SAVE');
+    const preset = { name: 'All stations', ids: imported };
+    assert.equal(save(event, { mode: 'custom', ids: imported, presets: [preset], activePreset: preset.name }), true);
+    assert.equal(saved.activePreset, preset.name);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ids);
+    assert.equal(s.started.length, 0);
+    const last = { name: 'Last', ids: ['station-264'] };
+    assert.equal(save(event, { mode: 'custom', ids: last.ids, presets: [preset, last], activePreset: last.name }), true);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'station-264');
+});
+
+test('saving a different mix or switching to Pandora keeps missing and ineligible preset members', async () => {
+    const originals = [
+        { name: 'Evening', ids: ['missing', 'station-1', 'blocked'] },
+        { name: 'Offline', ids: ['absent'] }
+    ];
+    let saved = { mode: 'custom', ids: originals[0].ids, activePreset: 'Evening', presets: structuredClone(originals) };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const event = { sender: s.window.webContents };
+    const save = settings => s.handlers.get('MIX:SAVE')(event, settings);
+    s.api.getStations = async () => [
+        { stationId: 'station-1' }, { stationId: 'station-2' },
+        { stationId: 'blocked', canShuffleStation: false }
+    ];
+    await s.loadStations();
+    const other = { name: 'Morning', ids: ['station-2'] };
+    assert.equal(save({ mode: 'custom', ids: other.ids, presets: [...saved.presets, other], activePreset: other.name }), true);
+    assert.deepEqual(structuredClone(saved.presets), [...originals, other]);
+    assert.equal(save({ mode: 'pandora', ids: [], presets: saved.presets }), true);
+    assert.deepEqual(structuredClone(saved.presets), [...originals, other]);
+    assert.equal(saved.activePreset, null);
+    assert.equal(save({ mode: 'custom', ids: ['station-1'], presets: saved.presets, activePreset: 'Evening' }), true);
+    assert.equal(saved.activePreset, 'Evening');
+    assert.deepEqual(Array.from(saved.ids), originals[0].ids);
+    assert.equal(s.started.length, 0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'station-1');
+    s.api.getStations = async () => [{ stationId: 'missing' }];
+    await s.loadStations();
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'missing');
+});
+
+test('editing a preset changes visible members, honors deletion and never imports unknown ids from a draft', () => {
+    let saved = { presets: [{ name: 'Night', ids: ['hidden', 'station-1'] }] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; } });
+    const save = presets => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'custom', ids: ['station-2'], activePreset: 'Night', presets });
+    const edits = [{ name: 'Night', ids: ['station-2', 'unknown'] }];
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.ids), ['hidden', 'station-2']);
+    assert.deepEqual(structuredClone(saved.presets), [{ name: 'Night', ids: ['hidden', 'station-2'] }]);
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'pandora', ids: [], presets: [] }), true);
+    assert.equal(saved.presets.length, 0);
+    assert.equal(saved.activePreset, null);
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['station-2']);
+    saved = { presets: [{ name: 'Night', ids: ['second-account-only'] }] };
+    assert.equal(save(edits), true);
+    assert.deepEqual(Array.from(saved.ids), ['second-account-only', 'station-2']);
+});
+
+test('rename preserves unavailable stations and changes the playing name without restarting playback', async () => {
+    const preset = { name: 'Evening', ids: ['missing', 'station-1'] };
+    let saved = { mode: 'custom', ids: preset.ids, presets: [preset], activePreset: preset.name };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; } });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const before = s.getCurrentState();
+    const save = options => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, options);
+    const ids = ['station-1'];
+    const rename = { mode: 'custom', ids, activePreset: 'Night', renamedFrom: 'Evening',
+        presets: [{ name: 'Night', ids, editableIds: ids }] };
+    assert.equal(save({ ...rename, renamedFrom: 'Unknown' }), false);
+    assert.equal(save({ ...rename, presets: [preset, ...rename.presets] }), false);
+    assert.equal(save(rename), true);
+    assert.deepEqual(structuredClone(saved.presets), [{ name: 'Night', ids: preset.ids }]);
+    assert.equal(s.getCurrentState().shuffleMix.name, 'Night');
+    assert.equal(s.getCurrentState().trackToken, before.trackToken);
+    assert.equal(s.started.length, 1);
+});
+
+test('a station returning mid-edit is kept until the user can explicitly uncheck it', async () => {
+    let saved = { presets: [{ name: 'Study', ids: ['first', 'second', 'returning'] }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    const ids = ['first', 'second', 'returning'];
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+    await s.loadStations();
+    const submit = editableIds => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids: ['first'], activePreset: 'Study',
+        presets: [{ name: 'Study', ids: ['first', 'unavailable'], editableIds }]
+    });
+    assert.equal(submit(['first', 'second']), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first', 'returning']);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'returning']);
+    assert.equal(submit(ids), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first']);
+    assert.equal(submit('first'), false);
+});
+
+test('saving a named mix still works if the collection shrinks while the editor is open', async () => {
+    const members = ['first', 'second', 'third'];
+    let saved = { presets: [{ name: 'Study', ids: members }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    s.api.getStations = async () => members.map(stationId => ({ stationId }));
+    await s.loadStations();
+    const submit = ids => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids, activePreset: 'Study',
+        presets: [{ name: 'Study', ids, editableIds: members }]
+    });
+    s.api.getStations = async () => [{ stationId: 'first' }];
+    await s.loadStations();
+    assert.equal(submit(['first', 'second']), true);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'second']);
+    assert.equal(saved.activePreset, 'Study');
+    assert.equal(s.started.length, 0);
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'first');
+    assert.equal(submit(['second']), false);
+    s.api.getStations = async () => [];
+    await s.loadStations();
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'pandora', ids: [], presets: [] }), false);
+    assert.deepEqual(Array.from(saved.ids), ['first', 'second']);
+});
+
+test('unchecking a station before it disappears keeps it out when the collection recovers', async () => {
+    let saved = { presets: [{ name: 'Morning', ids: ['first', 'second', 'hidden'] }] };
+    const s = setup({
+        getRememberedShuffle: () => null, rememberShuffle() {},
+        getLocalMix: () => saved, setLocalMix: mix => { saved = mix; return true; }
+    });
+    s.api.getStations = async () => [{ stationId: 'first' }];
+    await s.loadStations();
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, {
+        mode: 'custom', ids: ['first'], activePreset: 'Morning',
+        presets: [{ name: 'Morning', ids: ['first', 'unknown'], editableIds: ['first', 'second'] }]
+    }), true);
+    assert.deepEqual(Array.from(saved.presets[0].ids), ['first', 'hidden']);
+    s.api.getStations = async () => [{ stationId: 'second' }, { stationId: 'first' }];
+    await s.loadStations();
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'first');
+});
+
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
     const saved = [];
     const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});
     const event = {sender:s.window.webContents};
     const save = s.handlers.get('MIX:SAVE');
     assert.equal(save(event,{mode:'custom',ids:['bad'],presets:[]}),false);
-    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets:[]}),true);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],presets:[]}),false);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],activePreset:null,presets:[]}),false);
+    assert.equal(save(event,{mode:'custom',ids:['station-1'],activePreset:'   ',presets:[{name:'   ',ids:['station-1']}]}),false);
+    assert.equal(saved.length,0);
     const presets = [{ name: 'Test 1', ids: ['station-1'] }, { name: 'Test 2', ids: ['station-1'] }];
     assert.equal(save(event,{mode:'custom',ids:['station-1'],presets,activePreset:'Test 1'}),true);
     assert.equal(saved.at(-1).activePreset, 'Test 1');
-    assert.equal(save(event,{mode:'custom',ids:['station-2'],presets,activePreset:'Test 1'}),true);
-    assert.equal(saved.at(-1).activePreset, null);
+    assert.equal(save(event,{mode:'custom',ids:['station-2'],presets,activePreset:'Test 1'}),false);
+    assert.equal(saved.at(-1).activePreset, 'Test 1');
     assert.equal(save(event,{mode:'all',ids:[],presets:[]}),false);
     assert.equal(save({},{mode:'custom',ids:['station-1'],presets:[]}),false);
     s.api.getShuffleStation = async () => ({shuffleStationIds:['station-1','absent']});
     assert.deepEqual(Array.from(await s.handlers.get('MIX:IMPORT')(event)),['station-1']);
+});
+
+test('Premium queue edits keep playback intact and advance once per natural end before after-playback', async () => {
+    const s = catalogPlayer();
+    const queue = (action, id) => s.handlers.get('CONTENT:QUEUE')({ sender: s.window.webContents }, action, { id, title: id });
+    await s.select('catalog-track:TR:21');
+    const first = { ...s.position(180), natural: true };
+    assert.equal(queue('add', 'TR:22'), true);
+    assert.equal(queue('add', 'TR:22'), false);
+    assert.equal(queue('add', 'TR:23'), true);
+    assert.equal(queue('up', 'TR:23'), true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:21');
+    assert.equal(s.getCurrentState().catalogCanSkip, true);
+    assert.deepEqual(s.calls, []);
+    await Promise.all([s.command('next', first), s.command('next', first)]);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    assert.equal(s.getCurrentState().trackToken, 'TR:23');
+    await s.command('next', first);
+    assert.equal(s.getCurrentState().queue.length, 1);
+    await s.command('next', { ...s.position(150), natural: true });
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().queue.length, 0);
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    await s.command('next', { ...s.position(190), natural: true });
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.deepEqual(s.calls.map(call => call[0]), ['ended', 'ended', 'ended']);
+});
+
+test('queue accepts only Premium track IDs from the app and clears on sign-out', async () => {
+    const s = catalogPlayer();
+    const edit = s.handlers.get('CONTENT:QUEUE');
+    const sender = { sender: s.window.webContents };
+    const entry = { id: 'TR:46', title: 'Test', audioURL: 'untrusted' };
+    assert.equal(edit({}, 'add', entry), false);
+    assert.equal(edit(sender, 'add', { ...entry, id: 'AL:11' }), false);
+    s.api.hasPremiumAccess = () => false;
+    assert.equal(edit(sender, 'add', entry), false);
+    s.api.hasPremiumAccess = () => true;
+    assert.equal(edit(sender, 'add', entry), true);
+    assert.equal(s.getCurrentState().queue[0].audioURL, undefined);
+    await s.handlers.get('AUTH:LOGOUT')();
+    assert.equal(s.getCurrentState().queue.length, 0);
+});
+
+test('the Premium queue can follow station playback and retains an unavailable track for retry', async () => {
+    const s = catalogPlayer();
+    s.seed([{ ...track(), musicId: 'S42' }]);
+    assert.equal(s.getCurrentState().history[0].catalogId, 'TR:42');
+    const edit = s.handlers.get('CONTENT:QUEUE');
+    edit({ sender: s.window.webContents }, 'add', { id: 'TR:33', title: 'Test' });
+    const select = s.api.catalog.selection;
+    s.api.catalog.selection = async () => { throw new Error('Unavailable'); };
+    await s.command('next', s.position(10));
+    assert.equal(s.getCurrentState().trackToken, 'track-1');
+    assert.equal(s.getCurrentState().queue.length, 1);
+    s.api.catalog.selection = select;
+    await s.command('next', s.position(20));
+    assert.equal(s.getCurrentState().trackToken, 'TR:33');
+    assert.equal(s.getCurrentState().queue.length, 0);
+});
+
+function editQueue(s, action, id) {
+    return s.handlers.get('CONTENT:QUEUE')({ sender: s.window.webContents }, action, { id, title: id });
+}
+
+test('Play starts a queued song when idle or finished but resumes a paused song first', async () => {
+    const s = catalogPlayer();
+    editQueue(s, 'add', 'TR:31');
+    assert.equal((await s.command('play')).success, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:31');
+    await s.command('pause', s.position(10));
+    editQueue(s, 'add', 'TR:32');
+    await s.command('play');
+    assert.equal(s.getCurrentState().trackToken, 'TR:31');
+    assert.equal(s.getCurrentState().queue.length, 1);
+    for (const id of ['TR:32', 'TR:33']) {
+        await s.command('next', { ...s.position(180), natural: true });
+        if (id === 'TR:33') {
+            editQueue(s, 'add', id);
+            await s.command('play');
+        }
+        assert.equal(s.getCurrentState().trackToken, id);
+        assert.equal(s.getCurrentState().queue.length, 0);
+    }
+});
+
+test('a queued natural end cannot replace a new song the listener is still opening', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    const select = s.api.catalog.selection;
+    let release;
+    s.api.catalog.selection = id => id === 'TR:31' ? new Promise(resolve => { release = () => resolve(select(id)); }) : select(id);
+    const choice = s.select('catalog-track:TR:31');
+    await tick();
+    const end = s.command('next', { ...s.position(180), natural: true });
+    await tick();
+    release();
+    await Promise.all([choice, end]);
+    assert.equal(s.getCurrentState().trackToken, 'TR:31');
+    assert.equal(s.getCurrentState().queue[0].id, 'TR:22');
+});
+
+test('switching songs frees queue editing while the old lookup is pending', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    const select = s.api.catalog.selection;
+    let release;
+    s.api.catalog.selection = id => id === 'TR:22' ? new Promise(resolve => { release = () => resolve(select(id)); }) : select(id);
+    const pending = s.command('next', s.position(15));
+    await tick();
+    await s.select('catalog-track:TR:31');
+    const added = editQueue(s, 'add', 'TR:32');
+    release();
+    await pending;
+    assert.equal(added, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:31');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:22', 'TR:32']);
+});
+
+test('a delayed collection cannot restore stations or overwrite mixes after sign-out', async () => {
+    const s = setup({ getRememberedShuffle: () => null, setLocalMix: () => true });
+    let release;
+    s.api.getStations = () => new Promise(resolve => { release = resolve; });
+    const pending = s.loadStations();
+    await s.handlers.get('AUTH:LOGOUT')();
+    release([{ stationId: 'previous' }]);
+    await pending;
+    assert.equal(s.messages.some(event => event.name === 'UI:COLLECTION_DATA'), false);
+    assert.equal(s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'pandora', ids: [], presets: [{ name: 'Work', ids: ['previous'] }] }), false);
+});
+
+test('Play retries a queue lookup or stream failure after a natural end and reports that end only once', async () => {
+    for (const step of ['selection', 'start']) {
+        const s = catalogPlayer();
+        await s.select('catalog-track:TR:21');
+        editQueue(s, 'add', 'TR:22');
+        const original = s.api.catalog[step];
+        s.api.catalog[step] = async () => { throw new Error('Temporary failure'); };
+        await s.command('next', { ...s.position(180), natural: true });
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().queue.length, 1);
+        s.api.catalog[step] = original;
+        await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
+        assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    }
+});
+
+test('a failed Play now lookup does not swallow the current song ending during the request', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    editQueue(s, 'add', 'TR:31');
+    const select = s.api.catalog.selection;
+    let rejectChoice;
+    s.api.catalog.selection = id => id === 'TR:31' ? new Promise((_, reject) => { rejectChoice = reject; }) : select(id);
+    const choice = editQueue(s, 'play', 'TR:31');
+    const end = s.command('next', { ...s.position(180), natural: true });
+    rejectChoice(new Error('Unavailable'));
+    assert.equal(await choice, false);
+    await end;
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:31']);
+    assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+});
+
+test('a failed manual search lookup leaves the pending natural queue advance intact', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    const select = s.api.catalog.selection;
+    let rejectChoice;
+    s.api.catalog.selection = id => id === 'TR:31' ? new Promise((_, reject) => { rejectChoice = reject; }) : select(id);
+    const choice = s.select('catalog-track:TR:31');
+    await tick();
+    const end = s.command('next', { ...s.position(180), natural: true });
+    rejectChoice(new Error('Unavailable'));
+    await Promise.all([choice, end]);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.equal(s.getCurrentState().queue.length, 0);
+});
+
+test('a five-song queue respects reordering, removal and return to the original station', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+    s.seed([track()]);
+    for (const id of ['TR:1', 'TR:2', 'TR:3', 'TR:4', 'TR:5', 'TR:6']) editQueue(s, 'add', id);
+    editQueue(s, 'remove', 'TR:2');
+    editQueue(s, 'down', 'TR:3');
+    for (const id of ['TR:1', 'TR:4', 'TR:3', 'TR:5', 'TR:6']) {
+        await s.command('next', { ...s.position(180), natural: true });
+        assert.equal(s.getCurrentState().trackToken, id);
+        assert.equal(s.getCurrentState().isPlaying, true);
+    }
+    assert.equal(s.getCurrentState().queue.length, 0);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().stationId, 'station-1');
+    assert.equal(s.getCurrentState().onDemand, false);
+    assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('adding another song while the next one loads preserves both the transition and the new entry', async () => {
+    const s = catalogPlayer();
+    await s.select('catalog-track:TR:21');
+    editQueue(s, 'add', 'TR:22');
+    const select = s.api.catalog.selection;
+    let release;
+    s.api.catalog.selection = id => new Promise(resolve => { release = () => resolve(select(id)); });
+    const next = s.command('next', { ...s.position(180), natural: true });
+    await tick();
+    const added = editQueue(s, 'add', 'TR:23');
+    release();
+    await next;
+    assert.equal(added, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.deepEqual(Array.from(s.getCurrentState().queue, item => item.id), ['TR:23']);
+});
+
+test('queue drag commits one validated move and rejects a stale or invalid destination', () => {
+    const s = catalogPlayer();
+    const ids = () => Array.from(s.getCurrentState().queue, song => song.id);
+    const move = (id, index, targetId) => s.handlers.get('CONTENT:QUEUE')(
+        { sender: s.window.webContents }, 'move', { id, index, targetId });
+    for (const id of ['TR:1', 'TR:2', 'TR:3', 'TR:4']) editQueue(s, 'add', id);
+    assert.equal(move('TR:1', 3, 'TR:4'), true);
+    assert.deepEqual(ids(), ['TR:2', 'TR:3', 'TR:4', 'TR:1']);
+    assert.equal(move('TR:2', 3, 'TR:4'), false);
+    assert.equal(move('TR:2', -1, 'TR:1'), false);
+    assert.equal(move('TR:2', 5, 'TR:1'), false);
+    assert.equal(move('TR:4', 0, 'TR:2'), true);
+    assert.deepEqual(ids(), ['TR:4', 'TR:2', 'TR:3', 'TR:1']);
+    assert.deepEqual(s.calls, []);
+});
+
+test('the final queued song can skip to a station or song radio and respects live preference changes', async () => {
+    for (const mode of ['return', 'radio']) {
+        let choice = 'stop';
+        const s = catalogPlayer({ getRememberedShuffle: () => null, getAfterPlayback: () => choice, setAfterPlayback(value) { choice = value; return true; } });
+        s.seed([track()]);
+        s.api.createStation = async id => { assert.equal(id, 'TR:42'); return { stationId: 'radio' }; };
+        s.api.getStations = async () => [{ stationId: 'radio' }];
+        editQueue(s, 'add', 'TR:42');
+        await s.command('next', s.position(15));
+        assert.equal(s.getCurrentState().catalogCanSkip, false);
+        assert.equal((await s.command('next', s.position(17))).success, false);
+        s.handlers.get('SETTINGS:AFTER_PLAYBACK')({ sender: s.window.webContents }, mode);
+        assert.equal(s.messages.at(-1).data.catalogCanSkip, true);
+        assert.equal((await s.command('next', s.position(20))).success, true);
+        assert.equal(s.getCurrentState().stationId, mode === 'return' ? 'station-1' : 'radio');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.deepEqual(s.calls.filter(([event]) => event === 'next' || event === 'ended'), [['next', 'TR:42', 20]]);
+    }
+});
+
+test('the final song requires both an available destination and permission to skip', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+    await s.select('catalog-track:TR:21');
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    assert.equal((await s.command('next', s.position(5))).success, false);
+    const blocked = catalogPlayer({ getAfterPlayback: () => 'radio' });
+    blocked.api.catalog.start = async () => ({ ...track(), catalogId: 'TR:21', interactions: [] });
+    await blocked.select('catalog-track:TR:21');
+    assert.equal(blocked.getCurrentState().catalogCanSkip, false);
+    assert.equal((await blocked.command('next', blocked.position(4))).success, false);
+    assert.deepEqual(blocked.calls, []);
+});
+
+async function smartMix(smart = { avoidRecent: true, preferUnrated: true, preload: true }, options = {}, timers) {
+    const { getStationModes, ...extra } = options;
+    const saved = { mode: 'custom', ids: ['station-1', 'station-2'], smart, ...extra };
+    const s = setup({ getLocalMix: () => saved }, timers);
+    if (getStationModes) s.api.getStationModes = getStationModes;
+    const reads = [];
+    const event = { sender: s.window.webContents };
+    const invoke = (name, ...args) => s.handlers.get(name)(event, ...args);
+    const identity = () => {
+        const { trackToken, playbackGeneration } = s.getCurrentState();
+        return { trackToken, playbackGeneration };
+    };
+    const read = async (id, start, _, options) => {
+        reads.push({ id, start, options });
+        return { tracks: [{ ...track(0, 'live-' + reads.length), pandoraId: 'TR:42' }] };
+    };
+    s.api.getPlaylist = read;
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    return { ...s, reads, invoke, event, identity, saved,
+        prepare: overrides => invoke('PLAYER:PREPARE_MIX', { ...identity(), remaining: 17, ...overrides }) };
+}
+
+test('all custom modes notify once per affected station in each session, including a preloaded switch', async () => {
+    const getStationModes = async () => ({ ...modes(), modes: [{ id: 0, name: 'My Station', available: true }] });
+    for (const tuneMode of ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax']) {
+        const s = await smartMix({ preload: true }, { tuneMode, getStationModes });
+        const message = tuneMode + ' is unavailable on this station. Playing My Station instead.';
+        const heard = () => s.invoke('PLAYER:HEARD', s.identity());
+        const first = s.identity();
+        assert.equal(s.invoke('PLAYER:HEARD', { ...first, trackToken: 'stale' }), undefined);
+        assert.equal(heard(), message);
+        assert.equal(heard(), undefined);
+        const prepared = await s.prepare();
+        assert.ok(prepared);
+        s.invoke('PLAYER:MIX_BUFFER', prepared.id, true);
+        assert.equal(heard(), undefined, 'preparing another station cannot notify');
+        await s.skipTrack();
+        assert.equal(s.getCurrentState().trackToken, prepared.trackToken);
+        assert.equal(s.invoke('PLAYER:HEARD', first), undefined);
+        assert.equal(heard(), message, 'each station has its own notice');
+        for (let i = 0; i < 4; i++) {
+            await s.skipTrack();
+            assert.equal(heard(), undefined);
+        }
+        await s.invoke('CONTENT:PLAY_SHUFFLE');
+        assert.equal(heard(), message, 'starting Shuffle again starts a new session');
+        await s.playStation('station-1');
+        assert.equal(heard(), undefined, 'opening a station directly is not a fallback');
+    }
+    const ordinary = await smartMix();
+    assert.equal(ordinary.invoke('PLAYER:HEARD', ordinary.identity()), undefined, 'My Station was selected explicitly');
+});
+
+test('neither mini layout displays or consumes a Shuffle fallback notice', async () => {
+    for (const legacy of [false, true]) {
+        const s = setup({ getLegacyMiniplayer: () => legacy,
+            getLocalMix: () => ({ mode: 'custom', ids: ['station-1'], tuneMode: 'Discovery' }) });
+        const { toggle } = miniWindow(s);
+        const heard = () => s.handlers.get('PLAYER:HEARD')({ sender: s.window.webContents }, s.getCurrentState());
+        const trackName = 'Example Radio';
+        s.seed([track()], { name: trackName });
+        await toggle();
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        assert.equal(heard(), undefined);
+        await toggle();
+        await s.skipTrack();
+        assert.equal(heard(), 'Discovery is unavailable on Example Radio. Playing My Station instead.');
+    }
+});
+
+test('smart shuffle peeks once without advancing the bag, changing playback or sending thumbs', async () => {
+    const s = await smartMix();
+    const first = s.getCurrentState();
+    const requests = [];
+    s.invoke('PLAYER:HEARD', s.identity());
+    s.api.getPlaylist = async (station, start, _, options) => {
+        requests.push({ station, start, options });
+        return { tracks: [
+            { ...track(0, 'new-token'), musicId: 'S42' }, track(1, 'rated'), track(-1, 'down'),
+            { ...track(0, 'unrated'), albumArt: [{ url: 'https://fixture.invalid/new.png' }] }
+        ] };
+    };
+    for (const remaining of [-1, 0, NaN, Infinity, '21']) assert.equal(await s.prepare({ remaining }), null);
+    assert.equal(await s.prepare({ trackToken: 'old' }), null);
+    assert.equal(await s.prepare({ playbackGeneration: -1 }), null);
+    assert.equal(await s.handlers.get('PLAYER:PREPARE_MIX')({ sender: {} }, { ...s.identity(), remaining: 15 }), null);
+    assert.equal(requests.length, 0);
+    const [ready, again] = await Promise.all([s.prepare(), s.prepare()]);
+    assert.equal(again, null);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].start, false);
+    assert.equal(requests[0].options.background, true);
+    assert.notEqual(ready.stationId, first.stationId);
+    assert.equal(ready.trackToken, 'unrated');
+    assert.deepEqual(Array.from(ready.artwork), ['https://fixture.invalid/new.png']);
+    assert.equal(s.getCurrentState().trackToken, first.trackToken);
+    assert.equal(s.getCurrentState().history.length, first.history.length);
+    assert.equal(s.started.length, 1);
+    assert.equal(s.calls.some(([op]) => op !== 'getModes'), false);
+    s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+    await s.skipTrack();
+    assert.equal(requests.length, 1);
+    assert.equal(s.getCurrentState().stationId, ready.stationId);
+    assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+    assert.deepEqual(Array.from(s.getCurrentState().history, song => song.trackToken), [first.trackToken, ready.trackToken]);
+    assert.equal(s.started.length, 2);
+    assert.equal(s.messages.at(-1).data.preparedId, ready.id);
+});
+
+test('preloading is opt-in, ignores a single station and never outranks a manual queue', async () => {
+    for (const s of [await smartMix({}), await smartMix({ preload: true }, { ids: ['station-1'] })]) {
+        assert.equal(await s.prepare(), null);
+        assert.equal(s.reads.length, 1);
+    }
+    const s = await smartMix();
+    s.api.hasPremiumAccess = () => true;
+    const prepared = await s.prepare();
+    assert.ok(prepared);
+    assert.equal(s.invoke('CONTENT:QUEUE', 'add', { id: 'TR:900', title: 'Manual selection' }), true);
+    assert.equal(s.reads[1].options.signal.aborted, true);
+    assert.equal(await s.prepare(), null);
+    assert.equal(s.getCurrentState().queue[0].title, 'Manual selection');
+    assert.equal(s.started.length, 1);
+});
+
+test('a failed background read is quiet and falls back once, including stream conflicts', async () => {
+    for (const response of [{ tracks: [] }, { error: 'offline' }, { streamConflict: true }, new Error('timeout')]) {
+        const s = await smartMix();
+        const read = s.api.getPlaylist;
+        s.api.getPlaylist = async (id, start, ...rest) => {
+            if (start) return read(id, start, ...rest);
+            if (response instanceof Error) throw response;
+            return response;
+        };
+        s.messages.length = 0;
+        assert.equal(await s.prepare(), null);
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.messages.length, 0);
+        assert.equal(s.prompts.length, 0);
+        await s.skipTrack();
+        assert.equal(s.started.length, 2);
+        assert.equal(s.started[1][1], 'live-2');
+        assert.equal(s.prompts.length, 0);
+        const reason = s.messages.at(-1).data.preloadReason;
+        if (response.streamConflict) assert.match(reason, /another stream/);
+        else if (response.tracks) assert.match(reason, /empty playlist/);
+        else assert.match(reason, /request failed/);
+    }
+});
+
+test('late mix responses cannot play after a skip, pause, new mix, station change or logout', async () => {
+    for (const action of ['next', 'pause', 'mix', 'station', 'logout']) {
+        const s = await smartMix();
+        let finish, signal;
+        const read = s.api.getPlaylist;
+        s.api.getPlaylist = (id, start, at, options) => {
+            if (start) return read(id, start, at, options);
+            signal = options.signal;
+            return new Promise(resolve => { finish = resolve; });
+        };
+        const pending = s.prepare();
+        await tick();
+        if (action === 'next') await s.skipTrack();
+        if (action === 'pause') await s.pausePlayer();
+        if (action === 'mix') await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        if (action === 'station') await s.playStation('station-1');
+        if (action === 'logout') await s.invoke('AUTH:LOGOUT');
+        assert.equal(signal.aborted, true, action);
+        finish({ tracks: [track(0, 'late')] });
+        assert.equal(await pending, null);
+        assert.equal(s.started.some(([, id]) => id === 'late'), false);
+        assert.equal(s.prompts.length, 0);
+    }
+});
+
+test('stale preloads expire and a new login or a mode change forces a fresh playlist', async () => {
+    for (const reason of ['time', 'mode', 'login']) {
+        const timers = new Set();
+        const s = await smartMix({ preload: true }, {}, {
+            setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); }
+        });
+        const ready = await s.prepare();
+        assert.ok(ready);
+        s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+        if (reason === 'time') for (const fn of timers) fn();
+        if (reason === 'login') s.api.loginGeneration = 12;
+        if (reason === 'mode') await s.api.setStationMode(ready.stationId, 1091989);
+        await s.skipTrack();
+        assert.ok(s.reads[2].start);
+        assert.notEqual(s.getCurrentState().trackToken, ready.trackToken);
+        assert.equal(s.messages.at(-1).data.preparedId, undefined);
+    }
+});
+
+test('a local mix recovers its preferred mode when the station offers it again, even after preloading My Station', async () => {
+    for (const tuneMode of ['Artist Only', 'Discovery', 'Energy Boost', 'Relax']) {
+        for (const preload of [false, true]) {
+            const s = await smartMix({ preload }, { tuneMode });
+            const original = s.getCurrentState().stationId;
+            const other = original === 'station-1' ? 'station-2' : 'station-1';
+            const current = new Map([[original, 0], [other, 0]]);
+            const target = tuneMode === 'Artist Only' ? 5 : 47;
+            let available = true;
+            s.api.hasPremiumAccess = () => true;
+            s.api.getStationModes = async id => ({
+                success: true, available: true, currentModeId: current.get(id),
+                modes: [{ id: 0, name: 'My Station', available: true },
+                    { id: target, name: tuneMode, available: id === original || available }]
+            });
+            s.api.setStationMode = async (id, mode) => {
+                assert.ok(mode === 0 || id === original || available);
+                current.set(id, mode);
+                return s.api.getStationModes(id);
+            };
+            s.api.getPlaylist = async id => ({ tracks: [track(0, id + '-' + current.get(id))] });
+            const next = async (id, mode) => {
+                await s.skipTrack();
+                assert.equal(s.getCurrentState().trackToken, id + '-' + mode);
+                assert.equal(s.getCurrentState().shuffleMix.tuneMode, tuneMode);
+                assert.equal(s.saved.tuneMode, tuneMode);
+            };
+            await next(other, target);
+            await next(original, target);
+            available = false;
+            await next(other, 0);
+            await next(original, target);
+            if (preload) {
+                const fallback = await s.prepare();
+                assert.equal(fallback.trackToken, other + '-0');
+                s.invoke('PLAYER:MIX_BUFFER', fallback.id, true);
+            }
+            available = true;
+            await next(other, target);
+            assert.equal(s.messages.at(-1).data.preparedId, undefined);
+            assert.equal(s.invoke('PLAYER:HEARD', s.identity()), undefined,
+                'a discarded fallback never notifies after the requested mode returns');
+        }
+    }
+});
+
+test('a different desired mode waits until the station switch before changing anything', async () => {
+    const s = await smartMix();
+    const next = s.getCurrentState().stationId === 'station-1' ? 'station-2' : 'station-1';
+    await s.api.setStationMode(next, 1091989);
+    s.calls.length = 0;
+    assert.equal(await s.prepare(), null);
+    assert.deepEqual(s.calls, [['getModes', next]]);
+    assert.equal(s.reads.length, 1);
+    await s.skipTrack();
+    assert.ok(s.calls.some(([op, id, mode]) => op === 'setMode' && id === next && mode === 0));
+    assert.match(s.messages.at(-1).data.preloadReason, /listening mode change/);
+    assert.equal(s.getCurrentState().stationId, next);
+});
+
+test('smart preferences still select songs with preloading off and no repeat history crosses logout', async () => {
+    const s = await smartMix({ avoidRecent: true, preferUnrated: true });
+    const same = () => ({ ...track(0, 'same'), musicId: 'S42' });
+    s.invoke('PLAYER:HEARD', s.identity());
+    s.api.getPlaylist = async () => ({ tracks: [same(), track(1, 'rated'), track(0, 'new')] });
+    assert.equal(await s.prepare(), null);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'new');
+    await s.invoke('AUTH:LOGOUT');
+    s.seed([track(0, 'temporary')], { stationId: 'station-1' });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().trackToken, 'same');
+});
+
+test('the first mix waits for its own History and rejects stale or foreign replies', async () => {
+    const saved = { mode: 'custom', ids: ['station-1', 'station-2'], smart: { avoidRecent: true, preload: true } };
+    const s = setup({ getLocalMix: () => saved, getRememberedShuffle: () => null });
+    const invoke = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
+    s.api.login = async () => ({ success: true });
+    s.api.getStations = async () => saved.ids.map(stationId => ({ stationId }));
+    const login = async username => {
+        assert.equal((await invoke('AUTH:LOGIN', { username, password: 'fixture' })).success, true);
+        return s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data;
+    };
+    s.api.getPlaylist = async () => ({ tracks: [
+        { ...track(0, 'repeat'), musicId: 'S1' }, { ...track(0, 'new'), pandoraId: 'TR:2' }
+    ] });
+    const rows = [{ catalogId: 'TR:1', started: Date.now() - 3600000 }];
+    const first = await login('first@example.invalid');
+    const starting = invoke('CONTENT:PLAY_SHUFFLE');
+    await tick();
+    assert.equal(s.started.length, 0, 'an immediate start must not outrun a pending IndexedDB read');
+    assert.equal(s.handlers.get('PLAYER:SHUFFLE_HISTORY')({ sender: {} }, first.historySession, rows), false);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), true);
+    await starting;
+    const state = s.getCurrentState();
+    assert.equal(state.trackToken, 'new');
+    assert.equal(state.catalogId, 'TR:2');
+    const next = await invoke('PLAYER:PREPARE_MIX', { trackToken: state.trackToken,
+        playbackGeneration: state.playbackGeneration, remaining: 19 });
+    assert.equal(next.trackToken, 'new', 'preloading applies the same restored History');
+    await invoke('AUTH:LOGOUT');
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), false);
+    const second = await login('second@example.invalid');
+    assert.notEqual(first.historyKey, second.historyKey);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', second.historySession, []), true);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), false);
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    assert.equal(s.getCurrentState().trackToken, 'repeat');
+    await invoke('AUTH:LOGOUT');
+    const returned = await login('FIRST@example.invalid');
+    assert.equal(returned.historyKey, first.historyKey);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', first.historySession, rows), false);
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', returned.historySession, rows), true);
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    assert.equal(s.getCurrentState().trackToken, 'new');
+    assert.equal(invoke('PLAYER:SHUFFLE_HISTORY', returned.historySession, []), true);
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    assert.equal(s.getCurrentState().trackToken, 'repeat', 'clearing History drops previous sessions immediately');
+});
+
+test('a stalled History read cannot block playback and a late result can help the next turn', async () => {
+    let deadline;
+    const s = setup({
+        getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'], smart: { avoidRecent: true } }),
+        getRememberedShuffle: () => null
+    }, {
+        setTimeout(fn, delay) { if (delay === 1000) deadline = fn; return 1; },
+        clearTimeout() {}
+    });
+    s.api.login = async () => ({ success: true });
+    s.api.getStations = async () => [{ stationId: 'station-1' }, { stationId: 'station-2' }];
+    s.api.getPlaylist = async () => ({ tracks: [ { ...track(0, 'old'), musicId: 'S1' }, track(0, 'new') ] });
+    const invoke = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
+    await invoke('AUTH:LOGIN', { username: 'fixture@example.invalid', password: 'fixture' });
+    const starting = invoke('CONTENT:PLAY_SHUFFLE');
+    await tick();
+    deadline();
+    await starting;
+    assert.equal(s.getCurrentState().trackToken, 'old');
+    const { historySession } = s.messages.find(m => m.name === 'UI:LOGIN_STATUS').data;
+    invoke('PLAYER:SHUFFLE_HISTORY', historySession, [{ catalogId: 'TR:1', started: Date.now() }]);
+    assert.equal(s.getCurrentState().trackToken, 'old', 'never interrupt a playing song');
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'new');
+});
+
+test('mix input rejects unrecognized smart options and preserves preferences per saved preset', async () => {
+    let saved;
+    const s = setup({ setLocalMix(value) { saved = value; return true; } });
+    const ids = ['station-1'];
+    const smart = { preferUnrated: true, preload: true };
+    const presets = [{ name: 'First', ids, smart }, { name: 'Second', ids, smart: { avoidRecent: true } }];
+    const save = overrides => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents },
+        { mode: 'custom', ids, activePreset: 'First', presets, ...overrides });
+    assert.equal(save({ smart: { arbitrary: true } }), false);
+    assert.equal(save({ presets: [{ ...presets[0], smart: { preload: 1 } }] }), false);
+    assert.equal(save({}), true);
+    assert.deepEqual(structuredClone(saved.smart), smart);
+    assert.deepEqual(structuredClone(saved.presets), presets);
+    assert.equal(save({ mode: 'pandora', ids: [], smart }), true);
+    assert.equal(saved.smart, undefined);
+    assert.deepEqual(structuredClone(saved.presets), presets);
+});
+
+test('stalled or failed audio preloads and stale ready signals use normal station startup', async () => {
+    for (const reason of ['stalled', 'bad-url', 'stale', 'untrusted']) {
+        const s = await smartMix();
+        const ready = await s.prepare();
+        if (reason === 'bad-url') {
+            s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+            s.invoke('PLAYER:MIX_BUFFER', ready.id, false);
+        }
+        if (reason === 'stale') s.invoke('PLAYER:MIX_BUFFER', ready.id - 1, true);
+        if (reason === 'untrusted') s.handlers.get('PLAYER:MIX_BUFFER')({ sender: {} }, ready.id, true);
+        await s.skipTrack();
+        assert.equal(s.reads.length, 3, reason);
+        assert.equal(s.reads[2].start, true);
+        assert.equal(s.getCurrentState().trackToken, 'live-3');
+        assert.match(s.messages.at(-1).data.preloadReason, reason === 'bad-url' ? /failed to buffer/ : /not ready yet/);
+    }
+});
+
+test('an early Shuffle skip uses the one paused candidate and never starts a second stream', async () => {
+    const s = await smartMix();
+    const initial = s.getCurrentState();
+    s.invoke('PLAYER:HEARD', s.identity());
+    const before = Date.now();
+    const prepared = await s.prepare({ remaining: 239 });
+    assert.ok(prepared);
+    assert.ok(prepared.expires >= before + 239000, 'retain it through the natural end');
+    s.invoke('PLAYER:MIX_BUFFER', prepared.id, true);
+    for (const remaining of [230, 210, 110, 20, 4]) assert.equal(await s.prepare({ remaining }), null);
+    assert.equal(s.reads.length, 2);
+    assert.equal(s.started.length, 1);
+    assert.equal(s.reads[1].start, false);
+    assert.ok(s.reads[1].options.background);
+    assert.equal(s.getCurrentState().stationId, initial.stationId);
+    assert.ok(!s.calls.some(([op]) => op !== 'getModes'));
+    await s.invoke('PLAYER:CMD', { action: 'next', value: s.identity() });
+    assert.equal(s.messages.at(-1).data.preparedId, prepared.id);
+    assert.equal(s.getCurrentState().stationId, prepared.stationId);
+    assert.equal(s.started.length, 2);
+    assert.equal(s.reads.length, 2);
+});
+
+test('a long track has a bounded preload lifetime and a stream conflict disables further speculation', async () => {
+    const s = await smartMix();
+    const prepared = await s.prepare({ remaining: 3600 });
+    assert.ok(prepared);
+    assert.ok(prepared.expires <= Date.now() + 600000);
+    await s.pausePlayer();
+    assert.ok(s.reads[1].options.signal.aborted);
+    const t = await smartMix();
+    const getModes = t.api.getStationModes;
+    t.api.getStationModes = async (id, options) => options?.background
+        ? { success: false, streamConflict: true } : getModes(id);
+    assert.equal(await t.prepare({ remaining: 205 }), null);
+    assert.equal(t.getCurrentState().shuffleMix.canPreload, false);
+    await t.skipTrack();
+    assert.equal(await t.prepare({ remaining: 10 }), null);
+    assert.equal(t.calls.some(([op]) => op === 'resume'), false);
+    assert.equal(t.prompts.length, 0);
 });

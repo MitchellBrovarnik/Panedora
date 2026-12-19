@@ -301,6 +301,8 @@ module.exports = {
     setLegacyMiniplayer: enabled => setConfig('legacyMiniplayer', enabled === true),
 
     // Where the classic mini player was last left (position and size). Null until it is moved.
+    getWideMiniBounds: () => validBounds(getConfig().wideMiniBounds),
+    setWideMiniBounds: bounds => setConfig('wideMiniBounds', validBounds(bounds)),
     getClassicMiniBounds: () => validBounds(getConfig().classicMiniBounds),
     setClassicMiniBounds: bounds => setConfig('classicMiniBounds', validBounds(bounds)),
 
@@ -339,13 +341,19 @@ module.exports = {
         const key = localMixKey(stored.credentials?.email);
         const mix = key && stored.localMixes?.[key];
         if (!Array.isArray(mix?.ids)) return { mode:'pandora', ids:[] };
-        return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [], activePreset:mix.activePreset };
+        return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [], activePreset:mix.activePreset,
+            ...(typeof mix.lastShuffle === 'string' ? { lastShuffle: mix.lastShuffle } : {}),
+            ...(mix.tuneMode ? { tuneMode: mix.tuneMode } : {}), ...(mix.smart ? { smart: mix.smart } : {}) };
     },
-    setLocalMix: ({ mode, ids, presets, activePreset }) => {
+    setLocalMix: ({ mode, ids, presets, activePreset, tuneMode, smart, lastShuffle }) => {
         const stored = getConfig();
         const key = localMixKey(stored.credentials?.email);
         if (!key) return false;
-        const localMixes = { ...stored.localMixes, [key]: { mode, ids, presets, activePreset } };
+        const mix = { mode, ids, presets, activePreset };
+        if (lastShuffle) mix.lastShuffle = lastShuffle;
+        if (mode === 'custom' && tuneMode) mix.tuneMode = tuneMode;
+        if (mode === 'custom' && smart) mix.smart = smart;
+        const localMixes = { ...stored.localMixes, [key]: mix };
         const next = { ...stored, localMixes };
         if (!writeConfig(next)) return false;
         configCache = next;
@@ -356,12 +364,13 @@ module.exports = {
         const account = stored.credentials?.email?.trim().toLowerCase();
         const remembered = stored.shuffleReturnModes;
         const modeId = account && remembered?.account === account ? remembered.modes?.[stationId] : null;
-        return Number.isSafeInteger(modeId) && modeId > 0 ? modeId : null;
+        // Zero means My Station. Only null means there is nothing to restore.
+        return Number.isSafeInteger(modeId) && modeId >= 0 ? modeId : null;
     },
     setShuffleReturnMode: (stationId, modeId) => {
         const stored = getConfig();
         const account = stored.credentials?.email?.trim().toLowerCase();
-        if (!account || !stationId || (modeId !== null && (!Number.isSafeInteger(modeId) || modeId <= 0))) return false;
+        if (!account || !stationId || (modeId !== null && (!Number.isSafeInteger(modeId) || modeId < 0))) return false;
         const previous = stored.shuffleReturnModes?.account === account ? stored.shuffleReturnModes.modes : {};
         const modes = { ...previous, [stationId]: modeId };
         if (modeId === null) delete modes[stationId];

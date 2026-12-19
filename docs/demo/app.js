@@ -103,16 +103,16 @@ function themedPicker(id, label, choices, className) {
       </div>`;
 }
 
-function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
+function bindThemedPicker(picker, initialValue, onSelect, positionMenu, unlistedLabel) {
     const trigger = picker.querySelector('.station-mode-select');
     const menu = picker.querySelector('[role="listbox"]');
     const options = [...menu.querySelectorAll('[role="option"]')];
     let selected;
     const setValue = value => {
-        selected = options.find(option => option.value === String(value)) || options[0];
+        selected = options.find(option => option.value === String(value)) || (unlistedLabel ? null : options[0]);
         for (const option of options) option.setAttribute('aria-selected', String(option === selected));
-        const name = selected.querySelector('.station-mode-option-name').textContent;
-        trigger.value = selected.value;
+        const name = selected?.querySelector('.station-mode-option-name').textContent ?? unlistedLabel;
+        trigger.value = selected?.value ?? value;
         trigger.querySelector('span').textContent = name;
         trigger.setAttribute('aria-label', `${menu.getAttribute('aria-label')}, ${name}`);
     };
@@ -121,8 +121,9 @@ function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
         menu.hidden = !open;
         trigger.setAttribute('aria-expanded', String(open));
         if (open) {
+            // The menu positioner scrolls the focused option into its available height.
+            (selected || options[0]).focus({ preventScroll: true });
             positionMenu?.();
-            if (!menu.hidden) selected.focus({ preventScroll: true });
         }
     };
     const close = () => {
@@ -160,6 +161,71 @@ function bindThemedPicker(picker, initialValue, onSelect, positionMenu) {
         };
     }
     return setValue;
+}
+
+// Settings uses the same line icons, accents and selection states as the player.
+function settingsIcon(name) {
+    const paths = {
+        appearance: 'M12 3a9 9 0 1 0 0 18 2 2 0 0 0 1.5-3.4 2.2 2.2 0 0 1 1.6-3.6H18a3 3 0 0 0 3-3c0-4.4-4-8-9-8zM7 12h.4M9 8h.4M14 7.5h.4M17 10.5h.4',
+        general: 'M4 7h8m5 0h3M4 17h3m5 0h8M17 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0M12 17a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0',
+        playback: 'M3 10v4m4-9v14m5-16v18m5-14v10m4-7v4',
+        shortcuts: 'M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2zM6 9h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M6 12h.1m3.9 0h.1m3.9 0h.1m3.9 0h.1M9 15h6',
+        accessibility: 'M14 4a2 2 0 1 1-4 0 2 2 0 1 1 4 0M3 8q9 3 18 0M12 10v4m-5 7 5-7 5 7',
+        integrations: 'M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7',
+        support: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9.5 9a2.6 2.6 0 1 1 4.3 2.2c-1 .8-1.8 1-1.8 2.3m0 3h.01',
+        search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0M15.5 15.5 21 21',
+        clear: 'm6 6 12 12M6 18 18 6',
+        reset: 'M3 4v6h6M3 10a9 9 0 1 1 2.4 8.1',
+        check: 'M5 12l4 4 10-10'
+    };
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+        stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
+}
+
+function settingsLayout(panels, preview) {
+    const available = Object.entries(panels).filter(([, content]) => content);
+    const label = id => id[0].toUpperCase() + id.slice(1);
+    return `<div class="settings-page fade-in">
+        <aside class="settings-sidebar">
+            <h1>Settings</h1>
+            <div class="settings-filter">
+                ${settingsIcon('search')}
+                <input type="search" id="settings-search" aria-label="Search settings" placeholder="Search settings" autocomplete="off" spellcheck="false">
+                <button id="settings-clear" aria-label="Clear search" hidden>${settingsIcon('clear')}</button>
+            </div>
+            <nav aria-label="Settings categories">
+                ${available.map(([id]) => `<button data-category="${id}" aria-controls="settings-${id}">
+                    ${settingsIcon(id)}${label(id)}</button>`).join('')}
+            </nav>
+        </aside>
+        <div class="settings-content">
+            <p id="settings-results" role="status"></p>
+            ${available.map(([id, content]) => `
+                <section id="settings-${id}" class="settings-section" aria-labelledby="title-${id}" hidden>
+                    <div class="settings-heading">
+                        <h2 class="section-title" id="title-${id}">${label(id)}</h2>
+                        ${preview || id === 'support' ? '' : `<button class="settings-reset" aria-label="Reset ${label(id)} to defaults">
+                            ${settingsIcon('reset')}Reset to defaults</button>`}
+                    </div>
+                    ${content}
+                </section>`).join('')}
+        </div>
+        <dialog id="settings-confirm" aria-labelledby="settings-confirm-title" aria-describedby="settings-confirm-text">
+            <h2 id="settings-confirm-title"></h2>
+            <p id="settings-confirm-text"></p>
+            <div class="shortcut-actions">
+                <button class="shortcut-button" id="settings-cancel" autofocus>Cancel</button>
+                <button class="shortcut-button" id="settings-restore">Reset to defaults</button>
+            </div>
+        </dialog>
+    </div>`;
+}
+
+function settingsSwatch(attribute, id, name, title, preview) {
+    return `<button class="theme-swatch" data-${attribute}="${id}" title="${escapeAttribute(title)}" aria-pressed="false">
+        ${preview}<span class="swatch-label">${name}</span>
+        <span class="swatch-check">${settingsIcon('check')}</span>
+    </button>`;
 }
 
 /**
@@ -248,6 +314,24 @@ class AudioVisualizer {
       console.log("[Visualizer] AudioContext initialized and connected.");
     } catch (error) {
       console.error("[Visualizer] Failed to initialize AudioContext:", error);
+    }
+  }
+
+  // Switch the source only. The analyser, EQ, normalization and volume graph
+  // stay connected, and a prefetched element is never routed before handoff.
+  adoptAudio(element) {
+    if (!this.audioContext || !this.source || !this.analyser) return false;
+    let next;
+    try {
+      next = this.audioContext.createMediaElementSource(element);
+      next.connect(this.analyser);
+      if (this.normalizationMeter) next.connect(this.normalizationMeter);
+      this.source.disconnect();
+      this.source = next;
+      return true;
+    } catch {
+      next?.disconnect();
+      return false;
     }
   }
 
@@ -829,7 +913,10 @@ function cancelPlayerArtwork(image) {
     playerArtworkLoads.delete(image);
 }
 
+let preparedMixAudio = null;
+
 function preloadUpcomingArtwork(artworks) {
+    if (preparedMixAudio) artworks = [preparedMixAudio.artwork];
     const upcoming = new Map();
     for (const artwork of Array.isArray(artworks) ? artworks : []) {
         const sources = [...new Set((Array.isArray(artwork) ? artwork : [artwork])
@@ -1011,11 +1098,54 @@ function catalogPosition() {
         elapsed: document.querySelector('audio')?.currentTime || 0 };
 }
 
+const REPLAY_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M12 5V1L7 6l5 5V7a7 7 0 1 1-7 7H3a9 9 0 1 0 9-9Z"/></svg>';
+const PREVIOUS_ICON = '<svg aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/></svg>';
+
+const ALBUM_PREVIOUS_SECONDS = 10;
+let showingPrevious = false;
+
+function syncReplayControl(elapsed = document.querySelector('audio')?.currentTime ?? 0) {
+    const state = AppState.playerState;
+    // Keep the displayed action until the next audio update. A click between
+    // timeupdate events at 0:10 should still do what the visible icon says.
+    showingPrevious = !!(state.albumPlayback && state.catalogCanPrevious &&
+        (!state.catalogCanSeek || elapsed < ALBUM_PREVIOUS_SECONDS));
+    const label = showingPrevious ? 'Previous track' : 'Replay current song';
+    const disabled = !!(state.stationLoading || state.streamBlocked ||
+        (!showingPrevious && (state.canRestart === false || (state.onDemand && !state.catalogCanSeek))));
+    for (const button of [DOM.prevBtn, document.getElementById('classic-prev')]) {
+        if (!button) continue;
+        if (button.title !== label) {
+            button.innerHTML = showingPrevious ? PREVIOUS_ICON : REPLAY_ICON;
+            button.title = label;
+            button.setAttribute('aria-label', label);
+        }
+        if (button.disabled !== disabled) button.disabled = disabled;
+    }
+}
+
+function replayOrPrevious() {
+    const state = AppState.playerState;
+    if (state.streamBlocked || state.stationLoading) return;
+    if (window.api.platform === 'demo') return seekToFraction(0);
+    const audio = document.querySelector('audio');
+    if (!audio) return;
+    if (showingPrevious) {
+        // A local restart shouldn't consume the next press. Only throttle network requests.
+        if (rateLimitOk('prev')) window.api.player.prev(catalogPosition());
+        return;
+    }
+    if (state.canRestart === false || (state.onDemand && !state.catalogCanSeek)) return;
+    audio.currentTime = 0;
+    syncReplayControl(0);
+    if (audio.paused) window.api.player.play();
+}
+
 function nextPlayerTrack(natural = false) {
     const position = catalogPosition();
     if (position) return window.api.player.next({ ...position, natural });
     return window.api.player.next({ trackToken: AppState.playerState.trackToken,
-        playbackGeneration: AppState.playerState.playbackGeneration });
+        playbackGeneration: AppState.playerState.playbackGeneration, natural });
 }
 
 function pausePlayerPlayback() {
@@ -1066,6 +1196,7 @@ const AppState = {
     catalogArtist: null,
     isLoading: true,
     isLoggedIn: false,
+    premium: false,
     effectSpeed: 1
 };
 
@@ -1103,7 +1234,7 @@ const DOM = {
 let archive = null;
 function renderPage(page) {
     if (archive && page !== 'history') archive.changed = () => {};
-    if (AppState.currentPage === 'settings' && page !== 'settings') {
+    if (AppState.currentPage === 'settings') {
         void window.api?.shortcuts?.record(null).catch(() => {});
     }
     AppState.currentPage = page;
@@ -1232,6 +1363,8 @@ function renderHomePage() {
         return;
     }
 
+    if (window.RadioHome?.enabled()) return window.RadioHome.mount();
+
     // Dynamic greeting based on time of day
     const hour = new Date().getHours();
     let greeting = 'Good Evening';
@@ -1269,6 +1402,7 @@ function isShuffleCollectionStation(station) {
 }
 
 function updateHomeGrids() {
+    if (document.getElementById('radio-home')) return window.RadioHome.sync();
     const recentContainer = document.getElementById('home-recent');
     const moreContainer = document.getElementById('home-more');
     const moreSection = document.getElementById('home-more-section');
@@ -1371,7 +1505,10 @@ async function openCatalogArtist(artist) {
 function renderSearchPage() {
     const view = AppState.catalogArtist;
     if (!view && !AppState.searchResults) {
-        DOM.pageContent.innerHTML = createEmptyState('Search Pandora', 'Find songs, artists, albums, and stations');
+        DOM.pageContent.innerHTML = AppState.searchQuery.length >= 2
+            ? createLoadingSpinner('Searching…')
+            : createEmptyState('Search Pandora', AppState.searchQuery
+                ? 'Type at least two characters to search.' : 'Find songs, artists, albums, and stations');
         return;
     }
     const results = view ? view.results : AppState.searchResults;
@@ -1399,6 +1536,7 @@ function renderSearchPage() {
     if (!songs.length && !albums.length && !artists.length && !stations.length) {
         if (view && !results && !view.error) html += createLoadingSpinner('Loading artist…');
         else if (view) html += createEmptyState('No catalog results', view.error || 'Pandora returned no songs or albums for this artist.');
+        else if (results.failed) html += createEmptyState('Search unavailable', 'Please try again.');
         else html += createEmptyState('No results found', `No results for "${AppState.searchQuery}"`);
     }
     DOM.pageContent.innerHTML = `<div class="fade-in">${html}</div>`;
@@ -1424,6 +1562,11 @@ function renderSearchPage() {
             });
         });
     };
+    if (onDemand) {
+        DOM.pageContent.querySelectorAll('#search-songs .track-row').forEach((row, index) => {
+            window.SongQueue?.addButton(row, songs[index]);
+        });
+    }
     bindRows('#search-songs .track-row', songs, (song, button) => play({ ...song,
         type: button ? 'song-radio' : onDemand ? 'catalog-track' : 'song' }));
     bindRows('#search-albums .card', albums, album => play(album));
@@ -1446,26 +1589,73 @@ function addMixEditButton(card) {
     card.querySelector('.card-subtitle').replaceWith(button);
 }
 
-async function editLocalMix() {
-    if (document.getElementById('mix-editor')) return;
-    const settings = await window.api.content.getMix();
-    if (!settings || !AppState.isLoggedIn || document.getElementById('mix-editor')) return;
+// Older settings stored only the selected station IDs. Explicit null means an unnamed mix.
+function selectedMixName(settings) {
+    if (settings.mode !== 'custom' || settings.activePreset !== undefined) return settings.activePreset;
+    return settings.presets?.findLast(preset => preset.ids.length === settings.ids.length &&
+        preset.ids.every(id => settings.ids.includes(id)))?.name;
+}
+
+const mixListeningModes = ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax'];
+
+let mixRequest = 0;
+async function editLocalMix(fresh = false) {
+    if (document.getElementById('mix-editor') || document.body.classList.contains('mini-mode')) return;
+    if (!AppState.stations.length) return showErrorToast('Wait for your stations to load before editing Shuffle.');
+    const request = ++mixRequest;
+    const page = AppState.currentPage;
+    const savedMix = await window.api.content.getMix().catch(() => null);
+    if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
+    if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
+    const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined, smart: undefined } : savedMix;
+    const historyScope = archive && archive.days !== 'off' ? 'Uses saved History' : 'This session';
+    const smartChoice = (id, name, scope, help) => `
+        <label>
+          <input type="checkbox" id="${id}" aria-labelledby="${id}-name" aria-describedby="${id}-scope ${id}-help">
+          <span id="${id}-name">${name}</span>
+          <small id="${id}-scope">${scope}</small>
+          <span id="${id}-help" class="mix-help">${help}</span>
+        </label>`;
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
     dialog.innerHTML = `<h2>Shuffle Stations</h2>
-        <select aria-label="Shuffle source" aria-describedby="mix-source-description">
-          <option value="pandora">Pandora Shuffle</option>
-          <option value="custom">Custom · Local</option>
-        </select>
-        <p id="mix-source-description"></p>
-        <section><div class="mix-presets"><select aria-label="Saved mixes"><option value="">New mix</option></select>
-          <input type="text" placeholder="Optional mix name" aria-label="Mix name" maxlength="40">
-          <button type="button" id="mix-delete" disabled>Remove mix</button></div>
+        <div class="mix-sources">
+          <label>Shuffle source
+            <select aria-label="Shuffle source" aria-describedby="mix-source-description">
+              <option value="pandora">Pandora Shuffle</option>
+              <option value="custom">Custom · Local</option>
+            </select>
+          </label>
+          <label id="mix-tune-field" hidden>Listening mode
+            <select id="mix-tune" aria-label="Listening mode" aria-describedby="mix-mode-help">
+              <option value="">My Station</option>
+            </select>
+          </label>
+        </div>
+        <p class="mix-explanation"><span id="mix-source-description"></span>
+          <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> for now.</span></p>
+        <section><div class="mix-presets">
+          <select aria-label="Saved mixes">
+            <button type="button"><selectedcontent></selectedcontent></button>
+            <option value="">New mix</option>
+          </select>
+          <input type="text" placeholder="Mix name (required)" aria-label="Mix name" maxlength="40">
+          <button type="button" id="mix-delete" hidden disabled>Remove mix</button></div>
           <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
           <button type="button" id="mix-none">Clear selection</button>
           <button type="button" id="mix-import">Copy from Pandora</button></div>
-          <div class="mix-options"></div></section>
+          <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
+          <div class="mix-options"></div>
+          <details class="mix-smart">
+            <summary>Smarter Shuffle <span></span></summary>
+            ${smartChoice('mix-recent', 'Avoid recent repeats', historyScope,
+                'Prioritizes songs you haven’t heard in the last 12 hours.')}
+            ${smartChoice('mix-unrated', 'Prefer unthumbed songs', 'Per station',
+                'Favors unrated songs. Songs you’ve thumbed up can still play.')}
+            ${smartChoice('mix-preload', 'Preload next station', 'Experimental',
+                'Buffers the next song for faster skips and smoother transitions.')}
+          </details></section>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
           <button type="button" id="mix-save">Save</button>
@@ -1476,9 +1666,55 @@ async function editLocalMix() {
     const description = find('#mix-source-description');
     const sourceDescriptions = {
         pandora: 'Plays your Pandora account’s Shuffle station. Edit that mix on Pandora.',
-        custom: 'Plays one song from each selected station per round, using My Station mode. Mixes are saved on this device.'
+        custom: 'One song per station each round. Saved on this device.'
     };
+    const tune = find('#mix-tune');
+    const modeHelp = find('#mix-mode-help');
+    const fallbackHelp = modeHelp.innerHTML;
+    function updateTuneHelp() {
+        modeHelp.innerHTML = tune.value === 'Artist Only' && !AppState.premium
+            ? 'Artist Only is saved. Using <strong>My Station</strong> until Premium returns.'
+            : fallbackHelp;
+    }
+    tune.onchange = () => { updateTuneHelp(); updateActions(); };
+    for (const label of mixListeningModes) {
+        if (label === 'Artist Only' && !AppState.premium) continue;
+        tune.add(new Option(label, label));
+    }
+    function selectTune(mode) {
+        // Keep an existing Premium preference through unrelated edits.
+        // A disabled option can be displayed but can't be chosen for a new mix.
+        if (!AppState.premium) {
+            tune.querySelector('[value="Artist Only"]')?.remove();
+            if (mode === 'Artist Only') {
+                const saved = new Option('Artist Only (saved)', mode);
+                saved.disabled = true;
+                tune.add(saved);
+            }
+        }
+        tune.value = mode || '';
+        if (tune.selectedIndex < 0) tune.selectedIndex = 0;
+        updateTuneHelp();
+    }
+    const smart = find('.mix-smart');
+    // The static site plays samples and has no station fragments.
+    smart.hidden = window.api.platform === 'demo';
+    const choices = { avoidRecent: find('#mix-recent'), preferUnrated: find('#mix-unrated'), preload: find('#mix-preload') };
+    const smartOptions = () => {
+        const enabled = Object.entries(choices).filter(([, box]) => box.checked);
+        return enabled.length ? { smart: Object.fromEntries(enabled.map(([key]) => [key, true])) } : {};
+    };
+    function describeSmart() {
+        const count = Object.values(choices).filter(box => box.checked).length;
+        smart.querySelector('summary span').textContent = count ? count + ' on' : 'Off';
+    }
+    function selectSmart(options) {
+        for (const [key, box] of Object.entries(choices)) box.checked = options?.[key] === true;
+        describeSmart();
+    }
+    smart.onchange = () => { describeSmart(); updateActions(); };
     const boxes = [];
+    const list = find('.mix-options');
     for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
         .sort((a,b) => a.name.localeCompare(b.name))) {
         const label = document.createElement('label');
@@ -1487,25 +1723,50 @@ async function editLocalMix() {
         box.value = station.stationId;
         box.checked = settings.mode === 'all' || settings.ids.includes(box.value);
         boxes.push(box);
-        label.append(box, station.name);
-        find('.mix-options').append(label);
+        label.append(box);
+        if (window.RadioHome) {
+            const image = window.RadioHome.image(station.image, true);
+            label.append(image);
+        }
+        label.append(station.name);
+        list.append(label);
     }
-    const presets = settings.presets || [];
+    const empty = document.createElement('span');
+    empty.textContent = boxes.length ? 'No matching stations.' : 'No stations available for Shuffle.';
+    empty.hidden = !!boxes.length;
+    list.append(empty);
+    find('#mix-filter').oninput = event => {
+        const query = event.target.value.trim().toLowerCase();
+        // Keep the centered dialog and search field still as results shrink.
+        if (!query) list.style.height = '';
+        else if (!list.style.height) list.style.height = list.getBoundingClientRect().height + 'px';
+        for (const box of boxes) box.parentElement.hidden = !box.parentElement.textContent.toLowerCase().includes(query);
+        list.scrollTop = 0;
+        empty.hidden = boxes.some(box => !box.parentElement.hidden);
+        find('#mix-all').textContent = query ? 'Select matches' : 'Select all';
+        find('#mix-none').textContent = query ? 'Clear matches' : 'Clear selection';
+    };
+    const presets = [...(settings.presets || [])];
+    const editableIds = boxes.map(box => box.value);
+    const editable = new Set(editableIds);
+    const checkedIds = () => boxes.filter(box => box.checked).map(box => box.value);
     const picker = find('.mix-presets select'), name = find('.mix-presets input');
     const listPresets = () => {
         picker.length = 1;
         for (const preset of presets) picker.add(new Option(preset.name, preset.name));
     };
     listPresets();
-    const savedName = settings.activePreset === undefined && settings.mode === 'custom'
-        ? presets.findLast(preset => preset.ids.length === settings.ids.length &&
-            preset.ids.every(id => settings.ids.includes(id)))?.name
-        : settings.activePreset;
+    const savedName = selectedMixName(settings);
     picker.value = presets.some(preset => preset.name === savedName) ? savedName : '';
     name.value = picker.value;
+    const initial = presets.find(item => item.name === picker.value) || settings;
+    selectTune(initial.tuneMode);
+    selectSmart(initial.smart);
     picker.onchange = () => {
         const preset = presets.find(item => item.name === picker.value);
         name.value = preset?.name || '';
+        selectTune(preset?.tuneMode);
+        selectSmart(preset?.smart);
         for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
         update();
     };
@@ -1514,46 +1775,111 @@ async function editLocalMix() {
         const index = presets.findIndex(item => item.name === picker.value);
         if (index < 0) return;
         presets.splice(index, 1);
-        name.value = '';
         listPresets();
-        update();
-        status.textContent = 'Save to confirm removal.';
+        // Keep the active mix when deleting another one. Removing the active
+        // mix must still allow Save without creating a new, empty mix.
+        const active = presets.find(item => item.name === selectedMixName(savedMix));
+        picker.value = active?.name || '';
+        select.value = active ? 'custom' : 'pandora';
+        picker.onchange();
+        status.textContent = active ? 'Save to confirm removal.' : 'Save to remove this mix and use Pandora Shuffle.';
     };
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
+    let pendingImport = null;
+    let saving = false;
+    function conflict(title, ids) {
+        const original = presets.find(item => item.name === picker.value);
+        const others = presets.filter(item => item !== original);
+        if (title !== original?.name && others.some(item => item.name.toLowerCase() === title.toLowerCase())) {
+            return 'That mix name is taken. Choose a different name.';
+        }
+        // Hidden members survive edits. Compare the entire mix, regardless of station order.
+        const members = new Set(ids);
+        for (const id of original?.ids || []) if (!editable.has(id)) members.add(id);
+        const matches = item => (item.tuneMode || '') === tune.value &&
+            Object.entries(choices).every(([key, box]) => !!item.smart?.[key] === box.checked) &&
+            item.ids.length === members.size && item.ids.every(id => members.has(id));
+        // Existing duplicates from older versions must still be playable and removable.
+        const duplicate = original && matches(original) ? null : others.find(matches);
+        return duplicate ? 'Already saved as “' + duplicate.name + '”. Change stations or settings.' : '';
+    }
+    function updateActions() {
+        if (pendingImport) return;
+        const custom = select.value === 'custom';
+        const ids = checkedIds(), title = name.value.trim();
+        let issue = '';
+        if (custom) {
+            if (!title && !ids.length) issue = 'Enter a mix name and select at least one station.';
+            else if (!title) issue = ids.length + ' selected · Enter a mix name to save.';
+            else if (!ids.length) issue = 'Select at least one station to save.';
+            else issue = conflict(title, ids);
+        }
+        status.textContent = issue || (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
+        find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
+        return !issue;
+    }
     function update() {
+        pendingImport = null;
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[select.value];
+        find('#mix-tune-field').hidden = !custom;
+        modeHelp.hidden = !custom;
         find('section').hidden = !custom;
-        removeMix.disabled = !picker.value;
-        const count = boxes.filter(box => box.checked).length;
-        status.textContent = custom ? count + ' selected · Applies next time you start Shuffle' : 'Applies next time you start Shuffle';
-        find('#mix-play').disabled = find('#mix-save').disabled = custom && !count;
+        name.required = custom;
+        removeMix.hidden = !custom || !picker.value;
+        removeMix.disabled = saving || removeMix.hidden;
+        updateActions();
     }
-    dialog.onchange = update;
+    name.oninput = updateActions;
+    select.onchange = update;
+    for (const box of boxes) box.onchange = update;
     update();
     for (const id of ['#mix-all','#mix-none']) find(id).onclick = () => {
-        for (const box of boxes) box.checked = id === '#mix-all';
+        for (const box of boxes) if (!box.parentElement.hidden) box.checked = id === '#mix-all';
         update();
     };
     find('#mix-import').onclick = async () => {
-        const ids = await window.api.content.importMix().catch(() => null);
-        if (!ids?.length) { status.textContent = 'Pandora did not return a selection. Your choices are unchanged.'; return; }
-        for (const box of boxes) box.checked = ids.includes(box.value);
+        status.textContent = 'Copying from Pandora…';
+        find('#mix-play').disabled = find('#mix-save').disabled = true;
+        const pending = pendingImport = window.api.content.importMix().catch(() => null);
+        const ids = await pending;
+        if (!dialog.open || request !== mixRequest || pending !== pendingImport) return;
+        if (ids?.length) for (const box of boxes) box.checked = ids.includes(box.value);
         update();
+        if (!ids?.length) status.textContent = 'Pandora did not return a selection. Your choices are unchanged.';
     };
     find('#mix-cancel').onclick = () => dialog.close();
     for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
-        const ids = boxes.filter(box => box.checked).map(box => box.value);
-        const activePreset = select.value === 'custom' ? name.value.trim() || null : null;
-        const saved = presets.filter(item => item.name !== activePreset);
-        if (activePreset) saved.push({ name:activePreset, ids });
-        const ok = await window.api.content.saveMix({ mode:select.value, ids, presets:saved, activePreset }).catch(() => false);
-        if (!ok) { status.textContent = 'Could not save your mix. Check the selected stations.'; return; }
-        if (!dialog.open) return;
+        if (saving || pendingImport || !dialog.open || request !== mixRequest || !updateActions()) return;
+        const ids = checkedIds();
+        const activePreset = select.value === 'custom' ? name.value.trim() : null;
+        const renamedFrom = activePreset && picker.value && picker.value !== activePreset ? picker.value : undefined;
+        saving = true;
+        update();
+        const saved = presets.filter(item => item.name !== (renamedFrom || activePreset));
+        // A station can return to the collection while the editor is open.
+        const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
+        const options = select.value === 'custom' ? smartOptions() : {};
+        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds });
+        const ok = await window.api.content.saveMix({ mode: select.value, ids, tuneMode, ...options,
+            presets: saved, activePreset, renamedFrom }).catch(() => false);
+        if (!dialog.open || request !== mixRequest) return;
+        if (!ok) {
+            saving = false;
+            update();
+            status.textContent = 'Could not save your mix. Check the selected stations.';
+            return;
+        }
+        if (renamedFrom) {
+            const playing = AppState.playerState.shuffleMix;
+            if (playing?.name === renamedFrom) AppState.playerState.shuffleMix = { ...playing, name: activePreset };
+            window.RadioHome?.renameMixShortcut(renamedFrom, activePreset);
+        }
         dialog.close();
+        void window.RadioHome?.refreshMix();
         if (id === '#mix-play') {
-            const result = await window.api.content.playShuffle();
-            if (result?.error) showErrorToast(result.error);
+            const result = await window.api.content.playShuffle().catch(() => ({ error: 'Could not start Shuffle.' }));
+            if (result?.error && request === mixRequest) showErrorToast(result.error);
         }
     };
     dialog.onclose = () => dialog.remove();
@@ -1592,10 +1918,10 @@ function renderLibraryPage() {
             </div>`;
     }
 
-    filtered.forEach(station => {
-        // Skip rendering the quickmix/shuffle station if it's natively in the list
-        if (isShuffleCollectionStation(station)) return;
-
+    const regular = filtered.filter(station => !isShuffleCollectionStation(station));
+    const pinsEnabled = window.RadioHome?.enabled();
+    const ordered = pinsEnabled ? window.RadioHome.pinnedFirst(regular) : regular;
+    ordered.forEach(station => {
         cardsHtml += createCard(
             station.image,
             station.name,
@@ -1630,16 +1956,22 @@ function renderLibraryPage() {
     // Attach filter handler
     const filterInput = document.getElementById('library-filter');
     if (filterInput) {
-        filterInput.addEventListener('input', debounce((e) => {
-            AppState.libraryFilter = e.target.value;
+        const refresh = debounce(() => {
+            // A collection update or navigation may have replaced this input.
+            if (!filterInput.isConnected || AppState.currentPage !== 'library') return;
+            const focused = document.activeElement === filterInput;
+            const { selectionStart, selectionEnd, selectionDirection } = filterInput;
             renderLibraryPage();
-            // Re-focus input and restore cursor position
-            const el = document.getElementById('library-filter');
-            if (el) {
-                el.focus();
-                el.selectionStart = el.selectionEnd = el.value.length;
+            if (focused) {
+                const next = document.getElementById('library-filter');
+                next.focus({ preventScroll: true });
+                next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
             }
-        }, 150));
+        }, 150);
+        filterInput.addEventListener('input', () => {
+            AppState.libraryFilter = filterInput.value;
+            refresh();
+        });
     }
 
     // Attach click handlers
@@ -1654,9 +1986,24 @@ function renderLibraryPage() {
         });
     }
 
-    document.querySelectorAll('#library-cards .card:not(#library-shuffle-card)').forEach(card => {
+    const cards = new Map();
+    document.querySelectorAll('#library-cards .card:not(#library-shuffle-card)').forEach((card, index) => {
         // Names can be duplicated; both actions must resolve the card's station ID.
         const getStation = () => AppState.stations.find(station => String(station.id) === card.dataset.id);
+        if (pinsEnabled) {
+            const station = ordered[index];
+            cards.set(station, card);
+            window.RadioHome.addPin(card, station, event => {
+                // Move only this card so the filter, scroll position and other cards stay intact.
+                const order = window.RadioHome.pinnedFirst(regular);
+                const next = cards.get(order[order.indexOf(station) + 1]) ?? null;
+                if (card.nextElementSibling === next) return;
+                const button = event.currentTarget;
+                const focused = document.activeElement === button;
+                card.parentElement.insertBefore(card, next);
+                if (focused) button.focus({ preventScroll: event.detail !== 0 });
+            });
+        }
         card.addEventListener('click', () => {
             const station = getStation();
             if (station) playStation(station);
@@ -1811,7 +2158,7 @@ const THEMES = {
     },
     adaptive: {
         name: 'Adaptive (Dynamic)',
-        preview: ['#1e1e24', 'linear-gradient(to right, #ff0000, #00ff00, #0000ff)', '#ffffff'],
+        preview: ['#181b3a', 'linear-gradient(120deg, #3668c3, #7548bc)', 'linear-gradient(110deg, #4ed9de, #9472ff, #ff8bab)'],
         vars: {
             // These are defaults; they will be overwritten dynamically when a song plays
             '--bg-base': '#0a0a0a',
@@ -2241,7 +2588,7 @@ function renderDiscordSettings() {
 const SHORTCUT_CONTROLS = {
     toggle: { label: 'Play / Pause', mediaKey: 'Media Play/Pause', run: () => DOM.playPauseBtn.click() },
     next: { label: 'Next Track', mediaKey: 'Media Next Track', run: () => DOM.nextBtn.click() },
-    prev: { label: 'Previous Track', mediaKey: 'Media Previous Track', run: () => DOM.prevBtn.click() },
+    prev: { label: 'Replay / Previous Track', mediaKey: 'Media Previous Track', run: () => DOM.prevBtn.click() },
     thumbUp: { label: 'Thumbs Up', run: () => handleThumb(true) },
     thumbDown: { label: 'Thumbs Down', run: () => handleThumb(false) }
 };
@@ -2253,9 +2600,8 @@ let shortcutSettings = null;
 
 function keyboardShortcutsHtml() {
     return `
-        <section class="settings-section" id="keyboard-shortcuts">
-          <h2 class="section-title">Keyboard Shortcuts</h2>
-          <div class="setting-row">
+        <div id="keyboard-shortcuts">
+          <div class="setting-row" data-setting="keyboard hotkeys key bindings global">
             <div>
               <label class="setting-label" for="shortcut-background">Work in background</label>
               <p class="setting-help" id="shortcut-background-help">Use custom shortcuts while another app has focus.</p>
@@ -2264,7 +2610,7 @@ function keyboardShortcutsHtml() {
                 aria-describedby="shortcut-background-help" checked disabled>
           </div>
           ${Object.entries(SHORTCUT_CONTROLS).map(([action, { label, mediaKey }]) => `
-            <div class="setting-row">
+            <div class="setting-row" data-setting="keyboard hotkeys key bindings">
               <div>
                 <span class="setting-label">${label}</span>
                 ${mediaKey ? `<p class="setting-help" data-default-shortcut="${action}">${mediaKey} · Default</p>` : ''}
@@ -2279,7 +2625,7 @@ function keyboardShortcutsHtml() {
               </div>
             </div>`).join('')}
           <p class="setting-help" id="shortcut-status" role="status"></p>
-        </section>`;
+        </div>`;
 }
 
 function updateKeyboardShortcutsSettings() {
@@ -2396,17 +2742,33 @@ function initDiagnostics() {
     });
 }
 
+// A reset must read the saved values, including changes still crossing IPC.
+const pendingSettings = { general: new Set(), playback: new Set(), integrations: new Set() };
+function trackSettingSave(category, save) {
+    return async (...args) => {
+        const pending = pendingSettings[category];
+        const request = save(...args);
+        pending.add(request);
+        try { return await request; }
+        finally { pending.delete(request); }
+    };
+}
+
 async function bindTrayOptions() {
     const container = document.getElementById('tray-options');
     if (!container || !window.api.tray) return;
     let options = await window.api.tray.get().catch(() => null);
-    if (!container.isConnected || !options) return;
+    if (!container.isConnected) return;
+    if (!options) {
+        container.textContent = 'Could not load system tray and startup options.';
+        return;
+    }
     const toggles = new Map();
-    for (const [key, label] of [
-        ['minimize', 'Minimize to system tray'],
-        ['close', 'Close to system tray'],
-        ['startHidden', 'Launch minimized'],
-        ['login', 'Start with Windows']
+    for (const [key, label, help] of [
+        ['minimize', 'Minimize to system tray', 'Use the tray icon to reopen Panedora after minimizing.'],
+        ['close', 'Close to system tray', 'Keep listening when you close the window. Quit from the tray menu.'],
+        ['startHidden', 'Launch minimized', `Start ${window.api.platform === 'darwin' ? 'in the Dock' : 'on the taskbar'}, even when Minimize to system tray is on.`],
+        ['login', 'Start with Windows', 'Open Panedora when you sign in to Windows.']
     ]) {
         if (key === 'login' && !options.loginSupported) continue;
         const row = document.createElement('label');
@@ -2416,7 +2778,7 @@ async function bindTrayOptions() {
         toggle.type = 'checkbox';
         toggle.setAttribute('role', 'switch');
         toggle.checked = !!options[key];
-        toggle.onchange = async () => {
+        toggle.onchange = trackSettingSave('general', async () => {
             const enabled = toggle.checked;
             for (const input of toggles.values()) input.disabled = true;
             const saved = await window.api.tray.set(key, enabled).catch(() => null);
@@ -2427,11 +2789,15 @@ async function bindTrayOptions() {
                 input.checked = !!options[name];
                 input.disabled = false;
             }
-        };
+        });
         toggles.set(key, toggle);
-        row.append(label, toggle);
+        row.innerHTML = `<span>${label}<span class="setting-help">${help}</span></span>`;
+        row.append(toggle);
         container.append(row);
     }
+    return async () => {
+        for (const toggle of toggles.values()) await turnOffSetting(toggle);
+    };
 }
 
 const EQ_PRESETS = {
@@ -2460,12 +2826,18 @@ function loadEqualizer() {
     } catch { /* Malformed preferences leave the EQ off. */ }
 }
 
+function saveEqualizer() {
+    applyEqSettings();
+    try { localStorage.setItem('panedora-equalizer', JSON.stringify(eqSettings)); }
+    catch { showErrorToast('Equalizer changes will only apply in this session.'); }
+}
+
 function bindEqualizer() {
     const container = document.getElementById('eq-controls');
     if (!container || !window.visualizer?.setEqualizer) return;
     container.innerHTML = `<div class="setting-row">
         <div><label class="setting-label" for="eq-enabled">Equalizer</label>
-        <p class="setting-help">Choose a preset or adjust five bands. Panedora balances the level as you boost frequencies.</p></div>
+        <p class="setting-help">Use a preset or adjust five bands. Panedora balances boosts automatically.</p></div>
         <input class="setting-toggle" id="eq-enabled" type="checkbox" role="switch"></div>
         <div id="eq-panel">
           <select class="colorblind-select" aria-label="Equalizer preset">
@@ -2490,10 +2862,8 @@ function bindEqualizer() {
         });
     }
     function save() {
-        applyEqSettings();
+        saveEqualizer();
         render();
-        try { localStorage.setItem('panedora-equalizer', JSON.stringify(eqSettings)); }
-        catch { showErrorToast('Equalizer changes will only apply in this session.'); }
     }
     toggle.onchange = () => { eqSettings.enabled = toggle.checked; save(); };
     preset.onchange = () => { eqSettings.preset = preset.value; save(); };
@@ -2528,7 +2898,7 @@ async function bindAfterPlayback() {
     const picker = row.querySelector('.after-playback-picker');
     const trigger = picker.querySelector('.station-mode-select');
     trigger.setAttribute('aria-describedby', 'after-playback-description');
-    const setValue = bindThemedPicker(picker, choice, async requested => {
+    async function save(requested) {
         trigger.setAttribute('aria-disabled', 'true');
         const saved = await preference(requested).catch(() => null);
         if (!row.isConnected) return;
@@ -2536,232 +2906,370 @@ async function bindAfterPlayback() {
         choice = saved || choice;
         setValue(choice);
         trigger.removeAttribute('aria-disabled');
-    }, positionAfterPlaybackMenu);
+    }
+    const setValue = bindThemedPicker(picker, choice, trackSettingSave('playback', save), positionSettingsMenus);
     row.hidden = false;
+    return async () => {
+        if (!row.isConnected || choice === 'stop') return;
+        await save('stop');
+    };
 }
 
-function positionAfterPlaybackMenu() {
-    const menu = document.getElementById('after-playback-menu');
-    if (!menu || menu.hidden) return;
-    const trigger = document.getElementById('after-playback');
-    const viewport = document.getElementById('main-scroll').getBoundingClientRect();
-    if (!positionPickerMenu(menu, trigger, viewport)) {
-        menu.hidden = true;
-        trigger.setAttribute('aria-expanded', 'false');
+function positionSettingsMenus() {
+    for (const id of ['after-playback', 'home-layout']) {
+        const menu = document.getElementById(id + '-menu');
+        if (!menu || menu.hidden) continue;
+        const trigger = document.getElementById(id);
+        const viewport = document.getElementById('main-scroll').getBoundingClientRect();
+        if (!positionPickerMenu(menu, trigger, viewport)) {
+            menu.hidden = true;
+            trigger.setAttribute('aria-expanded', 'false');
+        }
     }
 }
 
-function renderSettingsPage() {
-    const currentTheme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
-    const currentEffect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'aurora';
+function appearanceSettingsHtml() {
+    const themes = Object.entries(THEMES).map(([id, { name, preview }]) => {
+        const [base, middle, accent] = preview;
+        const label = id === 'adaptivePlus' ? 'Adaptive+' : id === 'adaptive' ? 'Adaptive' : name;
+        return settingsSwatch('theme', id, label, name, `
+            <span class="swatch-preview" aria-hidden="true" style="background:${base}">
+                <span style="background:${middle}"></span><span style="background:${accent}"></span>
+            </span>`);
+    });
+    const effects = Object.entries(BG_EFFECTS).map(([id, { name, desc }]) =>
+        `<button type="button" class="theme-swatch effect-choice" data-effect="${id}" title="${escapeAttribute(desc)}" aria-pressed="false">
+            <span class="swatch-label">${name}</span>
+        </button>`);
+    const lyrics = Object.entries(LYRICS_STYLES).map(([id, { name, desc }]) => settingsSwatch('lyrics-style', id, name, desc,
+        `<span class="lyrics-content style-${id}" aria-hidden="true"><span class="lyrics-line active"><span class="lyric-text">Sample</span></span></span>`));
+    return `${window.RadioHome?.settings() || ''}
+        <div class="appearance-group" data-setting="palette colors colours dynamic album artwork">
+            <h3>Color theme</h3>
+            <div class="theme-grid">${themes.join('')}</div>
+            <p id="adaptive-theme-help" class="setting-help" hidden></p>
+        </div>
+        <div class="appearance-group" data-setting="motion visualizer spectrum animation speed reactive">
+            <h3>Background effects</h3>
+            <div class="theme-grid">${effects.join('')}</div>
+            <div class="effect-speed-control">
+                <label for="effect-speed-slider">Animation speed</label>
+                <input type="range" id="effect-speed-slider" min="0.2" max="3" step="0.1">
+                <output id="speed-label" for="effect-speed-slider"></output>
+            </div>
+        </div>
+        <div class="appearance-group" data-setting="lyric text highlight style">
+            <h3>Lyrics highlight style</h3>
+            <div class="theme-grid lyrics-grid">${lyrics.join('')}</div>
+        </div>`;
+}
 
-    let themeSwatches = '';
-    Object.entries(THEMES).forEach(([id, theme]) => {
-        const isActive = id === currentTheme;
-        themeSwatches += `
-            <button class="theme-swatch ${isActive ? 'active' : ''}" data-theme="${id}" title="${theme.name}">
-                <div class="swatch-preview">
-                    <div class="swatch-color" style="background: ${theme.preview[0]}"></div>
-                    <div class="swatch-color" style="background: ${theme.preview[1]}"></div>
-                    <div class="swatch-accent" style="background: ${theme.preview[2]}"></div>
+function bindAppearanceSettings(onLayoutChange) {
+    const panel = document.getElementById('settings-appearance');
+    const resetLayout = window.RadioHome?.bindSettings(onLayoutChange);
+    const speed = document.getElementById('effect-speed-slider');
+    const output = document.getElementById('speed-label');
+    function sync() {
+        const effect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'waves';
+        const theme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
+        const lyrics = AppState.currentLyricsStyle || localStorage.getItem('panedora-lyrics-style') || 'glow';
+        for (const button of panel.querySelectorAll('.theme-swatch')) {
+            const active = button.dataset.theme === theme || button.dataset.effect === effect || button.dataset.lyricsStyle === lyrics;
+            button.classList.toggle('active', active);
+            button.setAttribute('aria-pressed', String(active));
+        }
+        const help = panel.querySelector('#adaptive-theme-help');
+        help.textContent = theme === 'adaptive' ? 'Adaptive follows the album artwork.' :
+            theme === 'adaptivePlus' ? 'Adaptive+ (Experimental) uses two colors from the cover.' : '';
+        help.hidden = !help.textContent;
+        speed.parentElement.hidden = effect.startsWith('reactive-') || effect === 'static';
+        speed.value = parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
+        output.textContent = speed.valueAsNumber.toFixed(1) + '×';
+    }
+    panel.addEventListener('click', event => {
+        const button = event.target.closest('.theme-swatch');
+        if (!button) return;
+        const { theme, effect, lyricsStyle } = button.dataset;
+        if (theme) applyTheme(theme);
+        if (effect) applyBgEffect(effect);
+        if (lyricsStyle) applyLyricsStyle(lyricsStyle);
+        if (theme || effect) window.api.diagnostics?.reportAppearance({ changed: theme ? 'theme' : 'effect' });
+        sync();
+    });
+    speed.oninput = () => {
+        applyEffectSpeed(speed.valueAsNumber);
+        output.textContent = speed.valueAsNumber.toFixed(1) + '×';
+    };
+    sync();
+    return () => {
+        resetLayout?.();
+        applyTheme('midnight');
+        applyEffectSpeed(1);
+        applyBgEffect('waves');
+        applyLyricsStyle('glow');
+        sync();
+        window.api.diagnostics?.reportAppearance({ changed: 'theme' });
+        window.api.diagnostics?.reportAppearance({ changed: 'effect' });
+    };
+}
+
+// Keep the original controls mounted while filtering. The hidden attribute belongs to
+// account/platform availability, so clearing a search cannot reveal an unavailable option.
+function bindSettingsNavigation() {
+    const page = document.querySelector('.settings-page');
+    const search = page.querySelector('#settings-search');
+    const clear = page.querySelector('#settings-clear');
+    const results = page.querySelector('#settings-results');
+    const scroll = document.getElementById('main-scroll');
+    const categories = [...page.querySelectorAll('[data-category]')];
+    const lastCategory = localStorage.getItem('panedora-settings-category');
+    let current = categories.find(button => button.dataset.category === lastCategory) || categories[0];
+    const normalize = value => value.toLowerCase().replace(/[’']/g, '').replace(/[-/]/g, ' ').replace(/\s+/g, ' ').trim();
+    // Index labels and choices, so e.g. “EQ” won't match “frequency” in an effect tooltip.
+    function matchesSetting(item, category, words) {
+        const labels = item.querySelectorAll('h3, .setting-label, .discord-setting-label, .swatch-label, .shortcut-button, [data-default-shortcut], option, .station-mode-option-name');
+        const text = normalize([category, item.dataset.setting, ...Array.from(labels, el => el.textContent)].join(' '));
+        return words.every(word => text.includes(word));
+    }
+    function filter() {
+        if (!page.isConnected) return;
+        const query = normalize(search.value);
+        const words = query.split(' ');
+        let matches = 0;
+        clear.hidden = !search.value;
+        for (const button of categories) {
+            const panel = document.getElementById(button.getAttribute('aria-controls'));
+            const active = !query && button === current;
+            button.setAttribute('aria-pressed', String(active));
+            let found = false;
+            for (const item of panel.querySelectorAll('[data-setting]')) {
+                const match = !query || matchesSetting(item, button.dataset.category, words);
+                item.classList.toggle('settings-filtered', !match);
+                if (match && !item.hidden && item.childElementCount) {
+                    found = true;
+                    matches++;
+                }
+            }
+            panel.hidden = query ? !found : !active;
+            const reset = panel.querySelector('.settings-reset');
+            if (reset) reset.hidden = !!query;
+        }
+        results.textContent = !query ? '' : matches ? `${matches} matching ${matches === 1 ? 'setting' : 'settings'}` :
+            'No settings found. Try a different search.';
+    }
+    function cancelRecording() {
+        if (shortcutSettings?.recording) void changeKeyboardShortcuts(() => window.api.shortcuts.record(null));
+    }
+    function select(button) {
+        cancelRecording();
+        current = button;
+        localStorage.setItem('panedora-settings-category', current.dataset.category);
+        search.value = '';
+        filter();
+        scroll.scrollTop = 0;
+    }
+    for (const button of categories) button.onclick = () => select(button);
+    page.querySelector('nav').onkeydown = event => {
+        const index = categories.indexOf(event.target);
+        const next = { ArrowDown: index + 1, ArrowRight: index + 1, ArrowUp: index - 1, ArrowLeft: index - 1,
+            Home: 0, End: categories.length - 1 }[event.key];
+        if (index < 0 || typeof next !== 'number') return;
+        event.preventDefault();
+        select(categories[(next + categories.length) % categories.length]);
+        current.focus();
+    };
+    page.querySelector('.settings-sidebar').addEventListener('focusin', cancelRecording);
+    search.oninput = () => {
+        filter();
+        scroll.scrollTop = 0;
+    };
+    clear.onclick = () => {
+        select(current);
+        search.focus();
+    };
+    search.onkeydown = event => {
+        if (event.key !== 'Escape' || !search.value) return;
+        event.preventDefault();
+        clear.click();
+    };
+    filter();
+    return filter;
+}
+
+function bindSettingsReset(resets) {
+    const dialog = document.getElementById('settings-confirm');
+    const cancel = document.getElementById('settings-cancel');
+    const confirm = document.getElementById('settings-restore');
+    const descriptions = {
+        appearance: 'Restore Classic Home, Midnight Violet, Waves at normal speed and Text Glow. Your pins and Shuffle mixes stay saved.',
+        general: 'Use the standard mini player and turn off system tray and startup options.',
+        playback: 'Turn off volume normalization and the equalizer, clear custom EQ levels and stop after on-demand playback. Your volume stays the same.',
+        shortcuts: 'Clear your custom key bindings and turn on background shortcuts. Default media keys stay available.',
+        accessibility: 'Use the original thumbs-up and thumbs-down colors.',
+        integrations: 'Turn off Discord sharing and song change notifications.'
+    };
+    cancel.onclick = () => dialog.close();
+    dialog.oncancel = event => { if (confirm.disabled) event.preventDefault(); };
+    for (const [id, reset] of Object.entries(resets)) {
+        const panel = document.getElementById('settings-' + id);
+        if (!panel) continue;
+        const button = panel.querySelector('.settings-reset');
+        button.onclick = () => {
+            if (shortcutSettings?.recording) void window.api.shortcuts.record(null).catch(() => {});
+            const title = panel.querySelector('h2').textContent;
+            dialog.querySelector('h2').textContent = `Reset ${title} to defaults?`;
+            dialog.querySelector('p').textContent = descriptions[id];
+            confirm.onclick = async () => {
+                cancel.disabled = confirm.disabled = true;
+                try {
+                    if (pendingSettings[id]?.size) await Promise.all(pendingSettings[id]);
+                    await reset();
+                } catch {
+                    showErrorToast('Some settings could not be reset. Please try again.');
+                } finally {
+                    cancel.disabled = confirm.disabled = false;
+                    if (dialog.open) dialog.close();
+                }
+            };
+            dialog.showModal();
+        };
+    }
+}
+
+async function resetShortcuts() {
+    const shortcuts = window.api.shortcuts;
+    const { bindings, background } = await shortcuts.get();
+    for (const action of Object.keys(bindings)) await shortcuts.clear(action);
+    if (!background) await shortcuts.setBackground(true);
+    const saved = await shortcuts.get();
+    if (!saved.background || Object.keys(saved.bindings).length) throw new Error('Shortcut reset failed');
+}
+
+function renderSettingsPage({ preview = false } = {}) {
+    const { api } = window;
+    const panels = {
+        appearance: appearanceSettingsHtml(),
+        general: !preview && `
+            <div class="setting-row" data-setting="mini player compact classic window">
+                <div>
+                    <label class="setting-label" for="legacy-miniplayer-toggle">Use legacy miniplayer</label>
+                    <p class="setting-help" id="legacy-miniplayer-description">Show a compact window with large album art the next time you open the mini player.</p>
                 </div>
-                <span class="swatch-label">${theme.name}</span>
-                ${isActive ? '<span class="swatch-check">\u2713</span>' : ''}
-            </button>`;
-    });
-
-    let effectButtons = '';
-    Object.entries(BG_EFFECTS).forEach(([id, effect]) => {
-        const isActive = id === currentEffect;
-        effectButtons += `
-            <button class="theme-swatch ${isActive ? 'active' : ''}" data-effect="${id}" title="${effect.desc}" style="height: auto; padding: 16px;">
-                <span class="swatch-label" style="font-size: 14px; font-weight: 600; text-transform: capitalize; margin-bottom: 4px;">${effect.name}</span>
-                <span style="font-size: 12px; color: var(--text-2); display: block; text-align: center;">${effect.desc}</span>
-                ${isActive ? '<span class="swatch-check">\u2713</span>' : ''}
-            </button>`;
-    });
-
-    const currentLyricsStyle = AppState.currentLyricsStyle || localStorage.getItem('panedora-lyrics-style') || 'glow';
-    let lyricsStyleButtons = '';
-    Object.entries(LYRICS_STYLES).forEach(([id, style]) => {
-        const isActive = id === currentLyricsStyle;
-        lyricsStyleButtons += `
-            <button class="theme-swatch ${isActive ? 'active' : ''}" data-lyrics-style="${id}" title="${style.desc}">
-                <div class="swatch-preview" style="background: var(--glass-hover); justify-content: center; align-items: center; border-bottom: 1px solid var(--glass-border);">
-                    <div class="lyrics-content style-${id}" style="width: 100%; height: 100%; padding: 0; display: flex; align-items: center; justify-content: center; overflow: hidden;">
-                        <div class="lyrics-line active" style="margin: 0; width: 100%; font-size: 15px; transform: scale(1); opacity: 1; display: flex; justify-content: center;">
-                            <span class="lyric-text" style="display: inline-block;">Sample</span>
-                        </div>
-                    </div>
+                <input class="setting-toggle" id="legacy-miniplayer-toggle" type="checkbox" role="switch" aria-describedby="legacy-miniplayer-description">
+            </div>
+            ${api.tray ? `<div class="tray-settings" data-setting="startup start launch minimize close system tray">
+                <h3>System tray and startup</h3>
+                <div id="tray-options"></div>
+            </div>` : ''}`,
+        playback: api.settings?.getNormalizeVolume && `
+            <div id="after-playback-row" class="setting-row" data-setting="premium autoplay auto play song album queue" hidden>
+                <div>
+                    <label class="setting-label" for="after-playback">${AFTER_PLAYBACK_LABEL}</label>
+                    <p class="setting-help" id="after-playback-description">Choose what plays next. Song radio can add a station to your collection.</p>
                 </div>
-                <span class="swatch-label">${style.name}</span>
-                <span style="font-size: 12px; color: var(--text-2); display: block; text-align: left; padding: 0 14px 14px 14px; line-height: 1.4; white-space: normal;">${style.desc}</span>
-                ${isActive ? '<span class="swatch-check">\u2713</span>' : ''}
-            </button>`;
-    });
-
-    DOM.pageContent.innerHTML = `
-    <div class="fade-in" style="display: flex; flex-direction: column; gap: 32px;">
-      <section class="settings-section">
-        <div class="settings-heading">
-          <h2 class="section-title">Panedora Settings</h2>
-          ${whatsNew ? '<button class="shortcut-button" type="button" id="show-whats-new">What’s new</button>' : ''}
-        </div>
-        <div class="setting-row">
-          <div>
-            <label class="setting-label" for="legacy-miniplayer-toggle">Use legacy miniplayer</label>
-            <p class="setting-help" id="legacy-miniplayer-description">Open the mini player as a compact, album-art-first window in the style of the original Pandora desktop player. Takes effect the next time you open the mini player.</p>
-          </div>
-          <input class="setting-toggle" id="legacy-miniplayer-toggle" type="checkbox" role="switch" aria-describedby="legacy-miniplayer-description">
-        </div>
-        ${window.api.tray ? `
-        <details class="tray-settings">
-          <summary class="setting-label">System tray and startup</summary>
-          <div class="tray-settings-content">
-            <p class="setting-help">Launch minimized starts Panedora ${window.api.platform === 'darwin' ? 'in the Dock' : 'on the taskbar'}. When hidden in the tray, use the icon to reopen or quit Panedora.</p>
-            <div id="tray-options"></div>
-          </div>
-        </details>` : ''}
-      </section>
-      <section class="settings-section">
-        <h2 class="section-title">Accessibility</h2>
-        <div class="setting-row colorblind-setting">
-          <div>
-            <label class="setting-label" for="colorblind-mode">Colorblind mode</label>
-            <p class="setting-help" id="colorblind-description">Adjust thumbs-up and thumbs-down colors throughout Panedora. Your theme and album artwork stay unchanged.</p>
-          </div>
-          <select class="colorblind-select" id="colorblind-mode" aria-describedby="colorblind-description">
-            ${Object.entries(COLORBLIND_MODES).map(([id, name]) => `<option value="${id}"${id === (AppState.colorblindMode || 'none') ? ' selected' : ''}>${name}</option>`).join('')}
-          </select>
-          <div class="colorblind-preview" aria-label="Feedback color preview">
-            <span><span class="mini-thumb-btn" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Inactive</span>
-            <span><span class="mini-thumb-btn liked" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Liked</span>
-            <span><span class="mini-thumb-btn disliked" aria-hidden="true">${HISTORY_THUMB_DOWN_ICON}</span>Disliked</span>
-          </div>
-        </div>
-      </section>
-      ${window.api?.shortcuts ? keyboardShortcutsHtml() : ''}
-      <section class="settings-section">
-        <h2 class="section-title">Discord</h2>
-        <div class="discord-setting">
-          <div>
-            <label class="discord-setting-label" for="discord-sharing-toggle">Share what I'm listening to</label>
-            <p class="discord-setting-description" id="discord-sharing-description">Show the song, artist, album artwork, and progress on your Discord profile. Paused songs stay visible.</p>
-            <p class="discord-setting-status" id="discord-sharing-status" role="status"></p>
-          </div>
-          <input class="discord-sharing-toggle" id="discord-sharing-toggle" type="checkbox" role="switch" aria-describedby="discord-sharing-description discord-sharing-status">
-        </div>
-      </section>
-      ${window.api?.notifications ? `
-      <section class="settings-section">
-        <h2 class="section-title">Notifications</h2>
-        <div class="setting-row">
-          <div>
-            <label class="setting-label" for="song-notifications-toggle">Song change notifications</label>
-            <p class="setting-help" id="song-notifications-description">Show a silent desktop notification when a new song starts while Panedora is in the background and no visible mini player is always on top.</p>
-          </div>
-          <input class="setting-toggle" id="song-notifications-toggle" type="checkbox" role="switch" aria-describedby="song-notifications-description">
-        </div>
-      </section>` : ''}
-      ${window.api.settings?.getNormalizeVolume ? `
-      <section class="settings-section">
-        <h2 class="section-title">Playback</h2>
-        <div id="after-playback-row" class="setting-row" hidden>
-          <div>
-            <label class="setting-label" for="after-playback">${AFTER_PLAYBACK_LABEL}</label>
-            <p class="setting-help" id="after-playback-description">When a song or album finishes. Song radio can save a new station to your Pandora collection.</p>
-          </div>
-          ${themedPicker('after-playback', AFTER_PLAYBACK_LABEL, AFTER_PLAYBACK_OPTIONS, 'after-playback-picker')}
-        </div>
-        <div class="setting-row">
-          <div>
-            <label class="setting-label" for="normalize-volume-toggle">Normalize volume (Experimental)</label>
-            <p class="setting-help" id="normalize-volume-description">Turns down louder tracks as it measures them. The level can take a few seconds to settle after a track change.</p>
-            <p class="setting-help" id="normalize-volume-status" role="status"></p>
-          </div>
-          <input class="setting-toggle" id="normalize-volume-toggle" type="checkbox" role="switch" aria-describedby="normalize-volume-description normalize-volume-status">
-        </div>
-        <div id="eq-controls"></div>
-      </section>` : ''}
-      <section class="settings-section">
-        <h2 class="section-title">Color Theme</h2>
-        <p class="settings-description">Choose a color palette to personalize your experience.</p>
-        <div class="theme-grid">${themeSwatches}</div>
-      </section>
-
-      <section class="settings-section">
-        <h2 class="section-title">Background Effects</h2>
-        <p class="settings-description">Make the background feel alive with animated effects.</p>
-        <div class="theme-grid" style="grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));">${effectButtons}</div>
-        ${!currentEffect.startsWith('reactive-') && currentEffect !== 'static' ? `
-        <div class="effect-speed-control" style="margin-top: 20px;">
-          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
-            <label style="font-size: 13px; font-weight: 600; color: var(--text-1);">Animation Speed</label>
-            <span id="speed-label" style="font-size: 12px; color: var(--text-2);">${(parseFloat(localStorage.getItem('panedora-effect-speed')) || 1).toFixed(1)}x</span>
-          </div>
-          <input type="range" id="effect-speed-slider" min="0.2" max="3" step="0.1" value="${parseFloat(localStorage.getItem('panedora-effect-speed')) || 1}"
-            style="width: 100%; height: 4px; -webkit-appearance: none; appearance: none; background: rgba(255,255,255,0.1); border-radius: 2px; cursor: pointer; accent-color: var(--accent);">
-          <div style="display: flex; justify-content: space-between; margin-top: 4px;">
-            <span style="font-size: 10px; color: var(--text-3);">Slow</span>
-            <span style="font-size: 10px; color: var(--text-3);">Fast</span>
-          </div>
-        </div>
-        ` : ''}
-      </section>
-
-      <section class="settings-section">
-        <h2 class="section-title">Lyrics Highlight Style</h2>
-        <p class="settings-description">Choose how the currently playing line is highlighted.</p>
-        <div class="theme-grid" style="grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));">${lyricsStyleButtons}</div>
-      </section>
-      ${window.api?.diagnostics ? `
-      <section class="settings-section">
-        <h2 class="section-title">Support</h2>
-        <div class="setting-row">
-          <p class="setting-help">Review recent app activity and share it in a GitHub issue.</p>
-          <button class="shortcut-button" id="submit-diagnostic-log" type="button">Submit diagnostic log</button>
-        </div>
-      </section>` : ''}
-    </div>`;
-
-    document.getElementById('show-whats-new')?.addEventListener('click', () => showWhatsNew());
-    bindKeyboardShortcutsSettings();
-    void bindAfterPlayback();
-    void bindTrayOptions();
-    bindEqualizer();
+                ${themedPicker('after-playback', AFTER_PLAYBACK_LABEL, AFTER_PLAYBACK_OPTIONS, 'after-playback-picker')}
+            </div>
+            <div class="setting-row" data-setting="audio loudness normalization">
+                <div>
+                    <label class="setting-label" for="normalize-volume-toggle">Normalize volume (Experimental)</label>
+                    <p class="setting-help" id="normalize-volume-description">Turn down loud tracks. The level may take a few seconds to settle.</p>
+                    <p class="setting-help" id="normalize-volume-status" role="status"></p>
+                </div>
+                <input class="setting-toggle" id="normalize-volume-toggle" type="checkbox" role="switch" aria-describedby="normalize-volume-description normalize-volume-status">
+            </div>
+            <div id="eq-controls" data-setting="audio eq bass treble equalizer preset"></div>`,
+        shortcuts: api.shortcuts && keyboardShortcutsHtml(),
+        accessibility: `<div class="setting-row colorblind-setting" data-setting="color blind colourblind vision contrast feedback thumbs up down">
+            <div>
+                <label class="setting-label" for="colorblind-mode">Colorblind mode</label>
+                <p class="setting-help" id="colorblind-description">Adjust thumbs-up and thumbs-down colors throughout Panedora. Your theme and album artwork stay unchanged.</p>
+            </div>
+            <select class="colorblind-select" id="colorblind-mode" aria-describedby="colorblind-description">
+                ${Object.entries(COLORBLIND_MODES).map(([id, name]) => `<option value="${id}"${id === (AppState.colorblindMode || 'none') ? ' selected' : ''}>${name}</option>`).join('')}
+            </select>
+            <div class="colorblind-preview" aria-label="Feedback color preview">
+                <span><span class="mini-thumb-btn" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Inactive</span>
+                <span><span class="mini-thumb-btn liked" aria-hidden="true">${HISTORY_THUMB_UP_ICON}</span>Liked</span>
+                <span><span class="mini-thumb-btn disliked" aria-hidden="true">${HISTORY_THUMB_DOWN_ICON}</span>Disliked</span>
+            </div>
+        </div>`,
+        integrations: !preview && (api.discord || api.notifications) && `
+            ${api.discord ? `<div class="discord-setting" data-setting="rich presence rpc activity privacy">
+                <div>
+                    <label class="discord-setting-label" for="discord-sharing-toggle">Share what I’m listening to on Discord</label>
+                    <p class="discord-setting-description" id="discord-sharing-description">Show the song, artist, album artwork and progress on your profile. Paused songs stay visible.</p>
+                    <p class="discord-setting-status" id="discord-sharing-status" role="status"></p>
+                </div>
+                <input class="discord-sharing-toggle" id="discord-sharing-toggle" type="checkbox" role="switch" aria-describedby="discord-sharing-description discord-sharing-status">
+            </div>` : ''}
+            ${api.notifications ? `<div class="setting-row" data-setting="alerts toast popup">
+                <div>
+                    <label class="setting-label" for="song-notifications-toggle">Song change notifications</label>
+                    <p class="setting-help" id="song-notifications-description">Show a silent desktop notification when a new song starts in the background and no visible mini player is always on top.</p>
+                </div>
+                <input class="setting-toggle" id="song-notifications-toggle" type="checkbox" role="switch" aria-describedby="song-notifications-description">
+            </div>` : ''}`,
+        support: !preview && (api.diagnostics || AppState.appVersion) && `
+            ${AppState.appVersion ? `<div class="setting-row" data-setting="about version release">
+                <div><span class="setting-label">Panedora</span>
+                    <p class="setting-help">Version ${escapeHtml(AppState.appVersion)}</p>
+                </div>
+            </div>` : ''}
+            ${api.diagnostics ? `<div class="setting-row" data-setting="troubleshooting debug report bugs logs github">
+                <div><span class="setting-label">Diagnostics</span>
+                    <p class="setting-help">Review recent app activity before sharing a log in a GitHub issue.</p>
+                </div>
+                <button class="shortcut-button" id="submit-diagnostic-log">Submit diagnostic log</button>
+            </div>` : ''}`
+    };
+    DOM.pageContent.innerHTML = settingsLayout(panels, preview);
+    const filter = bindSettingsNavigation();
+    const resetAppearance = bindAppearanceSettings(filter);
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
+    const colorblind = document.getElementById('colorblind-mode');
+    colorblind.onchange = () => applyColorblindMode(colorblind.value);
+    if (preview) return;
 
-    document.getElementById('colorblind-mode').addEventListener('change', event => {
-        applyColorblindMode(event.target.value);
-    });
+    bindKeyboardShortcutsSettings();
+    bindEqualizer();
+    const tray = bindTrayOptions();
+    const afterPlayback = bindAfterPlayback();
+    void tray.then(filter);
+    void afterPlayback.then(filter);
+    filter();
+
+
 
     const legacyToggle = document.getElementById('legacy-miniplayer-toggle');
     legacyToggle.checked = useLegacyMiniplayer;
-    legacyToggle.addEventListener('change', async event => {
-        if (legacyMiniplayerPending) { event.target.checked = useLegacyMiniplayer; return; }
+    legacyToggle.disabled = legacyMiniplayerPending;
+    legacyToggle.onchange = trackSettingSave('general', async () => {
         legacyMiniplayerPending = true;
         legacyToggle.disabled = true;
         try {
-            const saved = await window.api.settings.setLegacyMiniplayer(event.target.checked);
+            const saved = await api.settings.setLegacyMiniplayer(legacyToggle.checked);
             if (typeof saved !== 'boolean') throw new Error('Miniplayer setting was not saved');
             useLegacyMiniplayer = saved;
         } catch {
             showErrorToast('Could not save the miniplayer setting. Please try again.');
         } finally {
             legacyMiniplayerPending = false;
-            legacyToggle.checked = useLegacyMiniplayer;
-            legacyToggle.disabled = false;
+            const toggle = document.getElementById('legacy-miniplayer-toggle');
+            if (toggle) {
+                toggle.checked = useLegacyMiniplayer;
+                toggle.disabled = false;
+            }
         }
     });
 
+    const discord = document.getElementById('discord-sharing-toggle');
     renderDiscordSettings();
-    document.getElementById('discord-sharing-toggle').addEventListener('change', async event => {
-        if (discordSettingsPending) return;
-        const enabled = event.target.checked;
+    if (discord) discord.onchange = trackSettingSave('integrations', async () => {
+        const enabled = discord.checked;
         discordSettingsPending = true;
         renderDiscordSettings();
         try {
-            const status = await window.api.discord.setEnabled(enabled);
+            const status = await api.discord.setEnabled(enabled);
             if (status) discordStatus = status;
             else showErrorToast('Could not save Discord sharing. Please try again.');
         } catch {
@@ -2772,14 +3280,13 @@ function renderSettingsPage() {
         }
     });
 
+    const notifications = document.getElementById('song-notifications-toggle');
     renderSongNotificationToggle();
-    document.getElementById('song-notifications-toggle')?.addEventListener('change', async event => {
-        if (songNotificationsPending) { renderSongNotificationToggle(); return; }
-        const enabled = event.target.checked;
+    if (notifications) notifications.onchange = trackSettingSave('integrations', async () => {
         songNotificationsPending = true;
-        event.target.disabled = true;
+        notifications.disabled = true;
         try {
-            const saved = await window.api.notifications.setEnabled(enabled);
+            const saved = await api.notifications.setEnabled(notifications.checked);
             if (typeof saved !== 'boolean') throw new Error('Notification setting was not saved');
             songNotificationsEnabled = saved;
         } catch {
@@ -2790,68 +3297,115 @@ function renderSettingsPage() {
         }
     });
 
+    const normalize = document.getElementById('normalize-volume-toggle');
     renderNormalizeVolumeToggle();
-    document.getElementById('normalize-volume-toggle')?.addEventListener('change', async event => {
-        if (normalizeVolumePending) { renderNormalizeVolumeToggle(); return; }
-        const enabled = event.target.checked;
+    if (normalize) normalize.onchange = trackSettingSave('playback', async () => {
+        const enabled = normalize.checked;
         normalizeVolumePending = true;
         renderNormalizeVolumeToggle();
         try {
-            const saved = await window.api.settings.setNormalizeVolume(enabled);
+            const saved = await api.settings.setNormalizeVolume(enabled);
             if (typeof saved !== 'boolean') throw new Error('Normalization setting was not saved');
             normalizeVolumeEnabled = saved;
             window.visualizer?.setNormalizationEnabled?.(saved);
         } catch {
-            showErrorToast('Could not save the volume normalization setting. Please try again.');
+            showErrorToast('Could not save volume normalization. Please try again.');
         } finally {
             normalizeVolumePending = false;
             renderNormalizeVolumeToggle();
         }
     });
 
-    // Attach click handlers for themes
-    document.querySelectorAll('.theme-swatch[data-theme]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const themeId = btn.dataset.theme;
-            applyTheme(themeId);
-            window.api.diagnostics?.reportAppearance({ changed: 'theme' });
-            renderSettingsPage();
-        });
+    bindSettingsReset({
+        appearance: resetAppearance,
+        general: async () => {
+            const resetTray = await tray;
+            await turnOffSetting(legacyToggle);
+            await resetTray?.();
+        },
+        playback: async () => {
+            const resetAfter = await afterPlayback;
+            await turnOffSetting(normalize);
+            await resetAfter?.();
+            if (document.getElementById('eq-enabled')) {
+                Object.assign(eqSettings, { enabled: false, preset: 'Flat', custom: [...EQ_PRESETS.Flat] });
+                saveEqualizer();
+                bindEqualizer();
+            }
+        },
+        shortcuts: resetShortcuts,
+        accessibility: () => {
+            colorblind.value = 'none';
+            colorblind.onchange();
+        },
+        integrations: async () => {
+            await turnOffSetting(discord);
+            await turnOffSetting(notifications);
+        }
     });
+}
 
-    // Attach click handlers for effects
-    document.querySelectorAll('.theme-swatch[data-effect]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const effectId = btn.dataset.effect;
-            applyBgEffect(effectId);
-            window.api.diagnostics?.reportAppearance({ changed: 'effect' });
-            renderSettingsPage();
-        });
-    });
-
-    // Attach click handlers for lyrics styles
-    document.querySelectorAll('.theme-swatch[data-lyrics-style]').forEach(btn => {
-        btn.addEventListener('click', () => {
-            const styleId = btn.dataset.lyricsStyle;
-            applyLyricsStyle(styleId);
-            renderSettingsPage();
-        });
-    });
-
-    // Effect speed slider
-    const speedSlider = document.getElementById('effect-speed-slider');
-    const speedLabel = document.getElementById('speed-label');
-    if (speedSlider) {
-        speedSlider.addEventListener('input', () => {
-            const speed = parseFloat(speedSlider.value);
-            if (speedLabel) speedLabel.textContent = speed.toFixed(1) + 'x';
-            applyEffectSpeed(speed);
-        });
-    }
+// Resets use the same save path, hardware effects and error recovery as manual changes.
+async function turnOffSetting(toggle) {
+    if (!toggle || !toggle.isConnected || !toggle.checked) return;
+    if (toggle.disabled) throw new Error('Setting unavailable');
+    toggle.checked = false;
+    await toggle.onchange();
 }
 
 const HISTORY_THUMB_UP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3" /></svg>';
 const HISTORY_THUMB_DOWN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="14" height="14"><path d="M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17" /></svg>';
+
+let replayBuffer = null;
+let replayRequest = 0;
+
+// Check the short-lived radio URL in a silent, detached element. An expired
+// song should never interrupt the one playing or trigger automatic Next.
+async function replayRecent(track, button) {
+    if (button.disabled || !track.replay) return;
+    button.disabled = true;
+    const { trackToken, playbackGeneration } = AppState.playerState;
+    let slot;
+    const revision = ++replayRequest;
+    const current = () => revision === replayRequest && AppState.isLoggedIn &&
+        trackToken === AppState.playerState.trackToken &&
+        playbackGeneration === AppState.playerState.playbackGeneration;
+    try {
+        replayBuffer?.cancel();
+        if (track.replay === 'catalog') {
+            const result = await window.api.content.playItem({ type: 'catalog-track', id: track.catalogId });
+            if (result?.error) showErrorToast(result.error);
+            return;
+        }
+        const candidate = await window.api.player.prepareReplay(track.trackToken, { trackToken, playbackGeneration });
+        if (!current()) return;
+        if (!candidate) throw new Error();
+        const audio = document.createElement('audio');
+        audio.crossOrigin = 'anonymous';
+        audio.preload = 'auto';
+        slot = replayBuffer = { id: candidate.id, audio };
+        const ready = await new Promise(resolve => {
+            slot.cancel = () => {
+                clearTimeout(slot.timer);
+                if (replayBuffer === slot) replayBuffer = null;
+                audio.removeAttribute('src');
+                audio.load();
+                resolve(false);
+            };
+            slot.timer = setTimeout(() => resolve(false), 10000);
+            audio.addEventListener('loadeddata', () => resolve(true), { once: true });
+            audio.addEventListener('error', () => resolve(false), { once: true });
+            audio.src = candidate.audioURL;
+        });
+        if (replayBuffer !== slot) return;
+        if (!ready || !current() || !await window.api.player.replay(slot.id)) throw new Error();
+    } catch {
+        if (slot && replayBuffer === slot) slot.cancel();
+        if (current()) showErrorToast('This song is no longer available for replay.');
+    } finally {
+        button.disabled = false;
+    }
+}
 
 function createHistoryRow(token) {
     const row = document.createElement('div');
@@ -2863,6 +3417,7 @@ function createHistoryRow(token) {
             <span class="history-title"></span>
             <span class="history-artist"></span>
         </div>
+        <button class="mini-thumb-btn history-replay" type="button" hidden>${REPLAY_ICON}</button>
         <div class="mini-thumbs history-thumbs">
             <button class="mini-thumb-btn history-thumb-btn history-thumb-up" data-thumb="up"
                 aria-label="Thumb Up" title="Thumb Up">${HISTORY_THUMB_UP_ICON}</button>
@@ -2884,7 +3439,13 @@ function updateHistoryRow(row, track) {
     const artistName = track.artistName || '';
     if (title.textContent !== songTitle) title.textContent = songTitle;
     if (artist.textContent !== artistName) artist.textContent = artistName;
+    const replay = row.querySelector('.history-replay');
+    replay.hidden = !track.replay;
+    replay.title = 'Replay ' + songTitle;
+    replay.setAttribute('aria-label', replay.title);
+    replay.onclick = () => replayRecent(track, replay);
     row.querySelector('.history-thumbs').hidden = track.stationFeedback === false;
+    if (!isClassicMini()) window.SongQueue?.addButton(row, track);
     for (const feedback of ['liked', 'disliked']) {
         const active = track.feedback === feedback;
         const button = row.querySelector(feedback === 'liked' ? '.history-thumb-up' : '.history-thumb-down');
@@ -3071,14 +3632,26 @@ document.addEventListener('keydown', event => {
     } else if (event.key === 'Escape' && immersive) {
         if (immersive.browsing) showImmersiveLayout();
         else closeImmersive();
+    } else if (event.key === 'Escape' && !event.defaultPrevented && !document.body.classList.contains('mini-mode')) {
+        const exit = document.getElementById('exit-home-preview');
+        if (exit) {
+            // The same Escape must not also cancel the dialog we are reopening.
+            event.preventDefault();
+            exit.click();
+        }
     }
 });
+
+function nowPlayingSource() {
+    const state = AppState.playerState;
+    return state.isShuffle ? 'Shuffle Stations' : state.stationName || '';
+}
 
 function renderNowPlayingPage() {
     const { track, artist, album, coverArt, time, duration, isPlaying } = AppState.playerState;
 
     DOM.pageContent.innerHTML = `
-    <div class="now-playing-page fade-in">
+    <div class="now-playing-page fade-in${window.RadioHome?.enabled() ? ' radio-player' : ''}">
         <div class="np-toolbar"><button class="back-btn" id="np-back-btn">← Back</button>
             ${window.api?.window?.toggleMini && document.documentElement.requestFullscreen ?
                 '<button class="back-btn" id="enter-immersive" title="Fullscreen (F11)">⛶　Fullscreen</button>' : ''}</div>
@@ -3089,6 +3662,7 @@ function renderNowPlayingPage() {
                     <img id="np-large-art" src="${PLAYER_ART_PLACEHOLDER}" alt="Album Art" />
                 </div>
                 <div class="np-track-info">
+                    <p class="np-source" id="np-source" hidden>${escapeHtml(nowPlayingSource())}</p>
                     <h2 class="np-track" id="np-large-title">${escapeHtml(track || 'Not Playing')}</h2>
                     <p class="np-artist" id="np-large-artist">${escapeHtml(artist || 'Select a station')}</p>
                     <p class="np-album" id="np-large-album">${escapeHtml(album || '')}</p>
@@ -3112,7 +3686,9 @@ function renderNowPlayingPage() {
             <div class="np-right">
                 <section class="station-tuning" id="np-station-tuning" aria-labelledby="np-tuning-title"></section>
                 <div class="np-history">
-                    <h3 class="tune-title">RECENTLY PLAYED</h3>
+                    <div class="np-history-heading"><h3 class="tune-title">Recently played</h3>
+                        ${archive && window.RadioHome?.enabled() ? '<button class="radio-link" id="np-archive">History →</button>' : ''}
+                    </div>
                     <div class="history-list"></div>
                 </div>
             </div>
@@ -3123,6 +3699,7 @@ function renderNowPlayingPage() {
     renderPlayerArtwork();
     updateHistoryList(DOM.pageContent.querySelector('.np-history .history-list'), getPastSongs(AppState.playerState.history));
     document.getElementById('enter-immersive')?.addEventListener('click', enterImmersive);
+    document.getElementById('np-archive')?.addEventListener('click', () => renderPage('history'));
     document.getElementById('np-back-btn')?.addEventListener('click', () => renderPage('home'));
 
     // Sync thumb button states with current track feedback
@@ -3142,7 +3719,7 @@ let stationModesRequest = null;
 
 async function requestStationModes() {
     const { stationId, playbackGeneration, isShuffle, stationLoading, streamBlocked, stationModes } = AppState.playerState;
-    if (AppState.currentPage !== 'nowplaying' || !stationId || isShuffle || stationLoading || streamBlocked ||
+    if (!document.getElementById('np-station-tuning') || !stationId || isShuffle || stationLoading || streamBlocked ||
         stationModes?.changing || stationModes?.status === 'loading' ||
         (stationModesRequest?.stationId === stationId && stationModesRequest?.generation === playbackGeneration)) return;
     const request = { stationId, generation: playbackGeneration };
@@ -3162,7 +3739,7 @@ async function requestStationModes() {
 
 function renderStationModes() {
     const panel = document.getElementById('np-station-tuning');
-    if (!panel || AppState.currentPage !== 'nowplaying') return;
+    if (!panel) return;
     const { stationId, stationName, isShuffle, stationLoading, streamBlocked } = AppState.playerState;
     const state = AppState.playerState.stationModes || { status: 'idle' };
     const modes = (state.modes || []).filter(mode => mode.available);
@@ -3215,7 +3792,7 @@ function renderStationModes() {
     if (panel.dataset.modeMarkup === markup && panel.dataset.modeSession === sessionKey) return;
     panel.dataset.modeMarkup = markup;
     panel.dataset.modeSession = sessionKey;
-    const restoreFocus = !!document.activeElement?.closest('.station-mode-picker');
+    const restoreFocus = panel.contains(document.activeElement?.closest('.station-mode-picker'));
     panel.innerHTML = markup;
     panel.setAttribute('aria-busy', String(!!stationId && (loading || state.changing || stationLoading)));
     const select = document.getElementById('np-mode-select');
@@ -3475,29 +4052,48 @@ function renderStationsList() {
 let stationRemoval = null;
 let whatsNew = null;
 
-function showWhatsNew() {
-    if (!whatsNew || !AppState.isLoggedIn || document.hidden || immersive ||
+function showPendingWhatsNew() {
+    if (!whatsNew?.pending || !AppState.isLoggedIn || document.hidden || immersive ||
         document.body.classList.contains('mini-mode') || document.querySelector('dialog[open]')) return;
 
     const dialog = document.getElementById('whats-new');
     dialog.querySelector('.release-version').textContent = whatsNew.version ? 'v' + whatsNew.version : 'Preview';
-    dialog.querySelector('details').open = false;
+    dialog.querySelector('#try-new-home').hidden = !window.RadioHome || window.RadioHome.enabled();
+    if (whatsNew.scrollTop === undefined) dialog.querySelector('details').open = false;
     dialog.querySelector('.release-error').hidden = true;
+    whatsNew.pending = false;
     dialog.showModal();
-    dialog.querySelector('.release-body').scrollTop = 0;
-    if (whatsNew.pending) {
-        whatsNew.pending = false;
-        void window.api.updates.whatsNewShown().catch(() => {});
-    }
+    dialog.querySelector('.release-body').scrollTop = whatsNew.scrollTop ?? 0;
 }
 
-function showPendingWhatsNew() {
-    if (whatsNew?.pending) showWhatsNew();
+function suspendWhatsNew({ pending = false } = {}) {
+    const dialog = document.querySelector('#whats-new[open]');
+    if (!dialog || !whatsNew) return;
+    whatsNew.pending = pending;
+    whatsNew.scrollTop = dialog.querySelector('.release-body').scrollTop;
+    dialog.close();
+}
+
+function resumeWhatsNew() {
+    if (!whatsNew) return;
+    whatsNew.pending = true;
+    showPendingWhatsNew();
 }
 
 function initWhatsNew() {
     const dialog = document.getElementById('whats-new');
     if (!dialog || !window.api.updates?.whatsNewShown) return;
+    dialog.querySelector('#try-new-home').addEventListener('click', () => {
+        if (!dialog.open || !AppState.isLoggedIn || !window.RadioHome || window.RadioHome.enabled()) return;
+        suspendWhatsNew();
+        window.RadioHome.startPreview();
+    });
+    dialog.querySelector('.release-done').addEventListener('click', () => {
+        if (!dialog.open || !whatsNew) return;
+        whatsNew = null;
+        dialog.close();
+        void window.api.updates.whatsNewShown().catch(() => {});
+    });
     const more = dialog.querySelector('details');
     more.addEventListener('toggle', () => {
         if (more.open) more.scrollIntoView({ block: 'nearest' });
@@ -3511,8 +4107,7 @@ function initWhatsNew() {
         } catch { /* Leave the highlights open for a retry. */ }
         error.hidden = false;
     });
-    // A minimized launch, a player prompt or the mini player can delay the
-    // first visible opportunity. Never record the version while it is hidden.
+    // A minimized launch, a player prompt or the mini player can delay the dialog.
     document.addEventListener('visibilitychange', showPendingWhatsNew);
     document.addEventListener('close', showPendingWhatsNew, true);
     document.addEventListener('fullscreenchange', showPendingWhatsNew);
@@ -3765,28 +4360,34 @@ function checkClassicMarquee(inner) {
 }
 
 function updatePlayerUI(state) {
-    if ((state.stationId !== undefined && state.stationId !== AppState.playerState.stationId) ||
-        (state.playbackGeneration !== undefined && state.playbackGeneration !== AppState.playerState.playbackGeneration)) {
-        stationModesRequest = null;
-    }
-    if (state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken) {
+    const changedStation = (state.stationId !== undefined && state.stationId !== AppState.playerState.stationId) ||
+        (state.playbackGeneration !== undefined && state.playbackGeneration !== AppState.playerState.playbackGeneration);
+    const changedTrack = state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken;
+    if (changedStation || changedTrack || state.stationLoading || state.streamBlocked) dismissMixToast();
+    if (changedStation) stationModesRequest = null;
+    if (changedTrack) {
         // A drag would otherwise seek the new song to the old song's position.
         activeProgressScrub?.cancel();
         AppState.playerState.coverArt = null;
         AppState.playerState.coverArtSources = [];
     }
     AppState.playerState = { ...AppState.playerState, ...state };
+    window.SongQueue?.sync(state.queue);
     if (archive?.active && archive.active.token === state.trackToken && state.feedback !== undefined &&
         archive.active.row.feedback !== (state.feedback || '')) {
         archive.active.row.feedback = state.feedback || '';
         archive.save();
     }
     document.body.classList.toggle('catalog-playing', !!AppState.playerState.onDemand);
+    syncReplayControl();
     for (const button of [DOM.nextBtn, document.getElementById('classic-next')]) {
         if (button) button.disabled = !!AppState.playerState.onDemand && !AppState.playerState.catalogCanSkip;
     }
     updateFooterThumbVisibility();
     updateActiveStation();
+    if (AppState.currentPage === 'home') window.RadioHome?.sync();
+    const source = document.getElementById('np-source');
+    if (source) source.textContent = nowPlayingSource();
     renderStreamPrompt();
     refreshImmersive();
     if (AppState.currentPage === 'nowplaying') {
@@ -3901,6 +4502,7 @@ function seekToFraction(fraction) {
     if (audioEl && audioEl.duration) {
         audioEl.currentTime = fraction * audioEl.duration;
         // Update UI immediately
+        syncReplayControl(audioEl.currentTime);
         showScrubbedPosition(fraction);
         DOM.currentTime.textContent = formatTime(audioEl.currentTime);
         syncClassicProgress();
@@ -4251,9 +4853,14 @@ function playStation(station) {
 
 // Search with debounce
 const debouncedSearch = debounce(async (query) => {
-    if (query.length < 2) return;
-    AppState.searchQuery = query;
-    await window.api.content.search(query);
+    if (!AppState.isLoggedIn || query !== AppState.searchQuery || query.length < 2) return;
+    try {
+        await window.api.content.search(query);
+    } catch {
+        if (query !== AppState.searchQuery) return;
+        AppState.searchResults = { failed: true };
+        if (AppState.currentPage === 'search') renderSearchPage();
+    }
 }, 300);
 
 // ============================================================================
@@ -4321,10 +4928,10 @@ function initEventListeners() {
         if (!event.target.closest('.station-mode-picker')) closeStationModeMenu();
     });
     window.addEventListener('resize', positionStationModeMenu);
-    window.addEventListener('resize', positionAfterPlaybackMenu);
+    window.addEventListener('resize', positionSettingsMenus);
     const mainScroll = document.getElementById('main-scroll');
     mainScroll.addEventListener('scroll', positionStationModeMenu);
-    mainScroll.addEventListener('scroll', positionAfterPlaybackMenu);
+    mainScroll.addEventListener('scroll', positionSettingsMenus);
     // Navigation
     DOM.navItems.forEach(item => {
         item.addEventListener('click', (e) => {
@@ -4344,7 +4951,10 @@ function initEventListeners() {
     // Search input
     DOM.searchInput.addEventListener('input', (e) => {
         AppState.catalogArtist = null;
-        debouncedSearch(e.target.value);
+        AppState.searchQuery = e.target.value.trim();
+        AppState.searchResults = null;
+        if (AppState.currentPage === 'search') renderSearchPage();
+        debouncedSearch(AppState.searchQuery);
     });
 
     // Player controls
@@ -4400,21 +5010,8 @@ function initEventListeners() {
         DOM.nowPlayingArtist.style.cursor = 'pointer';
     }
 
-    // Previous track button logic (Reset audio to 0, or skip to previous track)
-    DOM.prevBtn.addEventListener('click', () => {
-        if (!rateLimitOk('prev')) return;
-        const audioEl = document.querySelector('audio');
-        if (audioEl && audioEl.currentTime > 3 && (!AppState.playerState.onDemand || AppState.playerState.catalogCanSeek)) {
-            // If more than 3 sec in, restart current track
-            audioEl.currentTime = 0;
-            if (audioEl.paused) {
-                window.api.player.play();
-            }
-        } else {
-            // Otherwise go to previous track
-            window.api.player.prev(catalogPosition());
-        }
-    });
+    syncReplayControl();
+    DOM.prevBtn.addEventListener('click', replayOrPrevious);
 
     // Volume
     createVolumeControl(DOM.volumeSlider, DOM.volumePopover);
@@ -4535,10 +5132,82 @@ function initAPIListeners() {
         updateNoticeEventRevision++;
         receiveUpdateNotice(notice);
     });
-    // Manage a single Audio instance to prevent overlapping event listeners and track skipping
+    // Only the attached element can play or send events. A speculative element stays paused.
     let currentAudio = null;
     let currentAudioToken = null;
     let currentAudioGeneration = null;
+    let lastHeard = null;
+    let preparation = null;
+    const discardPreparedAudio = () => {
+        const slot = preparedMixAudio;
+        if (!slot) return;
+        preparedMixAudio = null;
+        clearTimeout(slot.timer);
+        slot.audio.removeAttribute('src');
+        slot.audio.load();
+    };
+    const warmNextStation = async remaining => {
+        const state = AppState.playerState;
+        if (!state.shuffleMix?.canPreload || !window.api.player.prepareMix || state.queue?.length ||
+            state.stationLoading || !state.isPlaying || state.streamBlocked || state.onDemand ||
+            !Number.isFinite(remaining) || remaining <= 0 || currentAudio.paused || currentAudio.ended ||
+            (remaining > 20 && (currentAudio.currentTime < 1 || currentAudio.readyState < 3)) ||
+            currentAudio.error || currentAudio.seeking || currentAudio.readyState < 2 ||
+            currentAudioToken !== state.trackToken || currentAudioGeneration !== state.playbackGeneration) return;
+        // One attempt per track. If a long song outlives a buffered candidate,
+        // give it one final chance near the end without polling the service.
+        if (preparation && preparation.playbackGeneration === currentAudioGeneration && preparation.trackToken === currentAudioToken &&
+            !(preparation.expired && remaining <= 20 && preparation.remaining > 20)) return;
+        const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
+        preparation = expected;
+        console.log('[Smart Shuffle] Preloading next station...');
+        const candidate = await window.api.player.prepareMix(expected).catch(() => null);
+        const latest = AppState.playerState;
+        if (!candidate || candidate.expires <= Date.now() || preparation !== expected ||
+            expected.trackToken !== latest.trackToken || expected.playbackGeneration !== latest.playbackGeneration ||
+            !latest.isPlaying || latest.stationLoading || latest.streamBlocked || latest.queue?.length ||
+            currentAudio.paused || currentAudio.ended || currentAudio.error || !AppState.isLoggedIn) return;
+        discardPreparedAudio();
+        const audio = document.createElement('audio');
+        audio.crossOrigin = 'anonymous';
+        audio.preload = 'auto';
+        // Keep the element detached and never call play() while warming it.
+        const slot = preparedMixAudio = { ...candidate, audio };
+        slot.timer = setTimeout(() => {
+            if (preparedMixAudio !== slot) return;
+            expected.expired = true;
+            discardPreparedAudio();
+        }, slot.expires - Date.now());
+        audio.addEventListener('loadeddata', () => {
+            if (preparedMixAudio !== slot || audio.error) return;
+            console.log('[Smart Shuffle] Next song buffered successfully');
+            window.api.player.mixBuffer(slot.id, true);
+        }, { once: true });
+        audio.addEventListener('error', () => {
+            if (preparedMixAudio !== slot) return;
+            window.api.player.mixBuffer(slot.id, false);
+            discardPreparedAudio();
+        }, { once: true });
+        audio.src = candidate.audioURL;
+        preloadUpcomingArtwork([]);
+    };
+    function takePreparedAudio(state) {
+        const slot = preparedMixAudio;
+        if (!slot || state.preparingId === slot.id) return null;
+        if (state.preparedId === slot.id && slot.stationId === state.stationId &&
+            state.trackToken === slot.trackToken && state.audioURL === slot.audioURL &&
+            state.isPlaying && !state.streamBlocked && slot.expires > Date.now() &&
+            !slot.audio.error && slot.audio.readyState >= 2 && slot.audio.paused &&
+            (!window.visualizer?.audioContext || window.visualizer.adoptAudio?.(slot.audio))) {
+            clearTimeout(slot.timer);
+            preparedMixAudio = null;
+            return slot.audio;
+        }
+        if (state.queue?.length || state.streamBlocked || state.isPlaying === false ||
+            (state.playbackGeneration !== undefined && state.playbackGeneration !== currentAudioGeneration) ||
+            (state.trackToken !== undefined && state.trackToken !== currentAudioToken)) discardPreparedAudio();
+        return null;
+    }
     let discordAudioPlaying = false;
     let discordHasPlayed = false;
     let lastDiscordPosition = 0;
@@ -4568,6 +5237,17 @@ function initAPIListeners() {
             position: Number.isFinite(currentAudio.currentTime) ? currentAudio.currentTime : 0,
             duration: Number.isFinite(currentAudio.duration) ? currentAudio.duration : 0
         };
+        if (report.playing && report.trackToken && (lastHeard?.trackToken !== report.trackToken ||
+            lastHeard.playbackGeneration !== report.playbackGeneration)) {
+            const heard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration };
+            lastHeard = heard;
+            window.api.player.heard?.(heard)?.then(message => {
+                const state = AppState.playerState;
+                if (message && lastHeard === heard && AppState.isLoggedIn && state.isPlaying &&
+                    !state.stationLoading && !state.streamBlocked && state.trackToken === heard.trackToken &&
+                    state.playbackGeneration === heard.playbackGeneration) showMixToast(message);
+            });
+        }
         window.api.discord?.reportPlayback(report);
         window.api.notifications?.reportPlayback({ trackToken: report.trackToken,
             playbackGeneration: report.playbackGeneration, playing: report.playing,
@@ -4642,6 +5322,25 @@ function initAPIListeners() {
             failedAudioRevision = null;
         }
         const previous = AppState.playerState;
+        if (state.queue?.length || state.streamBlocked || state.isPlaying === false) preparation = null;
+        let warmed = takePreparedAudio(state);
+        if (replayBuffer && state.replayId === replayBuffer.id) {
+            const { audio, timer, cancel } = replayBuffer;
+            clearTimeout(timer);
+            replayBuffer = null;
+            if (audio.src === state.audioURL && audio.readyState >= 2 && !audio.error &&
+                (!window.visualizer?.audioContext || window.visualizer.adoptAudio?.(audio))) warmed = audio;
+            else cancel();
+        } else if (replayBuffer && (state.streamBlocked || state.stationLoading || state.pausePlayback ||
+            (state.trackToken !== undefined && state.trackToken !== previous.trackToken))) replayBuffer.cancel();
+        if (warmed) {
+            const old = currentAudio;
+            currentAudio = null;
+            old.pause();
+            old.removeAttribute('src');
+            old.load();
+            old.remove();
+        }
         updatePlayerUI(state);
         if (state.isPlaying === false || state.streamBlocked || state.pausePlayback) cancelRecovery();
         if ((state.streamBlocked || state.pausePlayback) && currentAudio) currentAudio.pause();
@@ -4650,23 +5349,28 @@ function initAPIListeners() {
         if (state.audioURL) {
             if (!currentAudio) {
 
-                currentAudio = document.createElement('audio');
+                const element = currentAudio = warmed || document.createElement('audio');
+                // Old events may already be queued when the detached player takes over.
+                const listen = (event, listener) => element.addEventListener(event, () => {
+                    if (element === currentAudio) listener();
+                });
                 document.body.appendChild(currentAudio);
                 applyVolume(currentVolume, currentAudio);
 
-                currentAudio.addEventListener('seeking', () => {
+                listen('seeking', () => {
+                    if (AppState.playerState.albumPlayback) syncReplayControl(currentAudio.currentTime);
                     if (currentAudio.seeking) window.visualizer?.beginNormalizationSeek?.();
                 });
                 const finishNormalizationSeek = () => {
                     if (!currentAudio.seeking) window.visualizer?.finishNormalizationSeek?.();
                 };
-                currentAudio.addEventListener('seeked', finishNormalizationSeek);
+                listen('seeked', finishNormalizationSeek);
                 // A source refresh can cancel a seek and resume without a seeked event.
-                currentAudio.addEventListener('playing', finishNormalizationSeek);
+                listen('playing', finishNormalizationSeek);
 
                 // Presence observes audio events; it never controls playback or waits on Discord.
                 for (const event of ['pause', 'ended', 'error', 'emptied', 'waiting', 'seeking']) {
-                    currentAudio.addEventListener(event, () => {
+                    listen(event, () => {
                         if (event === 'pause' && !currentAudio.paused || event === 'ended' && !currentAudio.ended ||
                             event === 'error' && !currentAudio.error || event === 'seeking' && !currentAudio.seeking) return;
                         if (event === 'waiting' && currentAudio.readyState >= 3) return;
@@ -4676,7 +5380,7 @@ function initAPIListeners() {
                     });
                 }
                 for (const event of ['playing', 'seeked']) {
-                    currentAudio.addEventListener(event, () => {
+                    listen(event, () => {
                         if (event === 'seeked' && currentAudio.paused) { reportDiscordPlayback(); return; }
                         if (currentAudio.paused || currentAudio.ended || currentAudio.error || currentAudio.readyState < 3) return;
                         if (archive && currentAudioToken === AppState.playerState.trackToken && AppState.playerState.isPlaying) {
@@ -4688,11 +5392,12 @@ function initAPIListeners() {
                 }
 
                 for (const event of ['pause', 'ended', 'waiting', 'seeking']) {
-                    currentAudio.addEventListener(event, () => archive?.interrupt());
+                    listen(event, () => archive?.interrupt());
                 }
                 // Sync time with UI
-                currentAudio.addEventListener('playing', reportCatalogPlayback);
-                currentAudio.addEventListener('timeupdate', () => {
+                listen('playing', reportCatalogPlayback);
+                listen('timeupdate', () => {
+                    if (AppState.playerState.albumPlayback) syncReplayControl(currentAudio.currentTime);
                     reportCatalogPlayback();
                     // A queued media event can be handled after the source/readiness
                     // changed. Actual progress also proves playback, so one missed
@@ -4712,6 +5417,9 @@ function initAPIListeners() {
                     if (!AppState.playerState.isPlaying) return;
                     const duration = Number.isFinite(currentAudio.duration) && currentAudio.duration > 0
                         ? currentAudio.duration : AppState.playerState.duration || 0;
+                    if (duration > 0 && AppState.playerState.shuffleMix?.smart?.preload) {
+                        void warmNextStation(duration - currentAudio.currentTime);
+                    }
                     if (!progressScrubbing) {
                         const progress = duration > 0 ? Math.min(100, currentAudio.currentTime / duration * 100) : 0;
                         DOM.progressFill.style.width = `${progress}%`;
@@ -4722,14 +5430,14 @@ function initAPIListeners() {
                 });
 
                 // Prevent rapid skipping by notifying main process only once per natural end
-                currentAudio.addEventListener('ended', () => {
+                listen('ended', () => {
                     if (!currentAudio.ended || endedRevision === audioRevision || !currentAudio.getAttribute('src')) return;
                     endedRevision = audioRevision;
                     console.log('[UI] Track ended naturally, requesting next');
                     nextPlayerTrack(true);
                 });
 
-                currentAudio.addEventListener('error', (e) => {
+                listen('error', () => {
                     console.error('[UI] Audio element error:', currentAudio.error);
 
                     // Don't auto-skip if the source was intentionally cleared
@@ -4771,40 +5479,32 @@ function initAPIListeners() {
                 });
                 // Sync the play/pause icon whenever the audio element's state changes
                 // (covers OS media keys, headphone buttons, etc.)
-                currentAudio.addEventListener('play', () => {
+                listen('play', () => {
                     if (currentAudio.paused || !currentAudio.getAttribute('src') || AppState.playerState.streamBlocked) return;
                     AppState.playerState.isPlaying = true;
                     updatePlayerUI({ isPlaying: true });
                     window.api.player.play();
                 });
-                currentAudio.addEventListener('pause', () => {
+                listen('pause', () => {
                     // Ignore pause events if the track just ended (the 'ended' handler takes over)
                     if (currentAudio.ended || !currentAudio.paused || currentAudio.error || !currentAudio.getAttribute('src')) return;
                     if (!AppState.playerState.isPlaying && AppState.playerState.stationLoading) return;
+                    discardPreparedAudio();
+                    preparation = null;
                     catalogStarted = false;
                     cancelRecovery();
                     AppState.playerState.isPlaying = false;
                     updatePlayerUI({ isPlaying: false });
                     window.api.player.pause(catalogPosition());
                 });
-                currentAudio.addEventListener('playing', playbackSucceeded);
+                listen('playing', playbackSucceeded);
 
                 // Register OS media key handlers (skip, replay, play, pause)
                 if ('mediaSession' in navigator) {
                     navigator.mediaSession.setActionHandler('nexttrack', () => {
                         if (rateLimitOk('skip')) nextPlayerTrack();
                     });
-                    navigator.mediaSession.setActionHandler('previoustrack', () => {
-                        if (!rateLimitOk('prev')) return;
-                        if (currentAudio && currentAudio.currentTime > 3 && (!AppState.playerState.onDemand || AppState.playerState.catalogCanSeek)) {
-                            currentAudio.currentTime = 0;
-                            if (currentAudio.paused) {
-                                window.api.player.play();
-                            }
-                        } else {
-                            window.api.player.prev(catalogPosition());
-                        }
-                    });
+                    navigator.mediaSession.setActionHandler('previoustrack', replayOrPrevious);
                     navigator.mediaSession.setActionHandler('play', () => {
                         if (AppState.playerState.streamBlocked) {
                             window.api.player.play();
@@ -4820,7 +5520,7 @@ function initAPIListeners() {
 
             // A new playlist entry may reuse the same audio URL. Start that entry
             // at the beginning, while ordinary state updates preserve position.
-            if (currentAudio.src !== state.audioURL || currentAudioToken !== state.trackToken || state.reloadAudio) {
+            if (warmed || currentAudio.src !== state.audioURL || currentAudioToken !== state.trackToken || state.reloadAudio) {
                 console.log('[UI] Loading new audio source');
                 audioRevision++;
                 cancelRecovery();
@@ -4833,9 +5533,16 @@ function initAPIListeners() {
                 DOM.totalTime.textContent = formatTime(state.duration || 0);
                 syncClassicProgress();
                 catalogStarted = false;
-                currentAudio.src = state.audioURL;
+                // A prepared playlist alone doesn't mean the buffered audio was used.
+                if (warmed) {
+                    if (!state.replayId) console.log('[Smart Shuffle] Using preloaded audio');
+                } else {
+                    if (state.preloadTransition) console.log('[Smart Shuffle] Falling back to normal playback · ' + state.preloadReason);
+                    currentAudio.src = state.audioURL;
+                }
                 window.visualizer?.setNormalizationTrack?.(state.trackToken);
                 if (state.resumeAt > 0 && state.catalogCanSeek) currentAudio.currentTime = state.resumeAt;
+                if (state.albumPlayback) syncReplayControl(state.resumeAt || 0);
                 if (state.isPlaying !== false) void playAudio();
 
                 // Update OS media session metadata (shows in Windows taskbar, lock screen, etc.)
@@ -4869,7 +5576,10 @@ function initAPIListeners() {
             lastDiscordPosition = 0;
             cancelRecovery();
             currentAudio.pause();
-            currentAudio.src = '';
+            // Assigning an empty URL triggers a spurious media error during a
+            // normal station switch, including a Smart Shuffle fallback.
+            currentAudio.removeAttribute('src');
+            currentAudio.load();
             window.visualizer?.setNormalizationTrack?.(null);
         }
 
@@ -4879,7 +5589,8 @@ function initAPIListeners() {
         // race conditions with media key toggles (the IPC round-trip can let stale
         // state re-toggle the audio before the new state arrives).
 
-        void refreshArtworkTheme(state.coverArt);
+        // Queue edits and other partial updates omit the current cover.
+        void refreshArtworkTheme(AppState.playerState.coverArt);
 
         // Pausing, changing feedback or receiving mode details also emits a
         // full player state. Keep the active line and scroll position intact.
@@ -4907,7 +5618,7 @@ function initAPIListeners() {
         renderStationsList();
 
         if (AppState.currentPage === 'home') {
-            if (document.getElementById('home-recent')) updateHomeGrids();
+            if (document.querySelector('#home-recent, #radio-home')) updateHomeGrids();
             else renderHomePage();
         } else if (AppState.currentPage === 'library') {
             const focused = document.activeElement;
@@ -4923,7 +5634,8 @@ function initAPIListeners() {
 
     // Search results
     window.api.onSearchResults((data) => {
-
+        // The user can edit or clear the field before the next request is sent.
+        if (!AppState.isLoggedIn || data.query !== AppState.searchQuery) return;
         AppState.searchResults = data;
         if (AppState.currentPage === 'search') {
             renderSearchPage();
@@ -4932,15 +5644,25 @@ function initAPIListeners() {
 
     // Login status updates
     window.api.onLoginStatus((status) => {
-
+        dismissMixToast();
+        mixRequest++;
+        document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
+        AppState.premium = !!(status.isLoggedIn && status.premium);
+        AppState.appVersion = status.appVersion;
+        document.querySelector('#settings-confirm[open]')?.close();
+        window.RadioHome?.login(status);
+        window.SongQueue?.login(status);
         whatsNew = status.isLoggedIn && status.whatsNew ? { ...status.whatsNew } : null;
         if (!status.isLoggedIn) closeImmersive();
         const archiveError = () => showErrorToast('Local listening history is unavailable.');
         if (archive) void archive.close().catch(archiveError);
         archive = null;
         if (status.isLoggedIn && status.historyKey && window.indexedDB) {
-            try { archive = new ListeningHistory(status.historyKey, () => {}, archiveError); }
+            try {
+                archive = new ListeningHistory(status.historyKey, () => {}, archiveError,
+                    rows => window.api.player.shuffleHistory(status.historySession, rows));
+            }
             catch { archiveError(); }
         }
         document.querySelector('[data-page="history"]').hidden = !archive;
@@ -4953,11 +5675,14 @@ function initAPIListeners() {
             showPendingWhatsNew();
         } else {
             document.querySelector('#whats-new[open]')?.close();
-            document.getElementById('mix-editor')?.close();
+            AppState.libraryFilter = '';
             // Logged out — clear data, pause audio, and show login form
             closeStationRemoval(true);
             AppState.isLoading = false;
             AppState.stations = [];
+            discardPreparedAudio();
+            lastHeard = preparation = null;
+            replayBuffer?.cancel();
             AppState.playerState = { volume: 50 };
             successfulArtworkSources.clear();
             audioRevision++;
@@ -4966,6 +5691,7 @@ function initAPIListeners() {
 
             AppState.catalogArtist = null;
             AppState.searchResults = null;
+            AppState.searchQuery = DOM.searchInput.value = '';
             // Clear physical UI text and artwork
             if (DOM.nowPlayingTitle) DOM.nowPlayingTitle.textContent = 'Not Playing';
             if (DOM.nowPlayingArtist) DOM.nowPlayingArtist.textContent = '--';
@@ -5001,7 +5727,13 @@ function initAPIListeners() {
         updateFooterThumbVisibility();
         // Collapse volume slider by default in mini mode, reset when leaving
         if (data.isMini) {
-            document.querySelector('#whats-new[open]')?.close();
+            dismissMixToast();
+            suspendWhatsNew({ pending: true });
+            mixRequest++;
+            document.querySelector('#song-queue[open]')?.close();
+            document.querySelector('#settings-confirm[open]')?.close();
+            if (shortcutSettings?.recording) void window.api.shortcuts.record(null).catch(() => {});
+            document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
             DOM.volumeSlider.classList.add('collapsed');
         } else {
             DOM.volumeSlider.classList.remove('collapsed');
@@ -5020,7 +5752,29 @@ function initAPIListeners() {
     });
 }
 
+let mixToast = null;
+function dismissMixToast() {
+    if (!mixToast) return;
+    clearTimeout(mixToast.timer);
+    mixToast.element.remove();
+    mixToast = null;
+}
+
+function showMixToast(message) {
+    if (document.body.classList.contains('mini-mode')) return;
+    dismissMixToast();
+    const element = document.createElement('div');
+    element.className = 'mix-mode-toast';
+    element.setAttribute('role', 'status');
+    element.textContent = message;
+    const error = document.querySelector('.error-toast');
+    if (error) element.style.bottom = (window.innerHeight - error.getBoundingClientRect().top + 8) + 'px';
+    document.body.appendChild(element);
+    mixToast = { element, timer: setTimeout(dismissMixToast, 4000) };
+}
+
 function showErrorToast(message) {
+    dismissMixToast();
     const toast = document.createElement('div');
     toast.className = 'error-toast';
     toast.textContent = message;

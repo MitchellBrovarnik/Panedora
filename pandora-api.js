@@ -16,6 +16,7 @@ class PandoraAPI {
         this.catalog = new PandoraCatalog(this, () => config.getPlaybackDeviceId());
         this.sessionGeneration = 0;
         this.loginGeneration = 0;
+        this.stationListGeneration = 0;
         this.onSessionExpired = null; // Callback for main process
         this.onVerificationRequired = null;
 
@@ -86,11 +87,13 @@ class PandoraAPI {
         while (true) {
             try {
                 PandoraAPI.assertCurrent(isCurrent);
-                const response = await this._requestInternal(url, endpoint, data, beforeRequest);
+                const response = await this._requestInternal(url, endpoint, data, beforeRequest, options.signal);
                 PandoraAPI.assertCurrent(isCurrent);
                 return response;
             } catch (error) {
                 PandoraAPI.assertCurrent(isCurrent);
+                // A speculative read must never trigger sign-in or a verification window.
+                if (options.background) throw error;
                 if (PandoraAPI.needsVerification(error) && this.onVerificationRequired && !verificationUsed) {
                     verificationUsed = true;
                     let verified;
@@ -121,7 +124,7 @@ class PandoraAPI {
     /**
      * Internal request method to retry without infinite loops
      */
-    async _requestInternal(url, endpoint, data, beforeRequest) {
+    async _requestInternal(url, endpoint, data, beforeRequest, signal) {
         const { net, session } = require('electron');
         const cookies = await session.defaultSession.cookies.get({ url, name: 'csrftoken' });
         // Prefer the most specific cookie if Pandora supplied a scoped token.
@@ -153,7 +156,7 @@ class PandoraAPI {
                 method: 'POST',
                 headers: headers,
                 body: JSON.stringify(data),
-                signal: controller.signal,
+                signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
                 credentials: 'include'
             });
 
@@ -337,23 +340,46 @@ class PandoraAPI {
     }
 
     /**
-     * Get user's stations
+     * Return a complete collection, or null so the caller keeps the last one.
      */
     async getStations() {
+        const session = this.sessionGeneration;
+        const generation = ++this.stationListGeneration;
+        const isCurrent = () => session === this.sessionGeneration && generation === this.stationListGeneration;
+        const pageSize = 250;
+        const stations = new Map();
+        let startIndex = 0;
+        let total = null;
         try {
-            const response = await this.request('/v1/station/getStations', {
-                pageSize: 250,
-                startIndex: 0
-            });
-
-            return response.stations || [];
-        } catch (error) {
-            console.error('[API] Failed to get stations:', error);
-            // If it's an auth error, don't return an empty array, let the UI handle the status
-            if (error.status === 401 || error.errorCode === 1000) {
-                return null;
+            // Bound requests even if Pandora keeps sending full pages without a total.
+            for (let page = 0; page < 100; page++) {
+                const response = await this.request('/v1/station/getStations', { pageSize, startIndex }, { isCurrent });
+                const rows = response?.stations;
+                if (!isCurrent() || !Array.isArray(rows)) return null;
+                if (response.totalStations != null) {
+                    const value = response.totalStations;
+                    const count = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+                    if (!Number.isSafeInteger(count) || count < 0 || (total !== null && count !== total)) return null;
+                    total = count;
+                }
+                const before = stations.size;
+                for (const station of rows) {
+                    if (!station?.stationId) return null;
+                    const id = String(station.stationId);
+                    if (!stations.has(id)) stations.set(id, station);
+                }
+                if (rows.length && stations.size === before) return null;
+                if (total === null ? rows.length < pageSize : stations.size >= total) {
+                    return [...stations.values()];
+                }
+                if (!rows.length) return null;
+                // Offsets count rows, including overlap between pages.
+                startIndex += rows.length;
             }
-            return [];
+            return null;
+        } catch (error) {
+            if (!error?.cancelled) console.error('[API] Failed to get stations:', error?.message || error?.status);
+            return null;
         }
     }
 
@@ -496,7 +522,7 @@ class PandoraAPI {
             /SimStreamViolation/.test(value?.message || '');
     }
 
-    async getPlaylist(stationId, isStationStart = false, startingAtTrackId = null) {
+    async getPlaylist(stationId, isStationStart = false, startingAtTrackId = null, options = {}) {
         try {
             const response = await this.request('/v1/playlist/getFragment', {
                 stationId,
@@ -506,7 +532,7 @@ class PandoraAPI {
                 startingAtTrackId: startingAtTrackId || null,
                 onDemandArtistMessageArtistUidHex: null,
                 onDemandArtistMessageIdHex: null
-            });
+            }, options);
             if (PandoraAPI.isStreamConflict(response)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
             }
@@ -515,7 +541,7 @@ class PandoraAPI {
             if (PandoraAPI.isStreamConflict(error)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
             }
-            console.error('[API] Failed to get playlist:', error.message || error.errorString || error.status);
+            if (!options.background) console.error('[API] Failed to get playlist:', error.message || error.errorString || error.status);
             return { tracks: [], error: 'Failed to load playlist. Please try again.' };
         }
     }

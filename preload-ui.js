@@ -5,6 +5,12 @@
 
 const { contextBridge, ipcRenderer } = require('electron');
 
+// Development builds only. Expand the array to compare the other eligible songs.
+ipcRenderer.on('UI:SHUFFLE_PICK', (_, { phase, picked, candidates }) => {
+    const { recent, rating } = candidates[picked - 1];
+    console.log(`[Smart Shuffle] ${phase} picked #${picked} of ${candidates.length} · recent=${recent} · rating=${rating}`, candidates);
+});
+
 // ============================================================================
 // Exposed API via Context Bridge
 // ============================================================================
@@ -102,8 +108,14 @@ contextBridge.exposeInMainWorld('api', {
         play: () => ipcRenderer.invoke('PLAYER:CMD', { action: 'play' }),
         pause: (position) => ipcRenderer.invoke('PLAYER:CMD', { action: 'pause', value: position }),
         next: (expectedTrack) => ipcRenderer.invoke('PLAYER:CMD', { action: 'next', value: expectedTrack }),
+        prepareMix: expected => ipcRenderer.invoke('PLAYER:PREPARE_MIX', expected),
+        mixBuffer: (id, ready) => { void ipcRenderer.invoke('PLAYER:MIX_BUFFER', id, ready).catch(() => {}); },
+        heard: expected => ipcRenderer.invoke('PLAYER:HEARD', expected).catch(() => null),
+        shuffleHistory: (session, rows) => ipcRenderer.invoke('PLAYER:SHUFFLE_HISTORY', session, rows),
         recoverAudio: (expectedTrack) => ipcRenderer.invoke('PLAYER:RECOVER_AUDIO', expectedTrack),
         prev: (position) => ipcRenderer.invoke('PLAYER:CMD', { action: 'prev', value: position }),
+        prepareReplay: (token, expected) => ipcRenderer.invoke('PLAYER:PREPARE_REPLAY', token, expected),
+        replay: id => ipcRenderer.invoke('PLAYER:REPLAY', id),
         catalogEvent: report => ipcRenderer.invoke('PLAYER:CATALOG_EVENT', report),
         seek: (seconds) => ipcRenderer.invoke('PLAYER:CMD', { action: 'seek', value: seconds }),
         setVolume: (value) => ipcRenderer.invoke('PLAYER:CMD', { action: 'volume', value }),
@@ -125,10 +137,12 @@ contextBridge.exposeInMainWorld('api', {
     content: {
         getStations: () => ipcRenderer.invoke('APP:INIT'),
         playItem: (item) => ipcRenderer.invoke('NAV:PLAY_URI', { uri: `${item.type}:${item.id}`, ...item }),
+        queue: (action, item) => ipcRenderer.invoke('CONTENT:QUEUE', action, item),
         getMix: () => ipcRenderer.invoke('MIX:GET'),
         importMix: () => ipcRenderer.invoke('MIX:IMPORT'),
         saveMix: options => ipcRenderer.invoke('MIX:SAVE', options),
         playShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE'),
+        playLastShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_LAST_SHUFFLE'),
         artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),
         removeStation: (id) => ipcRenderer.invoke('CONTENT:REMOVE_STATION', id),

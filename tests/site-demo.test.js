@@ -22,7 +22,7 @@ async function setup(t, reduced = false) {
     w.matchMedia = () => ({ matches: reduced, addEventListener() {} });
     w.ResizeObserver = class { observe() {} };
     w.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
-    w.HTMLDialogElement.prototype.close = function () { this.open = false; };
+    w.HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new w.Event('close')); };
     w.Element.prototype.getAnimations = () => [];
     const forbiddenCall = () => { forbidden++; throw new Error('The demo must stay local and silent'); };
     w.fetch = forbiddenCall; w.XMLHttpRequest = forbiddenCall; w.WebSocket = forbiddenCall; w.AudioContext = forbiddenCall; w.Audio = forbiddenCall;
@@ -73,7 +73,8 @@ test('sample stations, library filtering, search and reset work without services
     await s.w.api.content.search('Last Train');
     assert.equal(d.querySelectorAll('#search-songs .track-row').length, 1);
     d.querySelector('#search-songs .track-row').click();
-    assert.equal(s.state.stationName, 'Night Drive Radio', 'A song result starts its related sample station');
+    assert.equal(s.state.onDemand, true);
+    assert.equal(s.state.stationId, null);
     assert.equal(s.state.track, 'Last Train', 'The selected song plays, rather than the station’s first song');
     await s.w.api.content.search('no-such-song');
     assert.match(d.getElementById('page-content').textContent, /No sample matches/);
@@ -121,6 +122,120 @@ test('each search result starts that exact sample song once, with mouse or keybo
         assert.equal(s.state.track, title);
         assert.equal(s.state.playbackGeneration, generation + 1, 'A selection must not start playback twice');
     }
+    assert.equal(s.forbidden(), 0);
+});
+
+test('artist browsing, album order, song radio and Reset use the silent sample catalog', async t => {
+    const s = await setup(t), d = s.document;
+    const { content, player } = s.w.api;
+    s.api.renderPage('search');
+    await content.search('Northbound');
+    d.querySelector('#search-artists .card').click();
+    await tick();
+    assert.equal(d.querySelector('.catalog-artist-heading h2').textContent, 'Northbound');
+    assert.equal(d.querySelectorAll('#search-songs .track-row').length, 3);
+    const generation = s.state.playbackGeneration;
+    d.querySelector('#search-albums .card').dispatchEvent(new s.w.KeyboardEvent('keydown',
+        { key: 'Enter', bubbles: true, cancelable: true }));
+    assert.equal(s.state.playbackGeneration, generation + 1);
+    assert.equal(s.state.track, 'After Hours');
+    await player.next();
+    assert.equal(s.state.track, 'City Lights');
+    await player.next();
+    assert.equal(s.state.track, 'Last Train');
+    await player.next();
+    assert.equal(s.state.isPlaying, false);
+    d.getElementById('artist-radio').click();
+    assert.equal(s.state.onDemand, false);
+    assert.equal(s.state.stationName, 'Night Drive Radio');
+    d.getElementById('catalog-back').click();
+    d.querySelectorAll('#search-songs .catalog-radio')[1].click();
+    assert.equal(s.state.isPlaying, true);
+    assert.equal(s.state.onDemand, false);
+    d.querySelectorAll('#search-songs .track-row')[1].click();
+    assert.equal(s.state.onDemand, true);
+    assert.equal(s.state.track, 'City Lights');
+    await player.next();
+    assert.equal(s.state.isPlaying, false);
+    d.querySelector('#search-artists .card').click();
+    d.getElementById('demo-reset').click();
+    await tick();
+    assert.equal(s.app.catalogArtist, null);
+    assert.equal(s.state.onDemand, false);
+    assert.equal(s.state.history.length, 0);
+    assert.equal(s.forbidden(), 0);
+});
+
+test('the sample editor separates Save from play and keeps draft changes local', async t => {
+    const s = await setup(t), d = s.document, content = s.w.api.content;
+    s.api.renderPage('library');
+    async function open() {
+        d.querySelector('#library-shuffle-card .mix-edit').click();
+        await tick();
+        const editor = d.getElementById('mix-editor');
+        assert.equal(editor.open, true);
+        assert.equal(d.getElementById('mix-import').textContent, 'Copy sample mix');
+        return editor;
+    }
+    const generation = s.state.playbackGeneration;
+    const editor = await open();
+    const source = editor.querySelector('select');
+    source.value = 'custom';
+    source.dispatchEvent(new s.w.Event('change'));
+    assert.equal(d.getElementById('mix-tune-field').hidden, false);
+    d.getElementById('mix-tune').value = 'Discovery';
+    d.getElementById('mix-import').click();
+    await tick();
+    assert.equal(editor.querySelectorAll('input:checked').length, 3);
+    assert.equal(d.getElementById('mix-save').disabled, true);
+    const name = editor.querySelector('[aria-label="Mix name"]');
+    name.value = 'Study';
+    name.dispatchEvent(new s.w.Event('input'));
+    d.getElementById('mix-save').click();
+    await tick();
+    assert.equal(s.state.playbackGeneration, generation);
+    assert.equal((await content.getMix()).activePreset, 'Study');
+    assert.equal((await content.getMix()).tuneMode, 'Discovery');
+    await open();
+    assert.equal(d.getElementById('mix-tune').value, 'Discovery');
+    d.getElementById('mix-delete').click();
+    d.getElementById('mix-cancel').click();
+    assert.equal((await content.getMix()).presets.length, 1);
+    await open();
+    d.getElementById('mix-play').click();
+    await tick();
+    assert.equal(s.state.isShuffle, true);
+    const round = [s.state.artist];
+    const preset = { name: 'Space', ids: ['deep-space'] };
+    await content.saveMix({ mode: 'custom', ids: preset.ids, presets: [preset], activePreset: preset.name });
+    for (let i = 0; i < 2; i++) { await s.w.api.player.next(); round.push(s.state.artist); }
+    assert.deepEqual(round.sort(), ['Northbound', 'Paper Skies', 'Stillwater']);
+    await content.playShuffle();
+    assert.equal(s.state.artist, 'Signal Garden');
+    await content.removeStation('deep-space');
+    assert.equal(s.state.isPlaying, false);
+    assert.ok((await content.playShuffle()).error);
+    d.getElementById('demo-reset').click();
+    assert.equal((await content.getMix()).mode, 'pandora');
+    assert.equal((await content.getMix()).presets.length, 0);
+    assert.equal(s.state.isShuffle, false);
+    assert.equal(s.app.stations.length, 6);
+    assert.equal(s.forbidden(), 0);
+});
+
+test('pending search input cannot bring back a cleared query or overwrite Reset', async t => {
+    const s = await setup(t), d = s.document;
+    const input = d.getElementById('search-input');
+    s.api.renderPage('search');
+    for (const value of ['Northbound', '', 'Focus']) {
+        input.value = value;
+        input.dispatchEvent(new s.w.Event('input', { bubbles: true }));
+    }
+    d.getElementById('demo-reset').click();
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(s.app.currentPage, 'home');
+    assert.equal(s.app.searchQuery, '');
+    assert.equal(s.app.searchResults, null);
     assert.equal(s.forbidden(), 0);
 });
 
@@ -215,13 +330,17 @@ test('confirmed station removal immediately updates Library, Home, Search and th
 test('every app theme and effect is available, with silent simulated reactive movement', async t => {
     const s = await setup(t), d = s.document;
     s.api.renderPage('settings');
+    assert.deepEqual([...d.querySelectorAll('[data-category]')].map(button => button.dataset.category),
+        ['appearance', 'accessibility']);
+    assert.equal(d.querySelector('.settings-reset'), null);
     assert.equal(d.querySelectorAll('[data-theme]').length, 10);
     assert.equal(d.querySelectorAll('[data-effect]').length, 10);
     for (const theme of Object.keys(s.api.THEMES)) {
         d.querySelector(`[data-theme="${theme}"]`).click(); await tick();
         assert.equal(s.app.currentTheme, theme);
         assert.equal(d.querySelector(`[data-theme="${theme}"]`).getAttribute('aria-pressed'), 'true');
-        assert.equal(d.querySelector('#legacy-miniplayer-toggle').closest('section').hidden, true);
+        assert.equal(d.querySelector('#legacy-miniplayer-toggle'), null);
+        assert.equal(d.querySelector('#discord-sharing-toggle'), null);
     }
     for (const effect of Object.keys(s.api.BG_EFFECTS)) {
         d.querySelector(`[data-effect="${effect}"]`).click();

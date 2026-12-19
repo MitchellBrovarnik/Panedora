@@ -180,7 +180,7 @@ class PandoraCatalog {
         try {
             reply = await this.playback(paths[action], data, isCurrent);
         } catch (error) {
-            if (action === 'ended' && nextPosition === undefined && error.code === 'SOURCE_ENDED') return;
+            if ((action === 'ended' || action === 'next') && nextPosition === undefined && error.code === 'SOURCE_ENDED') return;
             throw error;
         }
         if (streamViolation(reply?.item)) throw playbackError(reply);

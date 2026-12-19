@@ -60,7 +60,7 @@ app.whenReady().then(async () => {
     console.log('Windows launch minimized passed with both tray options enabled.');
     win.focus(); win.webContents.focus();
     await waitFor(() => win.isFocused(), 'main window keyboard focus');
-    await run("renderPage('settings'); window.shortcutActions = []; window.api.shortcuts.onAction(action => window.shortcutActions.push(action))");
+    await run("renderPage('settings'); document.querySelector('[data-category=shortcuts]').click(); window.shortcutActions = []; window.api.shortcuts.onAction(action => window.shortcutActions.push(action))");
     await waitFor(() => run("!document.querySelector('[data-record-shortcut]').disabled"), 'shortcut settings');
     for (const action of ['toggle', 'next', 'prev']) {
         assert.match(await run(`document.querySelector('[data-default-shortcut="${action}"]').textContent`), /Media.*Default/);
@@ -114,7 +114,7 @@ app.whenReady().then(async () => {
         return setContextMenu.call(this, value);
     };
     try {
-        await run("renderPage('settings'); document.querySelector('.tray-settings').open = true");
+        await run("renderPage('settings'); document.querySelector('[data-category=general]').click()");
         await waitFor(() => run("document.querySelectorAll('#tray-options input').length === 3"), 'tray settings load');
         assert.equal(await run("Array.from(document.querySelectorAll('#tray-options input')).every(input => input.checked)"), true);
         for (const [i, button] of [[0, 'minimize'], [1, 'close']]) {

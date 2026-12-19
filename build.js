@@ -6,6 +6,7 @@ const DIST = path.join(__dirname, 'dist');
 // All files to copy to dist
 const filesToCopy = [
     'main.js',
+    'smart-shuffle.js',
     'system-tray.js',
     'lyrics.js',
     'keyboard-shortcuts.js',
@@ -22,6 +23,8 @@ const filesToCopy = [
     'preload-ui.js',
     'preload-verification.js',
     'listening-history.js',
+    'radio-home.js',
+    'radio-home.css',
     'renderer.js',
     'visualizer.js',
     'loudness-worklet.js',

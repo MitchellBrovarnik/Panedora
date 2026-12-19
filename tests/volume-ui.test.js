@@ -56,10 +56,10 @@ test('Panedora Settings has no volume-memory toggle', t => {
     const s = setup(t);
     s.ui.render('settings');
     const titles = [...s.window.document.querySelectorAll('.section-title')].map(el => el.textContent);
-    assert.deepEqual(titles.slice(0, 3), ['Panedora Settings', 'Accessibility', 'Discord']);
+    assert.deepEqual(titles, ['Appearance', 'General', 'Accessibility', 'Integrations']);
     assert.equal(s.node('remember-volume-toggle'), null);
     assert.equal(s.node('remember-volume-description'), null);
-    assert.equal(s.window.document.querySelector('.settings-section .setting-label').textContent, 'Use legacy miniplayer');
+    assert.equal(s.window.document.querySelector('#settings-general .setting-label').textContent, 'Use legacy miniplayer');
 });
 
 test('the themed after-playback picker saves a selection and restores it if saving fails', async t => {
@@ -74,6 +74,7 @@ test('the themed after-playback picker saves a selection and restores it if savi
     } });
     s.ui.render('settings');
     await tick();
+    s.window.document.querySelector('[data-category="playback"]').click();
     const row = s.node('after-playback-row');
     assert.equal(row.hidden, false);
     const trigger = s.node('after-playback');

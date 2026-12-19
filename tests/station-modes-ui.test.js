@@ -77,6 +77,7 @@ function setup(t, { keyboard = false, updates } = {}) {
         window.api['on' + name] = listener => { events[name] = listener; };
     }
     window.eval(fs.readFileSync(path.join(root, 'components.js'), 'utf8') + '\n' +
+        fs.readFileSync(path.join(root, 'radio-home.js'), 'utf8') + '\n' +
         fs.readFileSync(path.join(root, 'renderer.js'), 'utf8') + `
         document.removeEventListener('DOMContentLoaded', init);
         window.testUI = { state: AppState, syncLyrics, update: updatePlayerUI, render: renderPage, renderStations: renderStationsList,
@@ -502,12 +503,12 @@ test('a preload finishing after the song changes replaces the pending mini cover
     assert.equal(clock.timers.size, 0);
 });
 
-test('What’s new defers in mini mode and behind other dialogs, then reopens from Settings without changing playback', async t => {
+test('What’s new defers in mini mode and behind other dialogs, then shows once without a Settings replay', async t => {
     let shown = 0;
     const s = setup(t, { updates: { whatsNewShown: async () => shown++, releaseNotes: async () => false } });
     const dialog = s.node('whats-new');
     s.events.MiniMode({ isMini: true });
-    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '1.3.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: true } });
     assert.equal(dialog.open, false);
     s.ui.update({ streamPrompt: { id: 1, pending: false } });
     s.events.MiniMode({ isMini: false });
@@ -516,20 +517,154 @@ test('What’s new defers in mini mode and behind other dialogs, then reopens fr
     s.ui.update({ streamPrompt: null });
     s.node('stream-conflict-dialog').dispatchEvent(new s.window.Event('close'));
     assert.equal(dialog.open, true);
-    assert.equal(dialog.querySelector('.release-version').textContent, 'v1.3.0');
-    assert.equal(shown, 1);
-    dialog.close();
-    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '1.3.0', pending: false } });
-    assert.equal(dialog.open, false);
-    s.ui.render('settings');
-    s.node('show-whats-new').click();
-    assert.equal(dialog.open, true);
-    assert.equal(shown, 1);
+    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.0.0');
+    assert.equal(shown, 0);
     dialog.querySelector('.release-notes').click();
     await tick();
     assert.equal(dialog.querySelector('.release-error').hidden, false);
+    dialog.querySelector('.release-done').click();
+    assert.equal(dialog.open, false);
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', whatsNew: { version: '2.0.0', pending: false } });
+    s.ui.render('settings');
+    assert.equal(s.node('show-whats-new'), null);
+    assert.equal(dialog.open, false);
+    assert.equal(shown, 1);
     assert.equal(s.ui.state.playerState.isPlaying, true);
     assert.equal(s.ui.state.currentPage, 'settings');
+});
+
+function upgradeHome(t, savedLayout) {
+    const s = setup(t, { updates: { whatsNewShown: async () => {} } });
+    if (savedLayout) s.window.localStorage.setItem('panedora-home-layout', savedLayout);
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', historyKey: 'listener',
+        whatsNew: { version: '2.0.0', pending: true } });
+    assert.ok(s.node('whats-new').open);
+    return s;
+}
+
+test('Exit preview returns to What’s new without changing playback or the saved layout', t => {
+    const { window, node, ui, events } = upgradeHome(t);
+    const layout = () => window.localStorage.getItem('panedora-home-layout');
+    assert.equal(node('try-new-home').hidden, false);
+    node('try-new-home').click();
+    assert.equal(node('whats-new').open, false);
+    assert.equal(layout(), null);
+    assert.equal(window.document.activeElement, node('exit-home-preview'));
+    events.Collection([{ id: 'station-1', name: 'Fixture Radio' }]);
+    assert.equal(node('radio-home').querySelector('h1').textContent, 'Fixture Radio');
+    node('radio-home').querySelector('.radio-sleeve').click();
+    assert.ok(window.document.querySelector('.radio-player'));
+    node('np-back-btn').click();
+    assert.ok(node('exit-home-preview'));
+    node('exit-home-preview').click();
+    assert.ok(node('home-recent'));
+    assert.equal(node('radio-home'), null);
+    assert.equal(layout(), null);
+    assert.equal(ui.state.playerState.trackToken, 'current');
+    assert.equal(ui.state.playerState.isPlaying, true);
+    assert.equal(node('whats-new').open, true);
+    assert.equal(node('try-new-home').hidden, false);
+});
+
+test('only Got it acknowledges the update after repeated previews and mini mode', t => {
+    let acknowledgements = 0;
+    const { node, events, window } = setup(t, { updates: { whatsNewShown: async () => acknowledgements++ } });
+    const dialog = node('whats-new');
+    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: !acknowledgements } });
+    login();
+    dialog.querySelector('.release-body').scrollTop = 12;
+    for (let i = 0; i < 2; i++) {
+        node('try-new-home').click();
+        dialog.dispatchEvent(new window.Event('close'));
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+        assert.equal(dialog.open, false);
+        node('exit-home-preview').click();
+        assert.equal(dialog.open, true);
+        assert.equal(dialog.querySelector('.release-body').scrollTop, 12);
+    }
+    events.MiniMode({ isMini: true });
+    assert.equal(dialog.open, false);
+    events.MiniMode({ isMini: false });
+    assert.equal(dialog.open, true);
+    assert.equal(acknowledgements, 0);
+    dialog.querySelector('.release-done').click();
+    assert.equal(acknowledgements, 1);
+    assert.equal(dialog.open, false);
+    dialog.dispatchEvent(new window.Event('close'));
+    window.document.dispatchEvent(new window.Event('visibilitychange'));
+    login();
+    assert.equal(dialog.open, false);
+});
+
+test('Escape dismisses menus first and does not exit a preview behind the mini player', async t => {
+    const { window, node, events } = upgradeHome(t);
+    const escape = () => window.document.activeElement.dispatchEvent(
+        new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [] });
+    events.Collection([{ id: 'station-1', name: 'Fixture Radio' }]);
+    node('try-new-home').click();
+    await tick();
+    node('radio-mix').click();
+    assert.equal(node('radio-mix-menu').hidden, false);
+    escape();
+    assert.equal(node('radio-mix-menu').hidden, true);
+    events.MiniMode({ isMini: true });
+    escape();
+    events.MiniMode({ isMini: false });
+    assert.ok(node('exit-home-preview'));
+    assert.equal(node('whats-new').open, false);
+    assert.equal(escape(), false, 'Esc must not cancel the reopened dialog');
+    assert.ok(node('home-recent'));
+    assert.equal(node('whats-new').open, true);
+});
+
+test('preview leaves Classic selected in Settings until the user chooses New Home', t => {
+    const { window, node, ui } = upgradeHome(t, 'classic');
+    node('try-new-home').click();
+    ui.render('settings');
+    assert.equal(node('home-layout').value, 'classic');
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'classic');
+    node('home-layout').click();
+    node('home-layout-menu').querySelector('[value=radio]').click();
+    ui.render('home');
+    assert.ok(node('radio-home'));
+    assert.equal(node('exit-home-preview'), null);
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'radio');
+});
+
+test('choosing Classic again or resetting Appearance ends the temporary preview', async t => {
+    for (const reset of [false, true]) {
+        const { window, node, ui } = upgradeHome(t);
+        window.Element.prototype.getAnimations = () => [];
+        window.visualizer = { stop() {} };
+        node('try-new-home').click();
+        ui.render('settings');
+        if (reset) {
+            node('settings-appearance').querySelector('.settings-reset').click();
+            node('settings-restore').click();
+            await tick();
+        } else {
+            node('home-layout').click();
+            node('home-layout-menu').querySelector('[value=classic]').click();
+        }
+        ui.render('home');
+        assert.ok(node('home-recent'));
+        assert.equal(window.localStorage.getItem('panedora-home-layout'), null);
+    }
+});
+
+test('preview ends at sign-out and never replaces a saved New Home layout', t => {
+    const s = upgradeHome(t);
+    s.node('try-new-home').click();
+    s.events.LoginStatus({ isLoggedIn: false });
+    s.events.LoginStatus({ isLoggedIn: true, historyKey: 'other' });
+    assert.ok(s.node('home-recent'));
+    const saved = upgradeHome(t, 'radio');
+    assert.equal(saved.node('try-new-home').hidden, true);
+    saved.node('try-new-home').click();
+    assert.ok(saved.node('radio-home'));
+    assert.equal(saved.node('exit-home-preview'), null);
+    assert.equal(saved.window.localStorage.getItem('panedora-home-layout'), 'radio');
 });
 
 test('What’s new waits for a minimized window to become visible', t => {
@@ -541,9 +676,10 @@ test('What’s new waits for a minimized window to become visible', t => {
     assert.equal(shown, 0);
     Object.defineProperty(d, 'hidden', { value: false });
     d.dispatchEvent(new s.window.Event('visibilitychange'));
-    assert.equal(shown, 1);
+    assert.equal(shown, 0);
     assert.equal(s.node('whats-new').querySelector('.release-version').textContent, 'Preview');
-    s.node('whats-new').close();
+    s.node('whats-new').querySelector('.release-done').click();
+    assert.equal(shown, 1);
     d.dispatchEvent(new s.window.Event('visibilitychange'));
     assert.equal(s.node('whats-new').open, false);
 });
@@ -1121,12 +1257,19 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
         assert.equal(dialog.open, true);
         assert.equal(source.value, 'custom');
         assert.equal(s.node('mix-delete').disabled, true);
+        assert.equal(s.node('mix-delete').hidden, true);
+        assert.equal(dialog.querySelector('.mix-options input').checked, true);
+        assert.equal(s.node('mix-save').disabled, true, 'legacy station selections need a name on the next save');
 
         picker.value = 'Evening';
         picker.dispatchEvent(new Event('change', { bubbles: true }));
         assert.equal(s.node('mix-delete').disabled, false);
+        assert.equal(s.node('mix-delete').hidden, false);
         s.node('mix-delete').click();
         assert.equal(s.node('mix-delete').disabled, true);
+        assert.equal(s.node('mix-delete').hidden, true);
+        assert.equal(source.value, 'pandora');
+        assert.equal(s.node('mix-save').disabled, false);
 
         source.value = 'pandora';
         source.dispatchEvent(new Event('change', { bubbles: true }));
@@ -1137,6 +1280,308 @@ test('Home and Library can edit a local shuffle without starting playback', asyn
         dialog.dispatchEvent(new Event('close'));
     }
     assert.deepEqual(s.calls, []);
+});
+
+test('new custom mixes need a name and stations, and removing the last mix never needs a new name', async t => {
+    const { window, choose, node } = radioHome(t);
+    let saved = { mode: 'pandora', ids: [], presets: [] };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return true; };
+    const open = async () => {
+        choose('.radio-edit').click();
+        await tick();
+        return choose('.mix-presets input');
+    };
+    const name = await open();
+    const source = choose('#mix-editor select');
+    const actions = disabled => {
+        assert.equal(node('mix-save').disabled, disabled);
+        assert.equal(node('mix-play').disabled, disabled);
+    };
+    actions(false);
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    assert.equal(name.required, true);
+    assert.equal(node('mix-delete').hidden, true);
+    const type = value => {
+        name.value = value;
+        name.dispatchEvent(new window.Event('input'));
+    };
+    actions(true);
+    type('Morning');
+    actions(true);
+    type('   ');
+    node('mix-all').click();
+    actions(true);
+    node('mix-play').click();
+    assert.equal(saved.mode, 'pandora');
+    type('  Morning  ');
+    actions(false);
+    type('');
+    actions(true);
+    type('  Morning  ');
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Morning');
+    assert.equal(saved.presets.length, 1);
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+    assert.equal((await open()).value, 'Morning');
+    node('mix-delete').click();
+    assert.equal(saved.presets.length, 1, 'removal is pending until Save');
+    actions(false);
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.mode, 'pandora');
+    assert.equal(saved.presets.length, 0);
+});
+
+test('renaming replaces the selected mix and keeps its chosen Home shortcut', async t => {
+    const { window, choose, node } = radioHome(t);
+    const ids = ['station-1'];
+    const presets = ['Morning', 'B', 'C', 'D', 'E'].map((name, index) => ({ name, ids: ['station-' + (index + 1)] }));
+    let saved = { mode: 'custom', ids, activePreset: 'Morning', presets };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return true; };
+    await window.RadioHome.refreshMix();
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value=choose]').click();
+    const shortcuts = node('mix-shortcuts');
+    for (const box of shortcuts.querySelectorAll('input:checked')) box.click();
+    shortcuts.querySelector('[value=Morning]').click();
+    shortcuts.querySelector('.save').click();
+    shortcuts.dispatchEvent(new window.Event('close'));
+    choose('.radio-edit').click();
+    await tick();
+    const field = choose('.mix-presets input');
+    field.value = ' b ';
+    field.dispatchEvent(new window.Event('input'));
+    assert.equal(node('mix-save').disabled, true);
+    assert.match(choose('#mix-editor [role=status]').textContent, /name is taken/);
+    field.value = '  Commute  ';
+    field.dispatchEvent(new window.Event('input'));
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Commute');
+    assert.equal(saved.renamedFrom, 'Morning');
+    assert.deepEqual(saved.presets.map(p => p.name), ['B', 'C', 'D', 'E', 'Commute']);
+    assert.ok(choose('#radio-mix-menu [value="preset:Commute"]'));
+    assert.equal(choose('#radio-mix-menu [value="preset:E"]'), null);
+});
+
+test('New mix rejects reordered duplicates but allows different modes or smart preferences', async t => {
+    const { window, choose, node } = radioHome(t);
+    const original = { name: 'Focus', ids: ['station-2', 'station-1'], smart: { preload: false } };
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [original] });
+    choose('.radio-edit').click();
+    await tick();
+    const source = choose('#mix-editor select');
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    choose('.mix-presets input').value = 'Second';
+    choose('.mix-options input[value="station-1"]').click();
+    choose('.mix-options input[value="station-2"]').click();
+    assert.equal(node('mix-save').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    assert.match(choose('#mix-editor [role=status]').textContent, /already saved as “Focus”/i);
+    for (const id of ['mix-preload', 'mix-unrated', 'mix-recent']) {
+        node(id).click();
+        assert.equal(node('mix-save').disabled, false);
+        node(id).click();
+        assert.equal(node('mix-save').disabled, true);
+    }
+    node('mix-tune').value = 'Discovery';
+    node('mix-tune').dispatchEvent(new window.Event('change'));
+    assert.equal(node('mix-play').disabled, false);
+});
+
+test('Custom Local explains the mode fallback and restores tuning per preset on Home and Library', async t => {
+    const { window, events, node, ui } = setup(t);
+    const station = { id: 'station-1', stationId: 'station-1', name: 'First Radio' };
+    const ids = [station.id];
+    let saved = { mode: 'pandora', ids: [], presets: [
+        { name: 'Original', ids }, { name: 'Fresh', ids, tuneMode: 'Discovery' }
+    ] };
+    let starts = 0;
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = draft; return true; };
+    window.api.content.playShuffle = async () => { starts++; };
+    const choose = (select, value) => {
+        select.value = value;
+        select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    };
+    const open = async page => {
+        ui.render(page);
+        window.document.querySelector('.mix-edit').click();
+        await tick();
+        return node('mix-editor');
+    };
+    events.LoginStatus({ isLoggedIn: true, premium: true });
+    events.Collection([{ id: 'shuffle', isShuffle: true, name: 'Shuffle', lastPlayed: '2026-01-01T00:00:00Z' }, station]);
+    const editor = await open('library');
+    assert.equal(node('mix-tune-field').hidden, true);
+    choose(editor.querySelector('[aria-label="Shuffle source"]'), 'custom');
+    assert.equal(node('mix-tune-field').hidden, false);
+    assert.equal(node('mix-mode-help').hidden, false);
+    assert.match(node('mix-mode-help').textContent, /doesn’t offer.*My Station/);
+    const picker = editor.querySelector('[aria-label="Saved mixes"]');
+    const tune = node('mix-tune');
+    assert.deepEqual(Array.from(tune.options, o => o.textContent),
+        ['My Station', 'Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax']);
+    choose(picker, 'Fresh');
+    assert.equal(tune.value, 'Discovery');
+    choose(picker, 'Original');
+    assert.equal(tune.value, '');
+    choose(tune, 'Deep Cuts');
+    assert.equal(editor.querySelector('.mix-smart summary span').textContent, 'Off');
+    const smart = editor.querySelector('.mix-smart');
+    assert.equal(smart.open, false);
+    smart.querySelector('summary').click();
+    assert.equal(smart.open, true);
+    for (const [id, name, scope, explanation] of [
+        ['mix-recent', 'Avoid recent repeats', 'This session', /12 hours/],
+        ['mix-unrated', 'Prefer unthumbed songs', 'Per station', /unrated.*thumbed up.*still play/i],
+        ['mix-preload', 'Preload next station', 'Experimental', /buffers.*skips.*transitions/i]
+    ]) {
+        const box = node(id);
+        const label = box.closest('label');
+        const help = label.querySelector('.mix-help');
+        assert.equal(node(box.getAttribute('aria-labelledby')).textContent, name);
+        assert.equal(label.querySelector('small').textContent, scope);
+        assert.match(help.textContent, explanation);
+        assert.doesNotMatch(help.textContent, /favorites/i);
+        assert.deepEqual(box.getAttribute('aria-describedby').split(' ').map(node), [label.querySelector('small'), help]);
+        help.click();
+        assert.equal(box.checked, true);
+        assert.equal(smart.querySelector('summary span').textContent, '1 on');
+        help.click();
+        assert.equal(box.checked, false);
+    }
+    node('mix-recent').click();
+    node('mix-preload').click();
+    assert.equal(editor.querySelector('.mix-smart summary span').textContent, '2 on');
+    node('mix-save').click();
+    await tick();
+    assert.equal(starts, 0);
+    assert.equal(saved.tuneMode, 'Deep Cuts');
+    assert.deepEqual(structuredClone(saved.smart), { avoidRecent: true, preload: true });
+    assert.equal(saved.presets.find(item => item.name === 'Fresh').smart, undefined);
+    assert.equal(saved.presets.find(item => item.name === 'Fresh').tuneMode, 'Discovery');
+    editor.dispatchEvent(new window.Event('close'));
+    const reopened = await open('home');
+    assert.equal(node('mix-tune').value, 'Deep Cuts');
+    assert.equal(node('mix-preload').checked, true);
+    choose(reopened.querySelector('[aria-label="Saved mixes"]'), '');
+    assert.equal(node('mix-tune').value, '');
+    assert.equal(node('mix-preload').checked, false);
+    node('mix-unrated').click();
+    node('mix-all').click();
+    choose(node('mix-tune'), 'Newly Released');
+    const name = reopened.querySelector('[aria-label="Mix name"]');
+    name.value = 'Releases';
+    name.dispatchEvent(new window.Event('input'));
+    node('mix-play').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Releases');
+    assert.equal(saved.tuneMode, 'Newly Released');
+    assert.deepEqual(structuredClone(saved.smart), { preferUnrated: true });
+    assert.equal(starts, 1);
+    reopened.dispatchEvent(new window.Event('close'));
+    events.LoginStatus({ isLoggedIn: true, premium: false });
+    events.Collection([{ id: 'shuffle', isShuffle: true, name: 'Shuffle', lastPlayed: '2026-01-01T00:00:00Z' }, station]);
+    await open('library');
+    assert.equal(node('mix-tune').querySelector('[value="Artist Only"]'), null);
+    for (const mode of ['Energy Boost', 'Relax']) {
+        choose(node('mix-tune'), mode);
+        assert.equal(node('mix-tune').value, mode);
+        assert.match(node('mix-mode-help').textContent, /My Station/);
+    }
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+
+    // Editing an existing mix while Premium is unavailable must not erase
+    // the saved preference, or offer Artist Only as a new selection.
+    const preset = { name: 'Artists', ids, tuneMode: 'Artist Only' };
+    saved = { mode: 'custom', ids, activePreset: preset.name, tuneMode: preset.tuneMode, presets: [preset] };
+    const limited = await open('library');
+    assert.equal(node('mix-tune').value, 'Artist Only');
+    assert.ok(node('mix-tune').selectedOptions[0].disabled);
+    assert.match(node('mix-mode-help').textContent, /Premium/);
+    node('mix-recent').click();
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.tuneMode, 'Artist Only');
+    assert.equal(saved.presets[0].tuneMode, 'Artist Only');
+    assert.equal(saved.smart.avoidRecent, true);
+    limited.dispatchEvent(new window.Event('close'));
+    await open('library');
+    choose(node('mix-tune'), '');
+    node('mix-save').click();
+    await tick();
+    assert.equal(saved.presets[0].tuneMode, undefined, 'explicitly selecting My Station still works');
+});
+
+test('switching mixes on New Home carries the tune and distinguishes a saved change from current playback', async t => {
+    const { window, ui, choose, node } = radioHome(t);
+    await tick();
+    const ids = ['station-1'];
+    let saved = { mode: 'pandora', ids: [], presets: [{ name: 'Weekly', ids, tuneMode: 'Crowd Faves', smart: { preferUnrated: true } }] };
+    window.api.content.getMix = async () => saved;
+    window.api.content.saveMix = async draft => { saved = draft; return true; };
+    await window.RadioHome.refreshMix();
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value="preset:Weekly"]').click();
+    await tick();
+    assert.equal(saved.tuneMode, 'Crowd Faves');
+    assert.equal(saved.smart.preferUnrated, true);
+    assert.match(choose('.radio-choose small').textContent, /Crowd Faves/);
+    const mix = { name: 'Weekly', ids, all: false };
+    ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Discovery' } });
+    assert.equal(choose('.radio-play-mix').title, 'Play Weekly');
+    ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Crowd Faves' } });
+    assert.equal(choose('.radio-play-mix').title, 'Play Weekly');
+    ui.update({ isShuffle: true, shuffleMix: { ...mix, tuneMode: 'Crowd Faves', smart: saved.smart } });
+    assert.equal(choose('.radio-play-mix').title, 'New local mix');
+});
+
+test('the last station in a large library is available in the filter and mix editor', async t => {
+    const s = setup(t);
+    const stations = Array.from({ length: 264 }, (_, i) => ({
+        id: String(i + 1), stationId: String(i + 1), name: 'Station ' + (i + 1)
+    }));
+    s.window.api.content.getMix = async () => ({ mode: 'custom', ids: ['264'] });
+    s.events.Collection(stations);
+    s.ui.state.libraryFilter = 'Station 264';
+    s.ui.render('library');
+    const cards = s.node('library-cards').querySelectorAll('.card');
+    assert.equal(cards.length, 1);
+    assert.equal(cards[0].dataset.id, '264');
+    s.ui.state.libraryFilter = '';
+    s.ui.render('library');
+    s.window.document.querySelector('.mix-edit').click();
+    await tick();
+    const dialog = s.node('mix-editor');
+    assert.equal(dialog.querySelectorAll('.mix-options input[type="checkbox"]').length, 264);
+    assert.equal(dialog.querySelector('input:checked').value, '264');
+});
+
+test('a collection refresh leaves the list of editable mix stations tied to the open dialog', async t => {
+    const s = setup(t);
+    const preset = { name: 'Study', ids: ['first', 'second', 'returning'] };
+    s.window.api.content.getMix = async () => ({
+        mode: 'custom', ids: preset.ids, presets: [preset], activePreset: preset.name
+    });
+    let draft;
+    s.window.api.content.saveMix = async options => { draft = options; return true; };
+    const stations = ['first', 'second', 'returning'].map(id => ({ id, stationId: id, name: id }));
+    s.events.Collection(stations.slice(0, 2));
+    s.ui.render('library');
+    s.window.document.querySelector('.mix-edit').click();
+    await tick();
+    s.node('mix-editor').querySelector('input[value="second"]').click();
+    s.events.Collection(stations);
+    s.node('mix-save').click();
+    await tick();
+    assert.deepEqual(Array.from(draft.ids), ['first']);
+    assert.deepEqual(Array.from(draft.presets[0].editableIds), ['first', 'second']);
 });
 
 test('the editor opens a legacy local-all mix as Custom with all eligible stations selected', async t => {
@@ -1158,6 +1603,10 @@ test('the editor opens a legacy local-all mix as Custom with all eligible statio
     assert.deepEqual(Array.from(source.options, option => option.value), ['pandora', 'custom']);
     assert.equal(source.value, 'custom');
     assert.equal(dialog.querySelectorAll('input[type="checkbox"]:checked').length, 1);
+    const name = dialog.querySelector('[aria-label="Mix name"]');
+    assert.equal(s.node('mix-save').disabled, true);
+    name.value = 'Everything';
+    name.dispatchEvent(new s.window.Event('input'));
     s.node('mix-save').click();
     await tick();
     assert.deepEqual(s.calls, [['custom', 'station-1']]);
@@ -1475,4 +1924,807 @@ test('untimed lyrics are labeled, escaped and readable without highlighting', as
     assert.equal(content.querySelector('.lyrics-plain').textContent, 'Text <br>\nMore text');
     assert.equal(content.querySelector('br'), null);
     assert.equal(content.querySelector('.active'), null);
+});
+
+function radioHome(t) {
+    const s = setup(t);
+    const { window, ui, events } = s;
+    const stations = Array.from({ length: 12 }, (_, i) => ({
+        id: 'station-' + i, stationId: 'station-' + i, name: 'Station ' + i, image: 'https://fixture.invalid/' + i
+    }));
+    const choose = selector => window.document.querySelector(selector);
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [{ name: 'Focus', ids: ['station-1'] }] });
+    window.api.content.queue = async (action, item) => { if (action !== 'get') s.calls.push([action, item.id]); };
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'first' });
+    events.Collection(stations);
+    assert.ok(s.node('home-recent'));
+    ui.render('settings');
+    s.node('home-layout').click();
+    choose('#home-layout-menu [value=radio]').click();
+    ui.render('home');
+    return { ...s, choose, stations };
+}
+
+test('idle New Home features the last heard mix without starting playback or changing the picker', async t => {
+    const { window, ui, choose } = radioHome(t);
+    const ids = ['station-1', 'station-2', 'station-3', 'station-4'];
+    const lastShuffle = { mode: 'custom', activePreset: 'Evening', ids };
+    const content = window.api.content;
+    let plays = 0;
+    content.getMix = async () => ({ mode: 'pandora', ids: [], presets: [{ name: 'Evening', ids }], lastShuffle });
+    content.playLastShuffle = async () => { plays++; };
+    ui.state.playerState = {};
+    await window.RadioHome.refreshMix();
+    assert.equal(choose('.radio-feature h1').textContent, 'Shuffle Stations');
+    assert.equal(choose('.radio-feature .radio-badge').textContent, 'Evening');
+    assert.equal(choose('.radio-live span').textContent, 'Last mix');
+    assert.equal(choose('.radio-action').textContent.trim(), 'Play mix');
+    assert.equal(choose('.radio-play-mix').title, 'Play Pandora Shuffle');
+    assert.equal(choose('.radio-cover').querySelectorAll('img').length, 4);
+    assert.equal(choose('.radio-feature .radio-pin'), null);
+    assert.equal(ui.state.playerState.isShuffle, undefined);
+    assert.equal(plays, 0);
+    choose('.radio-action').click();
+    choose('.radio-sleeve').click();
+    assert.equal(plays, 1);
+    await tick();
+    choose('.radio-sleeve').click();
+    assert.equal(plays, 2);
+    ui.update({ stationId: 'station-1', isShuffle: true, shuffleMix: { name: 'Evening', ids, all: false }, isPlaying: true });
+    assert.equal(choose('.radio-action').textContent.trim(), 'Open player');
+    assert.equal(choose('.radio-live span').textContent, 'On air');
+    ui.update({ stationId: 'station-2', isShuffle: false, shuffleMix: null, isPlaying: false });
+    assert.equal(choose('.radio-feature h1').textContent, 'Station 2');
+    assert.equal(choose('.radio-live span').textContent, 'Paused');
+});
+
+test('idle Home falls back for unavailable members and supports Pandora Shuffle without local artwork', async t => {
+    const { window, ui, choose } = radioHome(t);
+    ui.state.playerState = {};
+    const settings = { mode: 'pandora', ids: [], lastShuffle: { mode: 'custom', ids: ['gone'], activePreset: 'Old' } };
+    window.api.content.getMix = async () => settings;
+    await window.RadioHome.refreshMix();
+    assert.equal(choose('.radio-action').textContent.trim(), 'Play station');
+    settings.lastShuffle = { mode: 'pandora', ids: [] };
+    await window.RadioHome.refreshMix();
+    assert.equal(choose('.radio-badge').textContent, 'Pandora Shuffle');
+    assert.equal(choose('.radio-action').textContent.trim(), 'Play mix');
+    assert.ok(choose('.radio-cover svg'));
+});
+
+test('Home layout offers Classic by default and recognizes an existing New Home (Beta) preference', t => {
+    const { ui, window, node } = setup(t);
+    ui.render('settings');
+    const label = () => node('home-layout').textContent.trim();
+    assert.equal(label(), 'Classic');
+    assert.deepEqual([...node('home-layout-menu').querySelectorAll('[role=option]')].map(el => el.textContent.trim()),
+        ['Classic', 'New Home (Beta)']);
+    window.localStorage.setItem('panedora-home-layout', 'radio');
+    ui.render('settings');
+    assert.equal(label(), 'New Home (Beta)');
+    assert.equal(node('home-layout').getAttribute('aria-label'), 'Home layout, New Home (Beta)');
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'radio');
+});
+
+test('New Home keeps the sleeve and tuning menu on pause and opens the windowed player without toggling playback', async t => {
+    const { ui, choose, node, calls, window } = radioHome(t);
+    await tick();
+    const sleeve = choose('.radio-sleeve');
+    assert.ok(sleeve);
+    assert.equal(choose('.radio-action').textContent.trim(), 'Open player');
+    node('np-mode-select').click();
+    ui.update({ isPlaying: false });
+    assert.equal(choose('.radio-sleeve'), sleeve);
+    assert.equal(node('np-mode-menu').hidden, false);
+    assert.equal(choose('.radio-live span').textContent, 'Paused');
+    const count = calls.length;
+    sleeve.click();
+    assert.ok(choose('.radio-player'));
+    assert.doesNotMatch(choose('.np-toolbar').textContent, /now playing/i);
+    assert.equal(ui.state.playerState.isPlaying, false);
+    assert.equal(calls.slice(count).some(([action]) => action === 'play'), false);
+    node('np-back-btn').click();
+    assert.ok(node('radio-home'));
+    ui.render('settings');
+    node('home-layout').click();
+    choose('#home-layout-menu [value=classic]').click();
+    ui.render('home');
+    assert.ok(node('home-recent'));
+    assert.equal(window.localStorage.getItem('panedora-home-layout'), 'classic');
+});
+
+test('New Home limits Jump back in, isolates pins by account and preserves player history with Play again off', async t => {
+    const { ui, choose, node, events, window, calls } = radioHome(t);
+    const many = selector => window.document.querySelectorAll(selector);
+    const history = Array.from({ length: 20 }, (_, i) => ({ songTitle: 'Last ' + i, trackToken: 't' + i, catalogId: 'TR:' + i }));
+    ui.update({ history: history.concat({ trackToken: 'current', catalogId: 'TR:44' }) });
+    assert.equal(many('.radio-tile').length, 8);
+    assert.equal(many('.radio-song').length, 4);
+    choose('.radio-song .queue-add').click();
+    assert.deepEqual(calls.at(-1), ['add', 'TR:19']);
+    many('.radio-tile .radio-pin')[2].click();
+    assert.equal(choose('.radio-tile').dataset.id, 'station-3');
+    ui.render('settings');
+    node('home-history').click();
+    ui.render('home');
+    assert.equal(many('.radio-tile').length, 8);
+    assert.equal(choose('.radio-recent').hidden, true);
+    choose('.radio-sleeve').click();
+    assert.equal(many('.np-history .history-item').length, 20);
+    assert.equal(many('.np-history .queue-add').length, 20);
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    assert.equal(choose('.radio-tile').dataset.id, 'station-0');
+    assert.equal(node('queue-button'), null);
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'first' });
+    assert.equal(choose('.radio-tile').dataset.id, 'station-3');
+});
+
+test('Library keeps every pin after Shuffle while Jump back in shows only the eight newest eligible pins', t => {
+    const { ui, choose, node, window, stations } = radioHome(t);
+    const ids = selector => [...window.document.querySelectorAll(selector)].map(card => Number(card.dataset.id.split('-')[1]));
+    const library = () => ids('#library-cards .card[data-id]');
+    const pin = i => choose(`#library-cards [data-id="station-${i}"] .radio-pin`);
+    ui.render('library');
+    const filter = node('library-filter');
+    for (let i = 2; i <= 11; i++) pin(i).click();
+    assert.equal(node('library-cards').firstElementChild.id, 'library-shuffle-card');
+    assert.deepEqual(library(), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1]);
+    assert.equal(node('library-cards').querySelectorAll('.radio-pin[aria-pressed=true]').length, 10);
+    const newest = pin(11);
+    newest.focus();
+    newest.click();
+    assert.deepEqual(library(), [10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 11]);
+    assert.equal(window.document.activeElement, newest);
+    newest.click();
+    assert.equal(node('library-filter'), filter);
+    assert.deepEqual(ui.state.stations.map(s => s.id), stations.map(s => s.id));
+
+    ui.render('home');
+    assert.deepEqual(ids('.radio-tile'), [11, 10, 9, 8, 7, 6, 5, 4]);
+    ui.update({ stationId: 'station-10', stationName: 'Station 10' });
+    assert.deepEqual(ids('.radio-tile'), [11, 9, 8, 7, 6, 5, 4, 3]);
+    choose('.radio-tile .radio-pin').click();
+    assert.deepEqual(ids('.radio-tile'), [9, 8, 7, 6, 5, 4, 3, 2]);
+    ui.render('library');
+    assert.deepEqual(library(), [10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 11]);
+});
+
+test('Library respects filters, account-specific pins and the Classic alphabetical order', t => {
+    const { ui, choose, events, node, window } = radioHome(t);
+    const names = () => [...node('library-cards').querySelectorAll('.card[data-id] .card-title')].map(el => el.textContent);
+    ui.render('library');
+    const alphabetical = names();
+    choose('[data-id="station-9"] .radio-pin').click();
+    ui.state.libraryFilter = 'Station 1';
+    ui.render('library');
+    assert.equal(node('library-shuffle-card'), null);
+    const toggle = choose('#library-cards [data-id="station-11"] .radio-pin');
+    toggle.click();
+    assert.deepEqual(names(), ['Station 11', 'Station 1', 'Station 10']);
+    assert.equal(node('library-filter').value, 'Station 1');
+    toggle.click();
+    assert.deepEqual(names(), ['Station 1', 'Station 10', 'Station 11']);
+    ui.state.libraryFilter = '';
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    ui.render('library');
+    assert.deepEqual(names(), alphabetical);
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'first' });
+    ui.render('library');
+    assert.equal(names()[0], 'Station 9');
+    window.localStorage.setItem('panedora-home-layout', 'classic');
+    ui.render('library');
+    assert.deepEqual(names(), alphabetical);
+    assert.equal(choose('#library-cards .radio-pin'), null);
+});
+
+test('clearing Search removes queue buttons and ignores delayed results', t => {
+    const { ui, window, events, node, choose } = radioHome(t);
+    ui.render('search');
+    const type = value => {
+        node('search-input').value = value;
+        node('search-input').dispatchEvent(new window.Event('input'));
+    };
+    const results = { query: 'rain', onDemand: true, songs: [{ id: 'TR:4', title: 'Rain', artist: 'Test' }] };
+    type('rain');
+    events.SearchResults(results);
+    assert.ok(choose('#search-songs .queue-add'));
+    type('');
+    assert.equal(node('search-songs'), null);
+    events.SearchResults(results);
+    assert.equal(ui.state.searchResults, null);
+    type('wind');
+    events.SearchResults(results);
+    assert.equal(node('search-songs'), null);
+    events.SearchResults({ ...results, query: 'wind' });
+    assert.ok(node('search-songs'));
+    type('w');
+    assert.equal(node('search-songs'), null);
+});
+
+test('a rejected search leaves a usable input and an error instead of an endless spinner', async t => {
+    const { ui, window, node, choose } = radioHome(t);
+    window.api.content.search = async () => { throw new Error('Unavailable'); };
+    ui.render('search');
+    const field = node('search-input');
+    field.focus();
+    field.value = 'rain';
+    field.dispatchEvent(new window.Event('input'));
+    assert.ok(choose('.loading-spinner'));
+    await new Promise(resolve => window.setTimeout(resolve, 350));
+    assert.match(choose('.empty-state').textContent, /Search unavailable/);
+    assert.equal(window.document.activeElement, field);
+});
+
+test('signing out clears Search and cancels an unsent query across accounts', async t => {
+    const { ui, window, events, node } = radioHome(t);
+    const queries = [];
+    window.api.content.search = async query => queries.push(query);
+    ui.render('search');
+    node('search-input').value = 'private';
+    node('search-input').dispatchEvent(new window.Event('input'));
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'second' });
+    await new Promise(resolve => window.setTimeout(resolve, 350));
+    assert.deepEqual(queries, []);
+    assert.equal(node('search-input').value, '');
+    assert.equal(ui.state.searchQuery, '');
+});
+
+test('late station modes and an unchanged collection leave the Shuffle picker open', async t => {
+    const { ui, node, window, events, stations } = radioHome(t);
+    await tick();
+    ui.update({ stationModes: { status: 'loading' } });
+    node('radio-mix').click();
+    const option = window.document.activeElement;
+    assert.equal(option.value, 'pandora');
+    ui.update({ stationModes: modes() });
+    assert.equal(node('radio-mix-menu').hidden, false, 'Tune must not take focus from Shuffle');
+    events.Collection(stations.map(station => ({ ...station })));
+    assert.equal(node('radio-mix-menu').hidden, false);
+    assert.equal(window.document.activeElement, option);
+});
+
+test('switching to a saved mix ignores stations no longer in the collection', async t => {
+    const { choose, node, window } = radioHome(t);
+    const ids = ['station-1', ...Array.from({ length: 15 }, (_, i) => 'removed-' + i)];
+    let saved = { mode: 'pandora', ids: [], presets: [{ name: 'Focus', ids }] };
+    window.api.content.getMix = async () => saved;
+    window.api.content.saveMix = async choice => { saved = choice; return true; };
+    await window.RadioHome.refreshMix();
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value="preset:Focus"]').click();
+    await tick();
+    assert.deepEqual(Array.from(saved.ids), ['station-1']);
+    assert.equal(saved.activePreset, 'Focus');
+});
+
+test('a pending Library filter never replaces another view or steals focus after a refresh', async t => {
+    const { window, ui, events, node, stations } = radioHome(t);
+    ui.render('library');
+    const type = text => {
+        const input = node('library-filter');
+        input.focus();
+        input.value = text;
+        input.dispatchEvent(new window.Event('input'));
+    };
+    type('Station 2');
+    events.Collection(stations);
+    assert.equal(node('library-filter').value, 'Station 2');
+    type('Station 3');
+    ui.render('home');
+    const sleeve = window.document.querySelector('.radio-sleeve');
+    sleeve.focus();
+    await new Promise(resolve => window.setTimeout(resolve, 200));
+    assert.equal(node('library-filter'), null);
+    assert.equal(window.document.activeElement, sleeve);
+    ui.render('library');
+    assert.equal(node('library-filter').value, 'Station 3');
+});
+
+test('New Home mix selector saves for the next shuffle and the editor filters without dropping other selections', async t => {
+    const { ui, choose, node, window, calls } = radioHome(t);
+    await tick();
+    let saved;
+    window.api.content.saveMix = async value => { saved = value; return true; };
+    window.api.content.getMix = async () => saved;
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value="preset:Focus"]').click();
+    await tick();
+    assert.equal(saved.activePreset, 'Focus');
+    assert.equal(node('radio-mix').value, 'preset:Focus');
+    assert.equal(calls.some(([kind]) => kind === 'play'), false);
+    choose('.radio-edit').click();
+    await tick();
+    assert.equal(choose('.mix-presets select').value, 'Focus');
+    assert.ok(choose('.mix-options img'));
+    node('mix-filter').value = 'Station 3';
+    node('mix-filter').dispatchEvent(new window.Event('input'));
+    node('mix-all').click();
+    assert.equal(window.document.querySelectorAll('.mix-options input:checked').length, 2);
+    ui.update({ isShuffle: true, shuffleMix: { name: 'Focus', ids: ['station-1'], all: false } });
+    assert.equal(choose('.radio-feature h1').textContent, 'Shuffle Stations');
+    assert.equal(node('np-station-tuning').hidden, true);
+    assert.equal(choose('.radio-play-mix').title, 'New local mix');
+});
+
+test('the Premium Search queue button never activates the parent song or starts radio', t => {
+    const { choose, ui, calls, window } = radioHome(t);
+    window.api.content.playItem = async () => { calls.push(['play']); };
+    ui.state.searchResults = { onDemand: true, songs: [{ id: 'TR:41', title: 'Thunder', artist: 'Imagine Dragons' }] };
+    ui.render('search');
+    choose('.track-row .queue-add').click();
+    assert.deepEqual(calls.at(-1), ['add', 'TR:41']);
+    ui.update({ queue: [{ id: 'TR:41', title: 'Thunder' }] });
+    assert.equal(choose('.queue-add').getAttribute('aria-pressed'), 'true');
+    choose('#queue-button').click();
+    assert.match(choose('#song-queue ol').textContent, /Thunder/);
+});
+
+test('New Home uses the editor’s legacy preset matching, preserves unnamed mixes and retries failed reads', async t => {
+    const { window, choose, node, ui } = radioHome(t);
+    const settings = { mode: 'custom', ids: ['station-1'], presets: [{ name: 'Focus', ids: ['station-1'] }] };
+    window.api.content.getMix = async () => settings;
+    await window.RadioHome.refreshMix();
+    assert.equal(node('radio-mix').value, 'preset:Focus');
+    ui.update({ isShuffle: true, shuffleMix: { ids: settings.ids, all: false } });
+    assert.equal(choose('.radio-badge').textContent, 'Focus');
+    assert.equal(choose('.radio-play-mix').title, 'New local mix');
+    window.api.content.getMix = async () => null;
+    await window.RadioHome.refreshMix();
+    assert.equal(node('radio-mix'), null);
+    window.api.content.getMix = async () => ({ ...settings, activePreset: null });
+    choose('.radio-source button').click();
+    await tick();
+    assert.equal(node('radio-mix').value, 'custom');
+});
+
+test('manual edits cancel pending imports and Save and play submits once', async t => {
+    const { window, choose, node } = radioHome(t);
+    let release, finish;
+    let saves = 0, starts = 0;
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: ['station-1'] });
+    window.api.content.importMix = () => new Promise(resolve => { release = resolve; });
+    window.api.content.saveMix = () => new Promise(resolve => { saves++; finish = resolve; });
+    window.api.content.playShuffle = async () => { starts++; };
+    choose('.radio-edit').click();
+    await tick();
+    node('mix-import').click();
+    node('mix-none').click();
+    release(['station-2']);
+    await tick();
+    assert.equal(choose('.mix-options input:checked'), null);
+    node('mix-import').click();
+    const name = choose('.mix-presets input');
+    name.value = 'Copied';
+    name.dispatchEvent(new window.Event('input'));
+    assert.equal(node('mix-save').disabled, true);
+    release(['station-2']);
+    await tick();
+    assert.equal(choose('.mix-options input:checked').value, 'station-2');
+    assert.equal(node('mix-save').disabled, false);
+    node('mix-all').click();
+    node('mix-play').click();
+    node('mix-play').click();
+    assert.equal(saves, 1);
+    finish(true);
+    await tick();
+    assert.equal(starts, 1);
+});
+
+test('pending editors cannot open for another account and dialogs never cover the mini-player', async t => {
+    const { window, choose, events, node, stations } = radioHome(t);
+    let release;
+    const read = window.api.content.getMix;
+    window.api.content.getMix = () => new Promise(resolve => { release = resolve; });
+    choose('.radio-edit').click();
+    window.api.content.getMix = read;
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'second' });
+    events.Collection(stations);
+    release({ mode: 'custom', ids: ['station-1'] });
+    await tick();
+    assert.equal(choose('#mix-editor[open]'), null);
+    node('queue-button').click();
+    events.MiniMode({ isMini: true, legacy: false });
+    assert.equal(choose('dialog[open]'), null);
+    events.MiniMode({ isMini: false });
+    choose('.radio-edit').click();
+    await tick();
+    assert.ok(choose('#mix-editor[open]'));
+    events.MiniMode({ isMini: true, legacy: true });
+    assert.equal(choose('dialog[open]'), null);
+});
+
+test('a stale login queue snapshot never undoes an edit received from the player', async t => {
+    const { window, ui, node, choose } = radioHome(t);
+    let release;
+    window.api.content.queue = () => new Promise(resolve => { release = resolve; });
+    const login = window.SongQueue.login({ isLoggedIn: true, premium: true });
+    ui.update({ queue: [{ id: 'TR:91', title: 'New song', artist: 'Artist' }] });
+    release({ queue: [] });
+    await login;
+    node('queue-button').click();
+    assert.match(choose('#song-queue ol').textContent, /New song/);
+});
+function settingsPage(t, { premium = true, tray, afterPlayback } = {}) {
+    const s = setup(t, { keyboard: true });
+    const { events, window, ui, node } = s;
+    const { document, api } = window;
+    const choose = selector => document.querySelector(selector);
+    const category = id => choose(`[data-category="${id}"]`);
+    const visible = () => [...document.querySelectorAll('.settings-section:not([hidden])')].map(el => el.id);
+    const type = value => {
+        node('settings-search').value = value;
+        node('settings-search').dispatchEvent(new window.Event('input', { bubbles: true }));
+    };
+    const state = { after: 'return', normalization: false, legacy: false, alerts: false };
+    api.settings = {
+        getNormalizeVolume: async () => false,
+        setNormalizeVolume: async enabled => (state.normalization = enabled),
+        setLegacyMiniplayer: async enabled => (state.legacy = enabled),
+        afterPlayback: afterPlayback || (async value => premium ? (state.after = value ?? state.after) : null)
+    };
+    api.tray = tray;
+    api.notifications = { setEnabled: async value => (state.alerts = value) };
+    window.visualizer = { stop() {}, setEqualizer() {}, setNormalizationEnabled() {} };
+    window.Element.prototype.getAnimations = () => [];
+    events.LoginStatus({ isLoggedIn: true, premium, appVersion: '2.0.0' });
+    ui.render('settings');
+    async function reset(id) {
+        category(id).click();
+        choose(`#settings-${id} .settings-reset`).click();
+        assert.ok(node('settings-confirm').open);
+        node('settings-restore').click();
+        await tick();
+        assert.equal(node('settings-confirm').open, false);
+    }
+    return { ...s, state, choose, category, visible, type, reset };
+}
+
+test('Settings filters live controls across categories, clears with Escape and supports keyboard navigation', async t => {
+    const { window, node, visible, category, type, choose } = settingsPage(t);
+    await tick();
+    assert.deepEqual([...window.document.querySelectorAll('[data-category]')].map(el => el.dataset.category),
+        ['appearance', 'general', 'playback', 'shortcuts', 'accessibility', 'integrations', 'support']);
+    assert.deepEqual(visible(), ['settings-appearance']);
+    assert.match(node('settings-support').textContent, /Version 2\.0\.0/);
+    assert.equal(choose('#settings-support .settings-reset'), null);
+    const key = (element, key) => element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
+    key(category('appearance'), 'ArrowDown');
+    assert.equal(window.document.activeElement, category('general'));
+    assert.deepEqual(visible(), ['settings-general']);
+    type('beta');
+    assert.deepEqual(visible(), ['settings-appearance']);
+    assert.equal(node('home-layout').closest('.settings-filtered'), null);
+    type('    eQ  ');
+    assert.deepEqual(visible(), ['settings-playback']);
+    assert.equal(choose('#settings-playback .settings-reset').hidden, true);
+    assert.ok(node('normalize-volume-toggle').closest('.settings-filtered'));
+    node('eq-enabled').click();
+    type('THUMBS-up');
+    assert.deepEqual(visible(), ['settings-shortcuts', 'settings-accessibility']);
+    type('<img src=x onerror=alert(1)>');
+    assert.deepEqual(visible(), []);
+    assert.match(node('settings-results').textContent, /No settings found/);
+    key(node('settings-search'), 'Escape');
+    assert.deepEqual(visible(), ['settings-general']);
+    assert.equal(window.document.activeElement, node('settings-search'));
+    type('bass');
+    assert.equal(node('eq-enabled').checked, true);
+    assert.equal(node('eq-panel').hidden, false);
+    category('playback').click();
+    assert.equal(node('settings-search').value, '');
+    assert.equal(choose('#settings-playback .settings-reset').hidden, false);
+});
+
+test('Settings respects delayed Premium and Windows availability without exposing hidden controls', async t => {
+    let resolveChoice, resolveTray;
+    const { node, visible, type } = settingsPage(t, {
+        afterPlayback: () => new Promise(resolve => { resolveChoice = resolve; }),
+        tray: { get: () => new Promise(resolve => { resolveTray = resolve; }) }
+    });
+    type('after on demand');
+    assert.deepEqual(visible(), []);
+    resolveChoice('stop');
+    await tick();
+    assert.deepEqual(visible(), ['settings-playback']);
+    type('start with windows');
+    assert.deepEqual(visible(), []);
+    resolveTray({ loginSupported: true, login: false });
+    await tick();
+    assert.deepEqual(visible(), ['settings-general']);
+    node('settings-clear').click();
+    assert.equal(node('home-history-row').hidden, true);
+    const plus = settingsPage(t, { premium: false, tray: { get: async () => ({ loginSupported: false }) } });
+    await tick();
+    plus.node('home-layout').click();
+    plus.choose('#home-layout-menu [value=radio]').click();
+    for (const query of ['play again', 'after on demand', 'start with windows']) {
+        plus.type(query);
+        assert.deepEqual(plus.visible(), [], query);
+    }
+    plus.node('settings-clear').click();
+    assert.equal(plus.node('home-history-row').hidden, true);
+    assert.equal(plus.node('after-playback-row').hidden, true);
+});
+
+test('Appearance changes in place and resets only its own controls after confirmation', async t => {
+    const { window, node, choose, type, reset } = settingsPage(t);
+    const storage = window.localStorage;
+    storage.setItem('panedora-pins-local', '["one"]');
+    storage.setItem('panedora-equalizer', 'unchanged');
+    node('home-layout').click();
+    choose('#home-layout-menu [value=radio]').click();
+    assert.equal(node('home-history-row').hidden, false);
+    node('home-history').click();
+    type('ocean');
+    const theme = choose('[data-theme=ocean]');
+    theme.focus();
+    theme.click();
+    assert.equal(theme.getAttribute('aria-pressed'), 'true');
+    assert.equal(window.document.activeElement, theme);
+    assert.equal(node('settings-search').value, 'ocean');
+    node('settings-clear').click();
+    choose('[data-lyrics-style=bar]').click();
+    choose('[data-effect=static]').click();
+    assert.equal(choose('.effect-speed-control').hidden, true);
+    choose('.settings-reset').click();
+    node('settings-cancel').click();
+    assert.equal(storage.getItem('panedora-theme'), 'ocean');
+    await reset('appearance');
+    assert.equal(node('home-layout').value, 'classic');
+    assert.equal(node('home-history').checked, true);
+    assert.equal(storage.getItem('panedora-theme'), 'midnight');
+    assert.equal(storage.getItem('panedora-effect'), 'waves');
+    assert.equal(storage.getItem('panedora-lyrics-style'), 'glow');
+    assert.equal(choose('.effect-speed-control').hidden, false);
+    assert.equal(storage.getItem('panedora-pins-local'), '["one"]');
+    assert.equal(storage.getItem('panedora-equalizer'), 'unchanged');
+});
+
+test('Playback reset waits for in-flight changes before restoring Stop and turning normalization off', async t => {
+    let release;
+    const saving = new Promise(resolve => { release = resolve; });
+    let after = 'stop';
+    const { window, node, category, state, choose } = settingsPage(t, {
+        afterPlayback: async value => {
+            if (value === 'return') await saving;
+            return after = value ?? after;
+        }
+    });
+    window.api.settings.setNormalizeVolume = async enabled => {
+        if (enabled) await saving;
+        return state.normalization = enabled;
+    };
+    await tick();
+    category('playback').click();
+    node('normalize-volume-toggle').click();
+    node('after-playback').click();
+    choose('#after-playback-menu [value=return]').click();
+    choose('#settings-playback .settings-reset').click();
+    node('settings-restore').click();
+    await tick();
+    release();
+    await tick();
+    assert.equal(after, 'stop');
+    assert.equal(state.normalization, false);
+    assert.equal(node('after-playback').value, 'stop');
+    assert.equal(node('normalize-volume-toggle').checked, false);
+    assert.equal(node('settings-confirm').open, false);
+});
+
+test('Playback and General resets use the existing save paths and keep independent preferences', async t => {
+    let options = { minimize: true, close: true, startHidden: true, loginSupported: false };
+    const { node, window, state, choose, category, reset } = settingsPage(t, { tray: {
+        get: async () => options,
+        set: async (key, value) => (options = { ...options, [key]: value })
+    } });
+    await tick();
+    category('general').click();
+    node('legacy-miniplayer-toggle').click();
+    category('playback').click();
+    node('normalize-volume-toggle').click();
+    node('eq-enabled').click();
+    const slider = choose('#eq-panel input');
+    slider.value = '6';
+    slider.dispatchEvent(new window.Event('input'));
+    const volume = node('volume-slider').value;
+    await tick();
+    assert.equal(state.normalization, true);
+    await reset('playback');
+    assert.equal(state.normalization, false);
+    assert.equal(state.after, 'stop');
+    assert.equal(node('after-playback').value, 'stop');
+    assert.equal(node('volume-slider').value, volume);
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-equalizer')),
+        { enabled: false, preset: 'Flat', custom: [0,0,0,0,0] });
+    assert.equal(state.legacy, true);
+    assert.equal(options.minimize, true);
+    await reset('general');
+    assert.equal(state.legacy, false);
+    assert.deepEqual(options, { minimize: false, close: false, startHidden: false, loginSupported: false });
+});
+
+test('Leaving shortcut capture cancels recording and category resets keep the default media keys', async t => {
+    const { node, window, shortcuts, category, choose, reset, state } = settingsPage(t);
+    await tick();
+    category('shortcuts').click();
+    choose('[data-record-shortcut=thumbUp]').click();
+    assert.equal(shortcuts.status().recording, 'thumbUp');
+    node('settings-search').focus();
+    assert.equal(shortcuts.status().recording, null);
+    choose('[data-record-shortcut=toggle]').click();
+    const input = { key: 'p', code: 'KeyP', control: true };
+    for (const type of ['keyDown', 'keyUp']) shortcuts.capture('toggle', { ...input, type });
+    assert.equal(shortcuts.status().bindings.toggle, 'Ctrl+P');
+    node('shortcut-background').click();
+    await reset('shortcuts');
+    assert.deepEqual(shortcuts.status().bindings, {});
+    assert.equal(shortcuts.status().background, true);
+    assert.match(choose('[data-default-shortcut=toggle]').textContent, /Media Play\/Pause/);
+    category('integrations').click();
+    node('discord-sharing-toggle').click();
+    node('song-notifications-toggle').click();
+    await tick();
+    assert.ok(state.alerts && node('discord-sharing-toggle').checked);
+    category('accessibility').click();
+    node('colorblind-mode').value = 'monochrome';
+    node('colorblind-mode').dispatchEvent(new window.Event('change'));
+    await reset('integrations');
+    assert.equal(node('discord-sharing-toggle').checked, false);
+    assert.equal(state.alerts, false);
+    assert.equal(window.localStorage.getItem('panedora-colorblind-mode'), 'monochrome');
+    await reset('accessibility');
+    assert.equal(window.localStorage.getItem('panedora-colorblind-mode'), 'none');
+});
+
+test('Settings remembers the last category and shows help only for the active adaptive theme', t => {
+    const { ui, node, window, visible, category, type, choose } = settingsPage(t);
+    assert.equal(choose('[data-effect] svg'), null);
+    const help = node('adaptive-theme-help');
+    assert.equal(help.hidden, true);
+    for (const [theme, text] of [['adaptive', 'Adaptive follows the album artwork.'],
+        ['adaptivePlus', 'Adaptive+ (Experimental) uses two colors from the cover.'], ['midnight', '']]) {
+        choose('[data-theme=' + theme + ']').click();
+        assert.equal(help.textContent, text);
+        assert.equal(help.hidden, !text);
+    }
+    category('playback').click();
+    type('theme');
+    ui.render('home');
+    ui.render('settings');
+    assert.deepEqual(visible(), ['settings-playback']);
+    assert.equal(node('settings-search').value, '');
+    window.localStorage.setItem('panedora-settings-category', 'missing');
+    ui.render('settings');
+    assert.deepEqual(visible(), ['settings-appearance']);
+});
+
+test('queue-only updates preserve the active artwork and both adaptive palettes', t => {
+    const { window, events, choose } = settingsPage(t);
+    const root = window.document.documentElement;
+    events.State({ coverArt: 'https://fixture.invalid/art.png' });
+    for (const theme of ['adaptive', 'adaptivePlus']) {
+        choose('[data-theme=' + theme + ']').click();
+        root.style.setProperty('--accent', 'rgb(22, 44, 66)');
+        root.style.setProperty('--palette-b', 'rgb(90, 80, 70)');
+        events.State({ queue: [{ id: 'TR:2' }], catalogCanSkip: true });
+        events.State({ queue: [] });
+        assert.equal(window._lastExtractedArt, 'https://fixture.invalid/art.png');
+        assert.equal(root.style.getPropertyValue('--accent'), 'rgb(22, 44, 66)');
+        assert.equal(root.style.getPropertyValue('--palette-b'), 'rgb(90, 80, 70)');
+    }
+    events.State({ coverArt: null });
+    assert.notEqual(root.style.getPropertyValue('--accent'), 'rgb(22, 44, 66)');
+});
+
+test('New Home offers four named shortcuts, keeps the full editor and remembers choices per login', async t => {
+    const { window, node, choose, ui, events, stations } = radioHome(t);
+    const presets = ['A', 'B', 'C', 'D', 'E', 'F'].map(name => ({ name, ids: ['station-1'] }));
+    let saved = { mode: 'custom', activePreset: null, ids: ['station-1'], presets };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async value => { saved = value; return true; };
+    const values = () => Array.from(node('radio-mix-menu').querySelectorAll('button'), b => b.value);
+    await window.RadioHome.refreshMix();
+    assert.equal(node('radio-mix').value, 'custom');
+    assert.deepEqual(values(), ['pandora', 'preset:F', 'preset:E', 'preset:D', 'preset:C', 'choose', 'edit']);
+    const open = () => {
+        node('radio-mix').click();
+        choose('#radio-mix-menu [value=choose]').click();
+        return node('mix-shortcuts');
+    };
+    const dialog = open();
+    assert.equal(dialog.querySelector('[value=A]').disabled, true);
+    dialog.querySelector('[value=D]').click();
+    dialog.querySelector('[value=A]').click();
+    dialog.querySelector('.save').click();
+    dialog.dispatchEvent(new window.Event('close'));
+    ui.render('library');
+    ui.render('home');
+    await tick();
+    assert.deepEqual(values(), ['pandora', 'preset:F', 'preset:E', 'preset:C', 'preset:A', 'choose', 'edit']);
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value=edit]').click();
+    await tick();
+    const picker = choose('.mix-presets select');
+    assert.equal(picker.options.length, 7);
+    picker.value = 'B';
+    picker.dispatchEvent(new window.Event('change'));
+    node('mix-save').click();
+    await tick();
+    assert.equal(node('radio-mix').value, 'preset:B');
+    assert.equal(values().includes('preset:B'), false);
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    events.Collection(stations);
+    await tick();
+    assert.deepEqual(values().slice(0, 5), ['pandora', 'preset:B', 'preset:F', 'preset:E', 'preset:D']);
+    saved.presets = saved.presets.slice(-4);
+    await window.RadioHome.refreshMix();
+    assert.equal(values().includes('choose'), false);
+});
+
+test('queue rows support keyboard reordering and a normal click still plays a track', async t => {
+    const { ui, window, calls, node, choose } = radioHome(t);
+    ui.update({ queue: [{ id: 'TR:1', title: 'One', artist: 'A' }, { id: 'TR:2', title: 'Two', artist: 'B' }] });
+    node('queue-button').click();
+    assert.equal(choose('#song-queue [data-action=up], #song-queue [data-action=down]'), null);
+    const row = choose('.queue-track');
+    row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true, bubbles: true }));
+    assert.deepEqual(calls.at(-1), ['down', 'TR:1']);
+    row.click();
+    assert.deepEqual(calls.at(-1), ['play', 'TR:1']);
+});
+
+test('leaving a queue row sideways or cancelling a press does not start the song', t => {
+    const { ui, window, choose, node } = radioHome(t);
+    const actions = [];
+    window.api.content.queue = async action => { actions.push(action); return true; };
+    ui.update({ queue: ['TR:1', 'TR:2'].map(id => ({ id, title: id, artist: 'Test' })) });
+    node('queue-button').click();
+    const song = choose('.queue-track');
+    song.setPointerCapture = () => {};
+    song.hasPointerCapture = () => false;
+    const down = { button: 0, pointerId: 1, clientX: 15, clientY: 30, isPrimary: true };
+    const click = () => song.dispatchEvent(new window.MouseEvent('click', { detail: 1 }));
+    song.onpointerdown(down);
+    const outside = { ...down, clientX: 550 };
+    song.onpointermove(outside);
+    song.onpointerup(outside);
+    click();
+    song.onpointerdown(down);
+    node('song-queue').dispatchEvent(new window.Event('cancel', { cancelable: true }));
+    click();
+    assert.deepEqual(actions, []);
+    song.onpointerdown(down);
+    song.onpointerup(down);
+    click();
+    assert.deepEqual(actions, ['play']);
+});
+
+test('dragging a song shifts neighbors and sends one move without playing it, even if a click follows', t => {
+    const { ui, window, choose, node } = radioHome(t);
+    const calls = [];
+    window.api.content.queue = async (action, item) => { calls.push([action, item.id, item.index, item.targetId]); return true; };
+    ui.update({ queue: ['TR:1', 'TR:2', 'TR:3'].map(id => ({ id, title: id, artist: 'Test' })) });
+    node('queue-button').click();
+    const row = choose('#song-queue li');
+    row.getBoundingClientRect = () => ({ height: 64 });
+    const song = row.querySelector('.queue-track');
+    song.setPointerCapture = () => {};
+    song.hasPointerCapture = () => false;
+    const pointer = { button: 0, pointerId: 1, clientY: 10, isPrimary: true };
+    song.onpointerdown(pointer);
+    song.onpointermove({ ...pointer, clientY: 135 });
+    assert.equal(row.nextElementSibling.style.transform, 'translateY(-64px)');
+    assert.deepEqual(calls, []);
+    song.onpointerup({ ...pointer, clientY: 135 });
+    song.dispatchEvent(new window.MouseEvent('click', { detail: 1 }));
+    assert.deepEqual(calls, [['move', 'TR:1', 2, 'TR:3']]);
+    assert.equal(row.nextElementSibling.style.transform, '');
+    song.onpointerdown(pointer);
+    song.onpointermove({ ...pointer, clientY: 82 });
+    song.onpointercancel(pointer);
+    assert.equal(calls.length, 1);
+    assert.equal(row.classList.contains('dragging'), false);
 });

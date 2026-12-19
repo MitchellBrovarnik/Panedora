@@ -87,6 +87,24 @@ class AudioVisualizer {
     }
   }
 
+  // Switch the source only. The analyser, EQ, normalization and volume graph
+  // stay connected, and a prefetched element is never routed before handoff.
+  adoptAudio(element) {
+    if (!this.audioContext || !this.source || !this.analyser) return false;
+    let next;
+    try {
+      next = this.audioContext.createMediaElementSource(element);
+      next.connect(this.analyser);
+      if (this.normalizationMeter) next.connect(this.normalizationMeter);
+      this.source.disconnect();
+      this.source = next;
+      return true;
+    } catch {
+      next?.disconnect();
+      return false;
+    }
+  }
+
   // Match average power for an equal-energy-per-octave (pink noise) reference.
   // Estimate the complete curve, including overlap, once per edit. Using the
   // loudest frequency for every sample made Bass Boost drop the mix by 7 dB.

@@ -1,8 +1,10 @@
 // Local metadata only. Track tokens and stream URLs must never enter IndexedDB.
 class ListeningHistory {
-    constructor(account, changed, error) {
+    constructor(account, changed, error, onRecent) {
         this.changed = changed;
         this.error = error;
+        this.onRecent = onRecent;
+        this.recentRevision = 0;
         this.key = 'history-settings-' + account;
         this.days = localStorage.getItem(this.key) || 'off';
         this.db = new Promise((resolve, reject) => {
@@ -15,6 +17,33 @@ class ListeningHistory {
             open.onerror = () => reject(open.error);
         });
         this.prune().catch(error);
+        this.refreshRecent().catch(error);
+    }
+
+    // New plays reach the player directly. Read older plays once per login or
+    // when History is enabled, without copying the full archive across IPC.
+    async refreshRecent() {
+        if (!this.onRecent || this.closed) return;
+        const revision = ++this.recentRevision;
+        const current = () => !this.closed && revision === this.recentRevision;
+        const rows = [];
+        if (this.days !== 'off') {
+            const now = Date.now();
+            // Match the player's Smarter Shuffle window when restoring saved plays.
+            const cutoff = now - 12 * 60 * 60 * 1000;
+            await this.scan(({ started, catalogId, artist, title }) => {
+                if (!current() || started <= cutoff) return false;
+                if (!Number.isSafeInteger(started) || started > now) return;
+                if (typeof catalogId === 'string' && /^TR:\d{1,20}$/.test(catalogId)) {
+                    rows.push({ started, catalogId });
+                } else if (typeof artist === 'string' && artist.length <= 512 &&
+                    typeof title === 'string' && title.length <= 512 && artist.trim() && title.trim()) {
+                    rows.push({ started, artist, title });
+                }
+                return rows.length < 2000;
+            });
+        }
+        if (current()) await this.onRecent(rows);
     }
 
     async write(action) {
@@ -44,15 +73,19 @@ class ListeningHistory {
 
     async configure(days) {
         if (!['off','30','90','365','forever'].includes(days)) return;
+        const changed = (this.days === 'off') !== (days === 'off');
         if (days === 'off') this.finish();
         localStorage.setItem(this.key, days);
         this.days = days;
+        if (changed) await this.refreshRecent();
         await this.prune();
     }
 
     async clear() {
         this.active = null;
+        ++this.recentRevision;
         await this.write(store => store.clear());
+        if (!this.closed) await this.onRecent?.([]);
     }
 
     // Traverse in reverse chronological order without loading years of plays
@@ -83,6 +116,7 @@ class ListeningHistory {
             const row = { id: crypto.randomUUID(), started: now, title: state.track, artist: state.artist || '',
                 album: state.album || '', station: state.stationName || 'On demand', feedback: state.feedback || '',
                 seconds: 0, duration: Math.round(state.duration || 0) };
+            if (typeof state.catalogId === 'string' && /^TR:\d{1,20}$/.test(state.catalogId)) row.catalogId = state.catalogId;
             this.active = { token: state.trackToken, row, position, now, saved: -10 };
         }
         const a = this.active;
