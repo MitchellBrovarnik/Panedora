@@ -212,6 +212,41 @@ test('New local mix opens a blank custom editor while sample Shuffle keeps playi
     assert.equal((await s.w.api.content.getMix()).mode, 'pandora');
 });
 
+test('custom Shuffle artwork follows the sample station rotation, including wraparound and removals', async t => {
+    const s = await setup(t), { content, player } = s.w.api;
+    const images = selector => Array.from(s.document.querySelectorAll(selector), image => image.src);
+    const stations = Array.from(s.app.stations);
+    const check = order => {
+        const covers = order.map(index => stations[index].image);
+        assert.deepEqual([...s.state.shuffleMix.stationOrder], order.map(index => stations[index].id));
+        assert.deepEqual(images('.radio-cover img'), covers);
+        assert.deepEqual(images('.radio-stack img'), covers.slice(0, 3));
+    };
+    const ids = stations.slice(0, 5).map(station => station.id);
+    await content.saveMix({ mode: 'custom', ids, presets: [{ name: 'Drive', ids }], activePreset: 'Drive' });
+    await s.w.RadioHome.refreshMix();
+    assert.equal(s.state.shuffleMix, null);
+    assert.deepEqual(images('.radio-stack img'), stations.slice(0, 3).map(station => station.image));
+    await content.playShuffle();
+    check([1, 2, 3, 4]);
+    await player.next();
+    check([2, 3, 4, 0]);
+    await content.removeStation(stations[3].id);
+    check([2, 4, 0, 1]);
+    await content.removeStation(stations[1].id);
+    check([2, 4, 0]);
+    await player.next({ natural: true });
+    check([4, 0, 2]);
+    await content.removeStation(stations[2].id);
+    check([4, 0]);
+    await player.next();
+    check([0, 4]);
+    assert.equal(s.state.track, 'City Lights');
+    await content.removeStation(stations[4].id);
+    check([0]);
+    assert.equal(s.forbidden(), 0);
+});
+
 test('New Home tracks the playing sample mix separately from the next selection', async t => {
     const s = await setup(t), d = s.document;
     const title = () => d.querySelector('.radio-feature h1').textContent;
@@ -605,6 +640,7 @@ test('Previous follows the saved Shuffle order and only visits songs still in Re
     await player.next();
     await player.prev();
     assert.equal(s.state.trackToken, second);
+    assert.deepEqual([...s.state.shuffleMix.stationOrder], ['focus', 'night-drive', 'evening-mix', 'coastline']);
     checkBack(s, previousTitle);
     s.advance(1500);
     await player.prev();

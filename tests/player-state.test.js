@@ -166,6 +166,8 @@ for (const premium of [false, true]) {
             assert.deepEqual(s.started.at(-1), [first.stationId, first.trackToken]);
             assert.equal(restored.isShuffle, true);
             assert.equal(restored.stationId, next.stationId);
+            if (mode === 'custom') assert.deepEqual([...restored.shuffleMix.stationOrder], [first.stationId, next.stationId]);
+            else assert.equal(restored.shuffleMix, null);
             await s.skipTrack();
             assert.equal(s.getCurrentState().isShuffle, true);
             assert.equal(s.getCurrentState().stationId, first.stationId);
@@ -2210,6 +2212,53 @@ test('local shuffle cycles eligible stations without changing Pandora Shuffle, a
     assert.equal(s.getCurrentState().trackToken,'station-1-next');
 });
 
+test('local Shuffle covers predict the next distinct stations without consuming the round or fetching playlists', async () => {
+    for (const size of [1, 2, 3, 4, 6]) {
+        const ids = Array.from({ length: size }, (_, i) => 'station-' + i);
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids }), getRememberedShuffle: () => null });
+        s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+        await s.loadStations();
+        let requests = 0;
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id + '-' + ++requests), track(0, id + '-next')] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const played = [], previews = [];
+        for (let i = 0; i < (size === 1 ? 1 : size * 3); i++) {
+            if (i) await s.skipTrack();
+            const { stationId, shuffleMix } = s.getCurrentState();
+            played.push(stationId);
+            previews.push([...shuffleMix.stationOrder]);
+            assert.equal(shuffleMix.stationOrder[0], stationId);
+            assert.equal(shuffleMix.stationOrder.length, Math.min(4, size));
+            if (i) assert.notEqual(stationId, played[i - 1]);
+            if ((i + 1) % size === 0) assert.deepEqual(new Set(played.slice(-size)), new Set(ids));
+            await s.loadStations();
+            assert.deepEqual(s.getCurrentState().shuffleMix.stationOrder, shuffleMix.stationOrder);
+            assert.equal(requests, i + 1);
+        }
+        for (let i = 0; i < Math.min(played.length, 2 * size); i++) {
+            assert.deepEqual(previews[i], [...new Set(played.slice(i))].slice(0, 4));
+        }
+    }
+});
+
+test('a collection refresh replaces the removed station in the cover preview and in playback', async () => {
+    const ids = ['station-1', 'station-2', 'station-3'];
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids }), getRememberedShuffle: () => null });
+    let available = ids;
+    s.api.getStations = async () => available.map(stationId => ({ stationId }));
+    await s.loadStations();
+    s.api.getPlaylist = async id => ({ tracks: [track(0, id), track(0, id + '-next')] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    await s.skipTrack();
+    await s.skipTrack();
+    const [current, removed, remaining] = s.getCurrentState().shuffleMix.stationOrder;
+    available = ids.filter(id => id !== removed);
+    await s.loadStations();
+    assert.deepEqual([...s.getCurrentState().shuffleMix.stationOrder], [current, remaining]);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().stationId, remaining);
+});
+
 test('mix tuning uses each station’s offer and leaves the original mode intact when opened directly', async () => {
     for (const reset of [true, false]) {
         const ids = ['station-1', 'station-2'];
@@ -3545,7 +3594,8 @@ test('return to Shuffle continues the interrupted round and mode even after anot
     await s.command('next', { ...s.position(180), natural: true });
     assert.equal(s.getCurrentState().isShuffle, true);
     assert.notEqual(s.getCurrentState().stationId, first);
-    assert.deepEqual(s.getCurrentState().shuffleMix, mix);
+    assert.equal(s.getCurrentState().stationId, mix.stationOrder[1]);
+    assert.deepEqual({ ...s.getCurrentState().shuffleMix }, { ...mix, stationOrder: mix.stationOrder.slice().reverse() });
     await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
     assert.equal(s.getCurrentState().shuffleMix.name, 'Evening');
 });
@@ -3867,6 +3917,8 @@ test('smart shuffle peeks once without advancing the bag, changing playback or s
     assert.equal(requests[0].start, false);
     assert.equal(requests[0].options.background, true);
     assert.notEqual(ready.stationId, first.stationId);
+    assert.equal(ready.stationId, first.shuffleMix.stationOrder[1]);
+    assert.deepEqual(s.getCurrentState().shuffleMix.stationOrder, first.shuffleMix.stationOrder);
     assert.equal(ready.trackToken, 'unrated');
     assert.deepEqual(Array.from(ready.artwork), ['https://fixture.invalid/new.png']);
     assert.equal(s.getCurrentState().trackToken, first.trackToken);

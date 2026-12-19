@@ -113,6 +113,16 @@
         history = history.slice(-8);
         skipped = skipped.filter(row => history.includes(row));
     }
+    function shuffleMixState() {
+        if (!playingMix?.local) return null;
+        const { local, order } = playingMix;
+        // Previous can temporarily replay another station without rewinding the rotation.
+        const current = stations[currentSong().stationIndex].id;
+        const next = order.indexOf(stations[stationIndex].id) + 1;
+        const upcoming = order.slice(next).concat(order.slice(0, next));
+        const stationOrder = [current, ...upcoming.filter(id => id !== current)].slice(0, Math.min(4, order.length));
+        return { ...local, stationOrder };
+    }
     function publishSong(time = 0) {
         const song = currentSong(), station = stations[stationIndex];
         const shuffling = !!playingMix;
@@ -125,7 +135,7 @@
             stationId: catalog ? null : shuffling ? 'demo-shuffle' : station.id,
             stationName: catalog ? null : shuffling ? 'Shuffle Stations' : station.name,
             stationModes: catalog || shuffling ? { status: 'ready', available: false, modes: [] } : modes(),
-            isShuffle: shuffling, shuffleMix: playingMix?.local ?? null, stationLoading: false, streamBlocked: false,
+            isShuffle: shuffling, shuffleMix: shuffleMixState(), stationLoading: false, streamBlocked: false,
             isPlaying: playing, feedback: ratings.get(song.id) || null, history: [...history],
             time, duration: song.duration, volume, upcomingArtwork: [], audioURL: null });
         void refreshArtworkTheme(song.image);
@@ -274,7 +284,7 @@
                 if (playingMix?.order.includes(id)) {
                     playingMix.order = playingMix.order.filter(member => member !== id);
                     if (stations[stationIndex].id === id || stations[currentSong().stationIndex].id === id) await next();
-                    updatePlayerUI({ stationCanPrevious: !!previousTarget() });
+                    updatePlayerUI({ stationCanPrevious: !!previousTarget(), shuffleMix: shuffleMixState() });
                 }
                 const scroll = document.getElementById('main-scroll');
                 const position = scroll.scrollTop;

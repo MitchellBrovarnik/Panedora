@@ -470,6 +470,7 @@ function getCurrentState() {
         ...queueState(),
         isShuffle: !!activeMix || isShuffleStation(currentStation),
         shuffleMix: activeMix ? { name: activeMix.name, ids: activeMix.ids, all: activeMix.all,
+            stationOrder: mixStationOrder(activeMix, stationLoading ? null : track?.replayStationId),
             canPreload: preloadNextStation && !activeMix.preloadBlocked,
             tuneMode: activeMix.tuneMode, ...SmartShuffle.options(activeMix.smart) } : null,
         stationLoading,
@@ -813,8 +814,11 @@ async function loadStations(current = () => true) {
         if (new Date(localDate).getTime() > serverTime) station.lastPlayed = localDate;
     }
     currentStations = stations;
-    if (mixPreparation && !preparationCurrent(mixPreparation)) cancelMixPreparation();
+    if (activeMix) syncMixRounds(activeMix);
+    if (mixPreparation && (!preparationCurrent(mixPreparation) ||
+        mixPreparation.stationId !== peekMixStation(activeMix))) cancelMixPreparation();
     sendStations(currentStations);
+    if (activeMix) sendToUI('UI:PLAYER_STATE', { shuffleMix: getCurrentState().shuffleMix });
     return currentStations;
 }
 
@@ -1167,7 +1171,7 @@ async function prepareMix(expected) {
         !matchesCurrentTrack(expected) || isPaused || stationLoading || streamReclaimed || catalogSession ||
         songQueue.length || pendingSelection || !Number.isFinite(expected.remaining) ||
         expected.remaining <= 0) return null;
-    const stationId = nextMixStation(mix, true);
+    const stationId = peekMixStation(mix);
     if (!stationId || currentStation?.stationId === stationId) return null;
 
     // A skip can happen near the beginning. Keep a single candidate through the
@@ -2328,21 +2332,54 @@ function updatePresetMembers(previous, visible, editable, checked) {
     return kept.concat(visible.filter(id => !existing.has(id)));
 }
 
-function nextMixStation(mix, peek = false) {
-    const candidates = mixCandidates(mix.all ? null : mix.ids);
-    mix.bag = mix.bag.filter(id => candidates.includes(id));
-    if (!mix.bag.length) {
-        mix.bag = [...candidates];
-        for (let i = mix.bag.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [mix.bag[i], mix.bag[j]] = [mix.bag[j], mix.bag[i]];
-        }
-        const last = mix.bag.length - 1;
-        if (last > 0 && mix.bag[last] === currentStation?.stationId) {
-            [mix.bag[0], mix.bag[last]] = [mix.bag[last], mix.bag[0]];
-        }
+function shuffleRound(candidates, previous) {
+    const bag = [...candidates];
+    for (let i = bag.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [bag[i], bag[j]] = [bag[j], bag[i]];
     }
-    return peek ? mix.bag.at(-1) : mix.bag.pop();
+    const last = bag.length - 1;
+    if (last > 0 && bag[last] === previous) [bag[0], bag[last]] = [bag[last], bag[0]];
+    return bag;
+}
+
+// Keep enough of the next round for four distinct covers, even during a replay.
+// Only playback advances the order. A collection refresh can prune missing IDs.
+function syncMixRounds(mix, draw = false) {
+    const eligible = new Set(mixCandidates(mix.all ? null : mix.ids));
+    mix.bag = mix.bag.filter(id => eligible.has(id));
+    const previous = mix.bag[0] ?? mix.currentId ?? currentStation?.stationId;
+    if (mix.nextBag && (mix.nextBag.length !== eligible.size || mix.nextBag.some(id => !eligible.has(id)) ||
+        mix.nextBag.at(-1) === previous)) mix.nextBag = null;
+    if (draw) {
+        if (!mix.bag.length) {
+            mix.bag = mix.nextBag ?? shuffleRound(eligible, previous);
+            mix.nextBag = null;
+        }
+        mix.currentId = mix.bag.pop();
+    }
+    if (!mix.nextBag && eligible.size && mix.bag.length < 4) {
+        mix.nextBag = shuffleRound(eligible, mix.bag[0] ?? mix.currentId);
+    }
+}
+
+function peekMixStation(mix) {
+    return mix.bag.at(-1) ?? mix.nextBag?.at(-1);
+}
+
+function nextMixStation(mix) {
+    syncMixRounds(mix, true);
+    return mix.currentId;
+}
+
+function mixStationOrder(mix, replayId) {
+    // An ID can recur across rounds. Show each station once, in first-up order.
+    const current = replayId ?? mix.currentId;
+    const order = new Set(current ? [current] : []);
+    for (const bag of [mix.bag, mix.nextBag]) {
+        for (let i = (bag?.length ?? 0) - 1; i >= 0 && order.size < 4; i--) order.add(bag[i]);
+    }
+    return [...order];
 }
 
 // Remember a reference within this listener's saved mixes. Never persist a

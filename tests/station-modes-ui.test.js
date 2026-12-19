@@ -2393,6 +2393,50 @@ test('late station modes and an unchanged collection leave the Shuffle picker op
     assert.equal(window.document.activeElement, option);
 });
 
+test('local Shuffle artwork follows playback without resetting the open picker or a different saved choice', async t => {
+    const { ui, node, window, choose, events, stations } = radioHome(t);
+    const active = { name: 'Road Trip', ids: stations.slice(0, 4).map(s => s.id) };
+    const other = { name: 'Focus', ids: stations.slice(4, 7).map(s => s.id) };
+    let saved = { mode: 'custom', activePreset: active.name, ids: active.ids, presets: [active, other] };
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = draft; return true; };
+    const advance = order => ui.update({
+        isPlaying: true, isShuffle: true, stationId: stations[order[0]].id,
+        shuffleMix: { ...active, all: false, stationOrder: order.map(i => stations[i].id) }
+    });
+    const checkArt = (cover, stack = cover.slice(0, 3)) => {
+        const images = selector => Array.from(choose(selector).querySelectorAll('img'), img => img.src);
+        assert.deepEqual(images('.radio-cover'), cover.map(i => stations[i].image));
+        assert.deepEqual(images('.radio-stack'), stack.map(i => stations[i].image));
+    };
+    advance([2, 0, 3, 1]);
+    ui.render('library');
+    ui.render('home');
+    await tick();
+    checkArt([2, 0, 3, 1]);
+    const sleeve = choose('.radio-sleeve');
+    const first = choose('.radio-cover img');
+    node('radio-mix').click();
+    const option = window.document.activeElement;
+    assert.equal(option.value, 'preset:Road Trip');
+    ui.update({ isPlaying: false });
+    saved.lastShuffle = { mode: 'custom', activePreset: active.name, ids: active.ids };
+    await window.RadioHome.refreshMix();
+    events.Collection(stations.map(station => ({ ...station })));
+    assert.equal(choose('.radio-cover img'), first, 'pause and refresh preserve the current image');
+    advance([0, 3, 1, 2]);
+    checkArt([0, 3, 1, 2]);
+    assert.equal(choose('.radio-sleeve'), sleeve);
+    assert.equal(node('radio-mix-menu').hidden, false);
+    assert.equal(window.document.activeElement, option);
+    choose('#radio-mix-menu [value="preset:Focus"]').click();
+    await tick();
+    advance([3, 1, 2, 0]);
+    assert.equal(node('radio-mix').value, 'preset:Focus');
+    assert.equal(choose('.radio-feature h1').textContent, active.name);
+    checkArt([3, 1, 2, 0], [4, 5, 6]);
+});
+
 test('switching to a saved mix ignores stations no longer in the collection', async t => {
     const { choose, node, window } = radioHome(t);
     const ids = ['station-1', ...Array.from({ length: 15 }, (_, i) => 'removed-' + i)];
