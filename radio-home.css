@@ -225,6 +225,32 @@
 }
 .radio-portraits img + img { margin-left: clamp(-27px, -1.35vw, -17px); }
 .radio-portraits > .radio-icon { padding: 6px; background: var(--accent-soft); color: var(--light); }
+.radio-collage.radio-pandora-shuffle, .radio-portraits.radio-pandora-shuffle > .radio-icon {
+    color: white;
+    background:
+        radial-gradient(ellipse at 12% 0%, #ffffff54, transparent 58%),
+        linear-gradient(150deg, #100b2526, #100b256e 65%, #100b2524),
+        var(--accent-grad);
+}
+.radio-collage.radio-pandora-shuffle::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background:
+        radial-gradient(ellipse 100% 58% at 98% 128%, #ffffff1a 98.8%, #ffffff52 99.4%, transparent 100%),
+        radial-gradient(ellipse 91% 48% at 7% 121%, #ffffff14 98.5%, #ffffff38 99.2%, transparent 100%);
+    box-shadow: inset 0 1px 1px #ffffff69, inset 0 0 0 1px #ffffff33;
+    border-radius: inherit;
+}
+.radio-collage.radio-pandora-shuffle > .radio-icon {
+    stroke-width: 2;
+    filter: drop-shadow(0 3px 7px #0a041d42);
+}
+.radio-portraits.radio-pandora-shuffle > .radio-icon {
+    width: clamp(36px, 2.95vw, 60px);
+    padding: clamp(7px, .65vw, 13px);
+    box-shadow: inset 0 1px 1px #ffffff52, inset 0 0 0 1px #ffffff2e;
+}
 .radio-choose { flex: 1; min-width: 0; }
 .radio-choose .station-mode-select {
     width: auto;

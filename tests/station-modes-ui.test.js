@@ -2158,6 +2158,73 @@ test('idle Home falls back for unavailable members and supports Pandora Shuffle 
     assert.ok(choose('.radio-cover svg'));
 });
 
+test('Pandora Shuffle keeps its icon and member count on idle Home and across track changes', async t => {
+    const { window, ui, choose, events, stations } = radioHome(t);
+    const collect = count => events.Collection([...stations, {
+        id: 'shuffle', name: 'Shuffle', isShuffle: true, shuffleStationIds: stations.slice(0, count).map(s => s.id)
+    }]);
+    const checkPandora = count => {
+        assert.equal(choose('.radio-feature h1').textContent, 'Pandora Shuffle');
+        assert.equal(choose('.radio-source small').textContent, count === 1 ? '1 station' : count + ' stations');
+        for (const target of ['.radio-cover', '.radio-stack']) {
+            assert.equal(choose(target + ' img'), null);
+            assert.ok(choose(target + '.radio-pandora-shuffle svg'));
+        }
+    };
+    ui.state.playerState = {};
+    collect(6);
+    window.api.content.getMix = async () => ({ mode: 'pandora', ids: [], lastShuffle: { mode: 'pandora', ids: [] } });
+    await window.RadioHome.refreshMix();
+    assert.equal(choose('.radio-live span').textContent, 'Last mix');
+    checkPandora(6);
+    ui.update({ stationId: 'shuffle', isShuffle: true, isPlaying: true, trackToken: 'first', coverArt: stations[0].image });
+    assert.equal(choose('.radio-live span').textContent, 'On air');
+    checkPandora(6);
+    ui.update({ trackToken: 'next', coverArt: stations[1].image });
+    checkPandora(6);
+    collect(1);
+    checkPandora(1);
+});
+
+test('selecting Pandora Shuffle and a local mix changes only the picker artwork until playback switches', async t => {
+    const { window, ui, node, choose, events, stations } = radioHome(t);
+    const mix = { name: 'Focus', ids: stations.slice(0, 3).map(s => s.id) };
+    events.Collection([...stations, { id: 'shuffle', isShuffle: true, name: 'Shuffle', shuffleStationIds: [stations[5].id] }]);
+    let saved = { mode: 'pandora', ids: [], presets: [mix] };
+    window.api.content.getMix = async () => saved;
+    window.api.content.saveMix = async draft => { saved = draft; return true; };
+    const pick = async choice => {
+        node('radio-mix').click();
+        choose(`#radio-mix-menu [value="${choice}"]`).click();
+        await tick();
+        assert.equal(node('radio-mix').value, choice);
+    };
+    const playLocal = order => ui.update({
+        stationId: stations[order[0]].id, isShuffle: true,
+        shuffleMix: { ...mix, all: false, stationOrder: order.map(i => stations[i].id) }
+    });
+    const checkLocal = (target, order) => {
+        assert.equal(choose(target + '.radio-pandora-shuffle'), null);
+        assert.deepEqual(Array.from(choose(target).querySelectorAll('img'), img => img.src), order.map(i => stations[i].image));
+    };
+    await window.RadioHome.refreshMix();
+    ui.update({ stationId: 'shuffle', isShuffle: true, shuffleMix: null });
+    await pick('preset:Focus');
+    assert.ok(choose('.radio-cover.radio-pandora-shuffle svg'));
+    assert.equal(choose('.radio-cover img'), null);
+    checkLocal('.radio-stack', [0, 1, 2]);
+    playLocal([1, 2, 0]);
+    checkLocal('.radio-cover', [1, 2, 0]);
+    checkLocal('.radio-stack', [1, 2, 0]);
+    await pick('pandora');
+    checkLocal('.radio-cover', [1, 2, 0]);
+    playLocal([2, 0, 1]);
+    checkLocal('.radio-cover', [2, 0, 1]);
+    assert.ok(choose('.radio-stack.radio-pandora-shuffle svg'));
+    assert.equal(choose('.radio-stack img'), null);
+    assert.equal(choose('.radio-source small').textContent, '1 station');
+});
+
 test('Home layout preserves implicit Classic for upgrades and recognizes an existing New Home (Beta) preference', t => {
     const { ui, window, node } = setup(t);
     ui.render('settings');
