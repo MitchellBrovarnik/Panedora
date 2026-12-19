@@ -1,5 +1,6 @@
 {
     "name": "panedora",
+    "desktopName": "panedora.desktop",
     "version": "2.0.1",
     "description": "Panedora",
     "repository": "github:MitchellBrovarnik/Panedora",

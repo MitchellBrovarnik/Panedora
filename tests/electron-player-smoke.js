@@ -1230,6 +1230,14 @@ app.whenReady().then(async () => {
     }
 
     await waitFor(() => run("!!document.getElementById('login-form')"), 'login UI');
+    // Check the actual window property under X11/Xvfb, independently of the launcher.
+    if (process.platform === 'linux' && process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && fs.existsSync('/usr/bin/xprop')) {
+        const xid = win.getNativeWindowHandle().readUInt32LE(0);
+        const icon = require('node:child_process').execFileSync('/usr/bin/xprop', [
+            '-id', String(xid), '-len', '16', '-notype', '-f', '_NET_WM_ICON', '32c', '_NET_WM_ICON'
+        ], { encoding: 'utf8' });
+        assert.match(icon, /_NET_WM_ICON = 256, 256\b/, 'Linux taskbar icon is present at launch');
+    }
     await waitFor(() => run("!document.getElementById('diagnostics-notice').hidden"), 'startup diagnostics notice');
     await run("document.getElementById('diagnostics-review').click()");
     await waitFor(() => run("document.getElementById('diagnostics-dialog').open"), 'diagnostic preview from startup notice');

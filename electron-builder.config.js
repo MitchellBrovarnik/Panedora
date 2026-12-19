@@ -28,7 +28,9 @@ module.exports = {
     },
     linux: {
         target: ['AppImage', 'deb'],
-        icon: 'dist/assets/icon.png',
+        syncDesktopName: true,
+        // Builder uses the PNG size as the hicolor directory. 2048x2048 isn't a standard entry.
+        icon: 'dist/assets/icon-256.png',
         category: 'Audio'
     }
 };

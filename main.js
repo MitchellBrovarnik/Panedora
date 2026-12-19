@@ -117,6 +117,9 @@ function resetStationModes() {
 // Window Creation
 // ============================================================================
 
+// Standalone AppImages may have no launcher for the compositor to look up.
+const LINUX_WINDOW_ICON = process.platform === 'linux' ? path.join(__dirname, 'assets', 'icon-256.png') : undefined;
+
 function createUIWindow() {
     uiWindow = new BrowserWindow({
         width: 1200,
@@ -126,7 +129,7 @@ function createUIWindow() {
         frame: false,
         transparent: true,
         backgroundColor: '#00000000', // MUST be transparent to allow CSS transparency
-        icon: process.platform === 'win32' ? path.join(__dirname, 'assets', 'icon.ico') : undefined,
+        icon: process.platform === 'win32' ? path.join(__dirname, 'assets', 'icon.ico') : LINUX_WINDOW_ICON,
         webPreferences: {
             preload: path.join(__dirname, 'preload-ui.js'),
             contextIsolation: true,
@@ -2698,7 +2701,7 @@ app.whenReady().then(() => {
     api.onVerificationRequired = (challenge, blockedUrl) => {
         if (!uiWindow || uiWindow.isDestroyed()) return false;
         console.log('[Main] Pandora requires human verification. Opening challenge...');
-        return verification.show(challenge, blockedUrl, { parent: uiWindow, userAgent: api.getUserAgent() });
+        return verification.show(challenge, blockedUrl, { parent: uiWindow, userAgent: api.getUserAgent(), icon: LINUX_WINDOW_ICON });
     };
 
     // Handle session expiration

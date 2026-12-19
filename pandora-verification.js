@@ -120,7 +120,7 @@ class PandoraVerification {
         if (this.window && !this.window.isDestroyed()) this.window.destroy();
     }
 
-    show(error, blockedUrl, { parent, userAgent } = {}) {
+    show(error, blockedUrl, { parent, userAgent, icon } = {}) {
         const challenge = normalizeChallenge(error, blockedUrl);
         if (this.pending) {
             if (this.ready) {
@@ -136,6 +136,7 @@ class PandoraVerification {
             minWidth: 480,
             minHeight: 480,
             title: 'Pandora verification',
+            icon,
             parent,
             modal: !!parent,
             show: false,
