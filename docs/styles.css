@@ -358,9 +358,6 @@ h2 { letter-spacing: -.038em; }
 .sim svg { height: 17px; width: 17px; flex: none; }
 .sim button:hover { color: #fff; background: #ffffff12; }
 .sim button:disabled { opacity: .36; cursor: default; }
-.sim-thumbUp[aria-pressed=true] { color: #7eeeab; }
-.sim-thumbDown[aria-pressed=true] { color: #ffa0a1; }
-.sim-thumbDown svg { transform: rotate(180deg); }
 .sim .sim-toggle { color: white; background: linear-gradient(115deg,#ad94ff,#815bfa); height: 40px; width: 40px; box-shadow: 0 0 18px #9461ff61; }
 .sim .sim-toggle:hover { background: #9276f8; }
 .sim .sim-toggle svg { width: 15px; height: 15px; }
@@ -433,9 +430,12 @@ body.tone { --surface: #141323; --cl1:#9881ff; --cl2:#b474ff; }
 .sim button:focus:not(:focus-visible) { outline: none; }
 .sim button:hover:enabled:not(.sim-toggle) { color: white; background: #fff1; }
 .sim button:disabled, .sim button:disabled:hover { opacity: .35; background: none; color: #d6d4ea; }
-.sim .votes button[aria-pressed=true]:hover { color: inherit; }
-.sim .votes .sim-thumbUp[aria-pressed=true] { color: #7eeeab; }
-.sim .votes .sim-thumbDown[aria-pressed=true] { color: #ffa0a1; }
+.sim .votes button:enabled { color: var(--text-2); }
+.sim-thumbUp { --thumb: var(--feedback-up); --thumb-fill: var(--feedback-up-fill); --thumb-hover: var(--feedback-up-hover); }
+.sim-thumbDown { --thumb: var(--feedback-down); --thumb-fill: var(--feedback-down-fill); --thumb-hover: var(--feedback-down-hover); }
+.sim .votes button:enabled:hover { color: var(--thumb); background: var(--thumb-hover); }
+.sim .votes button[aria-pressed=true] { color: var(--thumb); }
+.sim .votes button[aria-pressed=true] svg { fill: var(--thumb-fill); }
 .sim .sim-replay, .sim .sim-next { color: #eeeafc; }
 .tone .site-footer { padding-bottom: 56px; }
 
