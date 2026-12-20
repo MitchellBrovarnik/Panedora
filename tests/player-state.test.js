@@ -343,6 +343,28 @@ test('startup shows the login form quietly unless an attempted login actually fa
     }
 });
 
+test('a late startup keychain read cannot sign back in or reset a newer login', async () => {
+    for (const action of ['logout', 'manual login']) {
+        const keychain = Promise.withResolvers();
+        const s = setup({ getCredentials: () => keychain.promise });
+        const attempts = [];
+        s.api.loginGeneration = 0;
+        s.api.login = async email => {
+            attempts.push(email);
+            s.api.loginGeneration++;
+            return { success: false };
+        };
+        const startup = s.handlers.get('APP:INIT')();
+        if (action === 'logout') await s.handlers.get('AUTH:LOGOUT')();
+        else await s.handlers.get('AUTH:LOGIN')({}, { username: 'new@example.invalid', password: 'fixture' });
+        s.messages.length = 0;
+        keychain.resolve({ email: 'old@example.invalid', password: 'fixture' });
+        assert.equal((await startup).status, 'cancelled');
+        assert.deepEqual(attempts, action === 'logout' ? [] : ['new@example.invalid']);
+        assert.deepEqual(s.messages, []);
+    }
+});
+
 test('upgrading straight to 2.0.1 shows the original 2.0 highlights until acknowledged', async () => {
     let marker;
     const s = setup({
@@ -1677,8 +1699,8 @@ for (const layout of ['full', 'wide', 'classic']) {
         legacy = !legacy; // A changed preference must not reinterpret an already-open mini player.
 
         for (let reload = 0; reload < 2; reload++) {
-            let finishLogin;
-            s.api.login = () => new Promise(resolve => { finishLogin = resolve; });
+            const { promise, resolve: finishLogin } = Promise.withResolvers();
+            s.api.login = () => promise;
             s.messages.length = 0;
             log.length = 0;
             const initialized = s.handlers.get('APP:INIT')({ sender: s.window.webContents });

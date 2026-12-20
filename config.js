@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { Buffer } = require('node:buffer');
 const os = require('os');
 const { app, safeStorage } = require('electron');
 
@@ -177,38 +178,33 @@ function appDecrypt(str) {
     return decrypted;
 }
 
-// Encrypt a string — prefer OS safeStorage, fall back to app-level AES
-function encryptString(str) {
-    // Try Electron safeStorage first (OS keychain)
-    if (safeStorage.isEncryptionAvailable()) {
-        try {
-            const encrypted = safeStorage.encryptString(str).toString('base64');
-            return 'safe:' + encrypted;
-        } catch (e) {
-            console.warn('[Config] safeStorage.encryptString failed, using app encryption:', e.message);
+async function encryptString(str) {
+    try {
+        // Electron's async provider can be available even with Linux basic_text.
+        // Keep using Panedora's existing fallback on those installations.
+        if (safeStorage.getSelectedStorageBackend?.() !== 'basic_text' &&
+            await safeStorage.isAsyncEncryptionAvailable()) {
+            const encrypted = await safeStorage.encryptStringAsync(str);
+            return 'safe:' + encrypted.toString('base64');
         }
+    } catch {
+        console.warn('[Config] OS credential storage is unavailable.');
     }
-    // Fallback: AES-256-GCM with machine-derived key
     return 'aes:' + appEncrypt(str);
 }
 
-// Decrypt a string — detects which method was used via prefix
-function decryptString(str) {
+async function decryptString(str) {
     if (str.startsWith('safe:')) {
-        // Encrypted with safeStorage
-        const payload = str.slice(5);
-        if (safeStorage.isEncryptionAvailable()) {
-            try {
-                return safeStorage.decryptString(Buffer.from(payload, 'base64'));
-            } catch (e) {
-                // safeStorage key changed (e.g. unsigned app rebuild) —
-                // can't recover this password, user will need to re-login
-                console.warn('[Config] safeStorage.decryptString failed:', e.message);
-                return null;
-            }
+        // The async reader accepts existing safeStorage bytes. Only a successful
+        // login saves a new envelope, including when Electron requests rotation.
+        try {
+            const { result } = await safeStorage.decryptStringAsync(Buffer.from(str.slice(5), 'base64'));
+            return result;
+        } catch {
+            // A locked keyring can recover on a later launch. Leave the record intact.
+            console.warn('[Config] Could not unlock the saved login.');
+            return null;
         }
-        // safeStorage not available now but was before — can't decrypt
-        return null;
     }
 
     if (str.startsWith('aes:')) {
@@ -221,9 +217,12 @@ function decryptString(str) {
         }
     }
 
-    // Legacy: no prefix means plain text from an older version — migrate on read
+    // Older profiles can have an unprefixed password.
     return str;
 }
+
+// Keychain calls can finish after another login or sign-out.
+let pendingSave = null;
 
 const DEFAULT_VOLUME = 100;
 
@@ -248,35 +247,48 @@ function restoredVolume(value) {
 
 module.exports = {
     // Credentials (encrypted at rest)
-    getCredentials: () => {
+    getCredentials: async () => {
+        // A reload during sign-in must not start a second login for the old account.
+        if (pendingSave) await pendingSave;
         const creds = getConfig().credentials;
-        if (!creds) return null;
+        if (!creds || pendingSave) return null;
+        const current = () => !pendingSave && creds === getConfig().credentials;
 
         if (creds.passwordEncrypted) {
-            const password = decryptString(creds.passwordEncrypted);
-            if (!password) return null; // Decryption failed — credentials are stale
+            const password = await decryptString(creds.passwordEncrypted);
+            if (!password || !current()) return null;
             return { email: creds.email, password };
         }
 
         // Migrate old plain-text "password" field to encrypted format
         if (creds.password) {
-            const plainPassword = creds.password;
-            setConfig('credentials', {
-                email: creds.email,
-                passwordEncrypted: encryptString(plainPassword)
-            });
-            return { email: creds.email, password: plainPassword };
+            const passwordEncrypted = await encryptString(creds.password);
+            if (!current()) return null;
+            setConfig('credentials', { email: creds.email, passwordEncrypted });
+            return { email: creds.email, password: creds.password };
         }
 
         return { email: creds.email, password: '' };
     },
-    setCredentials: (email, password) => {
-        setConfig('credentials', {
-            email,
-            passwordEncrypted: encryptString(password)
-        });
+    setCredentials: async (email, password, isCurrent = () => true) => {
+        const save = encryptString(password);
+        pendingSave = save;
+        try {
+            const passwordEncrypted = await save;
+            if (pendingSave !== save || !isCurrent()) return;
+            const previous = getConfig().credentials;
+            // A transient keyring failure must not downgrade an existing OS-protected login.
+            if (passwordEncrypted.startsWith('aes:') && previous?.passwordEncrypted?.startsWith('safe:') &&
+                accountKey(previous.email) === accountKey(email)) return;
+            setConfig('credentials', { email, passwordEncrypted });
+        } finally {
+            if (pendingSave === save) pendingSave = null;
+        }
     },
-    clearCredentials: () => setConfig('credentials', null),
+    clearCredentials: () => {
+        pendingSave = null;
+        setConfig('credentials', null);
+    },
 
     // Read before the API initializes a new profile with its first CSRF token.
     hasProfile: () => fs.existsSync(getConfigPath()),
@@ -459,6 +471,7 @@ module.exports = {
 
     // Keep device settings and each account's local mixes and playback preferences.
     clearAll: () => {
+        pendingSave = null;
         configCache = {
             ...getConfig(), ...defaultConfig,
             shuffleStation: null,

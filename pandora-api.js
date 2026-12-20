@@ -211,30 +211,28 @@ class PandoraAPI {
                 keepLoggedIn: true
             }, { isCurrent });
             PandoraAPI.assertCurrent(isCurrent);
-            this.premiumAuthToken = null;
-
             if (response.authToken) {
                 // Check subscription: require positive proof of paid status
                 const isPaid = this._checkLoginSubscription(response);
                 if (!isPaid) {
+                    this.premiumAuthToken = null;
                     return {
                         success: false,
                         error: 'Panedora requires a Pandora Premium or Plus subscription. Free-tier accounts are not supported.'
                     };
                 }
 
+                // The keychain can prompt or take time. A cancelled attempt must
+                // not save credentials or publish a token for a different account.
+                try {
+                    await config.setCredentials(username, password, isCurrent);
+                } catch {
+                    console.warn('[API] Signed in but could not save credentials.');
+                }
+                PandoraAPI.assertCurrent(isCurrent);
                 this.authToken = response.authToken;
                 this.premiumAuthToken = PandoraAPI.hasPremiumSubscription(response) ? response.authToken : null;
                 config.setAuthToken(response.authToken);
-
-                // Save credentials for auto-relogin on next launch.
-                // Wrapped in try/catch so a config write failure doesn't
-                // break a successful login (e.g. safeStorage issues on macOS).
-                try {
-                    config.setCredentials(username, password);
-                } catch (e) {
-                    console.error('[API] Failed to save credentials:', e.message);
-                }
 
                 if (response.listenerId) {
                     config.setListenerId(response.listenerId);
@@ -243,6 +241,7 @@ class PandoraAPI {
                 return { success: true, ...response };
             }
 
+            this.premiumAuthToken = null;
             return { success: false, error: 'No auth token received' };
         } catch (error) {
             if (error.cancelled || !isCurrent()) return { success: false, cancelled: true, error: error.message };
@@ -663,7 +662,8 @@ class PandoraAPI {
         const isCurrent = this._beginLogin({ refreshSession: true });
         this.premiumAuthToken = null;
         try {
-            const creds = config.getCredentials();
+            const creds = await config.getCredentials();
+            PandoraAPI.assertCurrent(isCurrent);
             if (!creds?.email || !creds?.password) {
                 return true; // Can't verify without credentials, allow to avoid lock-out
             }
@@ -687,7 +687,7 @@ class PandoraAPI {
 
             return this._checkLoginSubscription(response);
         } catch (e) {
-            if (e.cancelled) return false;
+            if (e.cancelled || !isCurrent()) return false;
             console.error('[API] Subscription re-check failed:', e?.message || '');
             // If we can't verify, allow — better than locking out paying users
             return true;

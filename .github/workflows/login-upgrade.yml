@@ -1,0 +1,58 @@
+name: Saved login upgrade
+
+on:
+  pull_request:
+    paths:
+      - config.js
+      - pandora-api.js
+      - package.json
+      - tests/electron-login-upgrade.js
+      - tests/run-login-upgrade.js
+      - .github/workflows/login-upgrade.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: Saved login from 2.0.2 on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: current
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: 0b717317f6319c168161cdc45cf27722d08c4b69 # v2.0.2
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: current/package-lock.json
+      - run: npm ci
+        working-directory: current
+      - name: Install Electron runtime
+        working-directory: current
+        run: npx --no install-electron
+      - name: Isolate the macOS test keychain on the hosted runner
+        if: runner.os == 'macOS'
+        run: |
+          keychain="$RUNNER_TEMP/upgrade.keychain-db"
+          password="$(openssl rand -hex 24)"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 1800 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -d user -s "$keychain"
+      - name: Sign in on 2.0.2, upgrade in place and restart twice
+        working-directory: current
+        run: node tests/run-login-upgrade.js ../previous

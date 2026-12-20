@@ -36,7 +36,7 @@ function setup(responses) {
         clearAll: () => { state.authToken = null; state.credentials = null; }
     };
     const API = loadModule(path.join(__dirname, '..', 'pandora-api.js'), { electron, './config': config });
-    return { api: new API(), state, cookies, calls, electron };
+    return { api: new API(), state, cookies, calls, electron, config };
 }
 
 const blocked = () => ({ status: 403, body: { ...challenge } });
@@ -478,6 +478,45 @@ test('a late login or subscription check cannot overwrite logout, restore or a n
         assert.equal(api.hasPremiumAccess(), false);
         assert.equal(api.authToken, expected.authToken);
     }
+});
+
+test('logout while the keychain is saving cannot restore the session or its credentials', async () => {
+    const { api, state, config } = setup([premium()]);
+    const writing = Promise.withResolvers();
+    const unlocked = Promise.withResolvers();
+    config.setCredentials = async (email, password, current) => {
+        writing.resolve();
+        await unlocked.promise;
+        if (current()) state.credentials = { email, password };
+    };
+    const attempt = api.login('listener@example.invalid', 'fixture');
+    await writing.promise;
+    assert.equal(state.authToken, 'expired-token');
+    api.logout();
+    unlocked.resolve();
+    assert.equal((await attempt).cancelled, true);
+    assert.equal(state.credentials, null);
+    assert.equal(state.authToken, null);
+    assert.equal(api.isAuthenticated(), false);
+    assert.equal(api.hasPremiumAccess(), false);
+});
+
+test('a delayed subscription check cannot submit credentials after sign-out', async () => {
+    const { api, config, calls } = setup([]);
+    const keychain = Promise.withResolvers();
+    config.getCredentials = () => keychain.promise;
+    const checking = api.verifySubscription();
+    api.logout();
+    keychain.resolve({ email: 'old@example.invalid', password: 'fixture' });
+    assert.equal(await checking, false);
+    assert.equal(calls.length, 0);
+});
+
+test('a failed asynchronous save does not undo a successful sign-in', async () => {
+    const { api, config } = setup([premium()]);
+    config.setCredentials = async () => { throw new Error('storage unavailable'); };
+    assert.equal((await api.login('listener@example.invalid', 'fixture')).success, true);
+    assert.equal(api.hasPremiumAccess(), true);
 });
 
 test('a late expired request cannot reauthenticate a logged-out or replaced session', async () => {

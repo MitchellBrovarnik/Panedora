@@ -10,7 +10,7 @@ function setup(t) {
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const electron = {
         app: { getPath: () => directory },
-        safeStorage: { isEncryptionAvailable: () => false }
+        safeStorage: { isAsyncEncryptionAvailable: async () => false }
     };
     const reopen = () => loadModule(path.join(__dirname, '..', 'config.js'), { electron });
     reopen.file = path.join(directory, 'panedora-config.json');
@@ -65,10 +65,10 @@ test('invalid levels are ignored on save and fall back to 100% when the file hol
     }
 });
 
-test('the last volume survives sign-out', t => {
+test('the last volume survives sign-out', async t => {
     const reopen = setup(t);
     const config = reopen();
-    config.setCredentials('listener@example.invalid', 'fixture-password');
+    await config.setCredentials('listener@example.invalid', 'fixture-password');
     config.setVolume(35);
     config.clearAll();
     assert.deepEqual(settings(reopen()), { volume: 35 });

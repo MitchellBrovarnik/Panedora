@@ -42,7 +42,7 @@ app.whenReady().then(async () => {
         return new Response(JSON.stringify(json), { headers: { 'Content-Type': 'application/json' } });
     });
     const config = require('../config');
-    config.setCredentials('fixture@example.invalid', 'fixture-password');
+    await config.setCredentials('fixture@example.invalid', 'fixture-password');
     assert.equal(config.setTrayOptions({ startHidden: true, minimize: true, close: true }), true);
     require('../main');
     await waitFor(() => BrowserWindow.getAllWindows().length, 'main window');
