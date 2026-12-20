@@ -775,14 +775,24 @@ async function login(username, password) {
     return result;
 }
 
-async function restoreSavedSession() {
-    const creds = config.getCredentials();
+async function restoreSavedSession({ refreshSession = false, isCurrent = () => true } = {}) {
+    const account = accountRevision;
+    const attempt = api.loginGeneration;
+    const creds = await config.getCredentials();
+    // A keychain prompt can outlive a logout, a manual login or a station switch.
+    if (account !== accountRevision || attempt !== api.loginGeneration || !isCurrent()) {
+        return { success: false, cancelled: true };
+    }
     if (!creds?.email || !creds?.password) {
         // First launch and an explicit sign-out both lead to the normal login form.
         return { success: false };
     }
 
     console.log('[Main] Attempting sign-in with saved credentials...');
+    if (refreshSession) {
+        // Keep the player mounted during a silent session renewal.
+        return api.login(creds.email, creds.password, { refreshSession, isCurrent });
+    }
     const result = await login(creds.email, creds.password);
     if (!result.success) {
         console.error('[Main] Saved-credential sign-in failed:', result.error || 'Unknown error');
@@ -2007,6 +2017,7 @@ ipcMain.handle('APP:INIT', async () => {
         // Auth tokens expire between sessions, so restoring a stale token
         // just causes 401s that trigger the relogin cascade anyway.
         const restoreResult = await restoreSavedSession();
+        if (restoreResult.cancelled) return { status: 'cancelled' };
         if (restoreResult.success) {
             return { status: 'authenticated' };
         }
@@ -2713,15 +2724,7 @@ app.whenReady().then(() => {
         try {
             console.log('[Main] Session expired. Attempting auto-relogin...');
             try {
-                // Re-authenticate without triggering a full UI re-render.
-                // login() calls sendLoginStatus(true) which flashes the UI and
-                // wipes the player state. Instead, just re-auth silently.
-                const creds = config.getCredentials();
-                if (!creds?.email || !creds?.password) {
-                    throw new Error('No saved credentials');
-                }
-                console.log('[Main] Attempting sign-in with saved credentials...');
-                const result = await api.login(creds.email, creds.password, { ...options, refreshSession: true });
+                const result = await restoreSavedSession({ ...options, refreshSession: true });
                 // A newer sign-in, logout or station change owns the UI now.
                 if (result.cancelled) return false;
                 if (result.success) {
@@ -2749,7 +2752,7 @@ app.whenReady().then(() => {
 
                     return true; // Relogin successful, return true for retry
                 }
-                sendToUI('UI:ERROR', { message: result.error });
+                if (result.error) sendToUI('UI:ERROR', { message: result.error });
             } catch (err) {
                 console.error('[Main] Auto-relogin failed:', err);
             }

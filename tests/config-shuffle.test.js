@@ -10,19 +10,19 @@ function setup(t) {
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const electron = {
         app: { getPath: () => directory },
-        safeStorage: { isEncryptionAvailable: () => false }
+        safeStorage: { isAsyncEncryptionAvailable: async () => false }
     };
     const reopen = () => loadModule(path.join(__dirname, '..', 'config.js'), { electron });
     reopen.file = path.join(directory, 'panedora-config.json');
     return reopen;
 }
 
-test('the installed version survives restart and sign-out without marking an empty profile as an upgrade', t => {
+test('the installed version survives restart and sign-out without marking an empty profile as an upgrade', async t => {
     const reopen = setup(t);
     const config = reopen();
     assert.equal(config.hasProfile(), false);
     config.setWhatsNewVersion('1.3.0');
-    config.setCredentials('listener@example.invalid', 'fixture-password');
+    await config.setCredentials('listener@example.invalid', 'fixture-password');
     config.clearAll();
     assert.equal(reopen().hasProfile(), true);
     assert.equal(reopen().getWhatsNewVersion(), '1.3.0');
@@ -44,13 +44,13 @@ test('only new profiles start on New Home, even if the app restarts before first
     assert.equal(upgraded().getDefaultHomeLayout(), 'classic');
 });
 
-test('update snooze survives app restart and account changes without storing account details', t => {
+test('update snooze survives app restart and account changes without storing account details', async t => {
     const reopen = setup(t);
     const first = reopen();
     assert.equal(first.getUpdateSnooze(), null);
     const snooze = { version: '1.2.0', until: 86400000 };
     first.setUpdateSnooze(snooze);
-    first.setCredentials('listener@example.invalid', 'fixture-password');
+    await first.setCredentials('listener@example.invalid', 'fixture-password');
     first.clearAll();
     assert.deepEqual({ ...reopen().getUpdateSnooze() }, snooze);
 });
@@ -69,67 +69,67 @@ test('Discord sharing is opt-in and its local preference persists across restart
     assert.equal(reopen().getDiscordEnabled(), false);
 });
 
-test('remembered Shuffle is restored from disk after the config module restarts', t => {
+test('remembered Shuffle is restored from disk after the config module restarts', async t => {
     const reopen = setup(t);
     const first = reopen();
-    first.setCredentials('Listener@Example.invalid', 'fixture-password');
+    await first.setCredentials('Listener@Example.invalid', 'fixture-password');
     first.rememberShuffle({ stationId: 'shuffle-123', lastPlayed: '2026-01-01T12:00:00.000Z' });
     const restarted = reopen();
     assert.equal(restarted.getRememberedShuffle().stationId, 'shuffle-123');
     assert.equal(restarted.getRememberedShuffle().isShuffle, true);
     assert.equal(restarted.getRememberedShuffle().lastPlayed, '2026-01-01T12:00:00.000Z');
-    restarted.setCredentials('listener@example.invalid', 'new-fixture-password');
+    await restarted.setCredentials('listener@example.invalid', 'new-fixture-password');
     assert.equal(restarted.getRememberedShuffle().stationId, 'shuffle-123');
 });
 
-test('remembered Shuffle belongs to its account and is cleared on logout', t => {
+test('remembered Shuffle belongs to its account and is cleared on logout', async t => {
     const reopen = setup(t);
     const config = reopen();
     config.rememberShuffle({ stationId: 'no-account' });
     assert.equal(config.getRememberedShuffle(), null);
-    config.setCredentials('first@example.invalid', 'fixture-password');
+    await config.setCredentials('first@example.invalid', 'fixture-password');
     config.rememberShuffle({ stationId: 'first-shuffle' });
-    config.setCredentials('second@example.invalid', 'fixture-password');
+    await config.setCredentials('second@example.invalid', 'fixture-password');
     assert.equal(config.getRememberedShuffle(), null);
     config.rememberShuffle({ stationId: 'second-shuffle' });
     assert.equal(reopen().getRememberedShuffle().stationId, 'second-shuffle');
     config.clearAll();
     const afterLogout = reopen();
-    afterLogout.setCredentials('second@example.invalid', 'fixture-password');
+    await afterLogout.setCredentials('second@example.invalid', 'fixture-password');
     assert.equal(afterLogout.getRememberedShuffle(), null);
 });
 
-test('station recency survives restart, stays account-specific and forgets removed stations', t => {
+test('station recency survives restart, stays account-specific and forgets removed stations', async t => {
     const reopen = setup(t);
     const first = reopen();
-    first.setCredentials('Listener@Example.invalid', 'fixture-password');
+    await first.setCredentials('Listener@Example.invalid', 'fixture-password');
     first.rememberStationPlayed('station-1', '2026-10-07T20:00:00.000Z');
     first.rememberStationPlayed('station-2', '2026-10-07T21:00:00.000Z');
     const restarted = reopen();
     assert.equal(restarted.getStationRecency()['station-2'], '2026-10-07T21:00:00.000Z');
-    restarted.setCredentials('listener@example.invalid', 'changed-password');
+    await restarted.setCredentials('listener@example.invalid', 'changed-password');
     assert.equal(Object.keys(restarted.getStationRecency()).length, 2);
     restarted.forgetStationRecency('station-2');
     assert.equal(reopen().getStationRecency()['station-2'], undefined);
     assert.ok(reopen().getStationRecency()['station-1']);
-    restarted.setCredentials('other@example.invalid', 'fixture-password');
+    await restarted.setCredentials('other@example.invalid', 'fixture-password');
     assert.equal(Object.keys(restarted.getStationRecency()).length, 0);
     restarted.rememberStationPlayed('other-station', '2026-10-07T22:00:00.000Z');
     assert.deepEqual(Object.keys(reopen().getStationRecency()), ['other-station']);
     restarted.clearAll();
     assert.equal(Object.keys(reopen().getStationRecency()).length, 0);
-    restarted.setCredentials('other@example.invalid', 'fixture-password');
+    await restarted.setCredentials('other@example.invalid', 'fixture-password');
     assert.deepEqual(Object.keys(reopen().getStationRecency()), ['other-station']);
-    restarted.setCredentials('listener@example.invalid', 'fixture-password');
+    await restarted.setCredentials('listener@example.invalid', 'fixture-password');
     assert.deepEqual(Object.keys(reopen().getStationRecency()), ['station-1']);
 });
 
-test('sign-out preserves station dates and playback preferences only for the same listener', t => {
+test('sign-out preserves station dates and playback preferences only for the same listener', async t => {
     const reopen = setup(t);
     const cfg = reopen();
     const morning = '2026-10-07T08:00:00.000Z';
     const night = '2026-10-07T22:00:00.000Z';
-    cfg.setCredentials('One@Example.invalid', 'fixture');
+    await cfg.setCredentials('One@Example.invalid', 'fixture');
     assert.equal(cfg.setAfterPlayback('return'), true);
     cfg.rememberStationPlayed('shared', morning);
     cfg.setShuffleReturnMode('shared', 5);
@@ -139,7 +139,7 @@ test('sign-out preserves station dates and playback preferences only for the sam
     assert.equal(signedOut.setAfterPlayback('radio'), false);
     signedOut.rememberStationPlayed('shared', night);
     assert.deepEqual(Object.keys(signedOut.getStationRecency()), []);
-    signedOut.setCredentials('two@example.invalid', 'fixture');
+    await signedOut.setCredentials('two@example.invalid', 'fixture');
     assert.equal(signedOut.getAfterPlayback(), 'stop');
     assert.deepEqual(Object.keys(signedOut.getStationRecency()), []);
     signedOut.rememberStationPlayed('shared', night);
@@ -147,7 +147,7 @@ test('sign-out preserves station dates and playback preferences only for the sam
     signedOut.clearAll();
     assert.doesNotMatch(fs.readFileSync(reopen.file, 'utf8'), /@example\.invalid|fixture/i);
     const again = reopen();
-    again.setCredentials(' one@example.invalid ', 'new-password');
+    await again.setCredentials(' one@example.invalid ', 'new-password');
     assert.equal(again.getAfterPlayback(), 'return');
     assert.equal(again.getStationRecency().shared, morning);
     assert.equal(again.getShuffleReturnMode('shared'), null);
@@ -156,15 +156,15 @@ test('sign-out preserves station dates and playback preferences only for the sam
     assert.equal(again.setAfterPlayback('stop'), true);
     again.forgetStationRecency('shared');
     again.clearAll();
-    again.setCredentials('two@example.invalid', 'fixture');
+    await again.setCredentials('two@example.invalid', 'fixture');
     assert.equal(again.getAfterPlayback(), 'radio');
     assert.equal(again.getStationRecency().shared, night);
-    again.setCredentials('one@example.invalid', 'fixture');
+    await again.setCredentials('one@example.invalid', 'fixture');
     assert.equal(reopen().getAfterPlayback(), 'stop');
     assert.deepEqual(Object.keys(reopen().getStationRecency()), []);
 });
 
-test('upgrade keeps legacy playback fields under their recorded owners even on first sign-out', t => {
+test('upgrade keeps legacy playback fields under their recorded owners even on first sign-out', async t => {
     const reopen = setup(t);
     const time = '2026-10-07T20:00:00.000Z';
     fs.writeFileSync(reopen.file, JSON.stringify({
@@ -178,15 +178,15 @@ test('upgrade keeps legacy playback fields under their recorded owners even on f
     cfg.clearAll();
     assert.doesNotMatch(fs.readFileSync(reopen.file, 'utf8'), /@example\.invalid/i);
     const next = reopen();
-    next.setCredentials('one@example.invalid', 'fixture');
+    await next.setCredentials('one@example.invalid', 'fixture');
     assert.equal(next.getAfterPlayback(), 'radio');
     assert.deepEqual(Object.keys(next.getStationRecency()), []);
-    next.setCredentials('two@example.invalid', 'fixture');
+    await next.setCredentials('two@example.invalid', 'fixture');
     assert.equal(next.getAfterPlayback(), 'stop');
     assert.deepEqual({ ...next.getStationRecency() }, { A: time });
 });
 
-test('both legacy playback fields migrate together without losing later edits', t => {
+test('both legacy playback fields migrate together without losing later edits', async t => {
     const reopen = setup(t);
     const account = 'test@example.invalid';
     const time = '2026-10-07T20:00:00.000Z';
@@ -200,19 +200,19 @@ test('both legacy playback fields migrate together without losing later edits', 
     cfg.rememberStationPlayed('B', time);
     cfg.clearAll();
     const next = reopen();
-    next.setCredentials(account, 'fixture');
+    await next.setCredentials(account, 'fixture');
     assert.equal(next.getAfterPlayback(), 'return');
     assert.deepEqual({ ...next.getStationRecency() }, { A: time, B: time });
 });
 
-test('sign-out keeps local mixes and the active preset but clears login data', t => {
+test('sign-out keeps local mixes and the active preset but clears login data', async t => {
     const reopen = setup(t);
     const cfg = reopen();
     const mix = {
         mode: 'custom', ids: ['A', 'B'], activePreset: 'Study', lastShuffle: 'preset:Weekend',
         presets: [{ name: 'Study', ids: ['A', 'B'] }, { name: 'Weekend', ids: ['C'] }]
     };
-    cfg.setCredentials('One@Example.invalid', 'fixture');
+    await cfg.setCredentials('One@Example.invalid', 'fixture');
     cfg.setAuthToken('fixture-auth');
     cfg.setCsrfToken('fixture-csrf');
     cfg.setListenerId('fixture-listener');
@@ -228,32 +228,32 @@ test('sign-out keeps local mixes and the active preset but clears login data', t
     for (const key of ['credentials', 'authToken', 'csrfToken', 'listenerId']) {
         assert.equal(stored[key], null);
     }
-    signedOut.setCredentials(' one@example.invalid ', 'new-password');
+    await signedOut.setCredentials(' one@example.invalid ', 'new-password');
     assert.deepEqual(structuredClone(signedOut.getLocalMix()), mix);
 });
 
-test('switching accounts preserves independent shuffle sources, selections and deletions', t => {
+test('switching accounts preserves independent shuffle sources, selections and deletions', async t => {
     const reopen = setup(t);
     const cfg = reopen();
     const first = { mode: 'custom', ids: ['A'], presets: [], activePreset: null };
     const second = { mode: 'pandora', ids: ['B'], presets: [{ name: 'Study', ids: ['B'] }], activePreset: null };
-    cfg.setCredentials('one@example.invalid', 'fixture');
+    await cfg.setCredentials('one@example.invalid', 'fixture');
     cfg.setLocalMix({ ...first, presets: [{ name: 'Study', ids: ['A'] }], activePreset: 'Study' });
     cfg.setLocalMix(first);
     cfg.clearAll();
-    cfg.setCredentials('two@example.invalid', 'fixture');
+    await cfg.setCredentials('two@example.invalid', 'fixture');
     assert.deepEqual(structuredClone(cfg.getLocalMix()), { mode: 'pandora', ids: [] });
     cfg.setLocalMix(second);
     cfg.clearAll();
     const restarted = reopen();
-    restarted.setCredentials('one@example.invalid', 'fixture');
+    await restarted.setCredentials('one@example.invalid', 'fixture');
     assert.deepEqual(structuredClone(restarted.getLocalMix()), first);
     restarted.clearAll();
-    restarted.setCredentials('two@example.invalid', 'fixture');
+    await restarted.setCredentials('two@example.invalid', 'fixture');
     assert.deepEqual(structuredClone(restarted.getLocalMix()), second);
 });
 
-test('the first sign-out after upgrading preserves existing mixes without saving them again', t => {
+test('the first sign-out after upgrading preserves existing mixes without saving them again', async t => {
     const reopen = setup(t);
     const account = 'original@example.invalid';
     const mix = { mode: 'custom', ids: ['A'], presets: [{ name: 'Study', ids: ['A'] }], activePreset: 'Study' };
@@ -263,15 +263,15 @@ test('the first sign-out after upgrading preserves existing mixes without saving
     cfg.clearAll();
     assert.doesNotMatch(fs.readFileSync(reopen.file, 'utf8'), /original@example\.invalid/);
     const next = reopen();
-    next.setCredentials('other@example.invalid', 'fixture');
+    await next.setCredentials('other@example.invalid', 'fixture');
     assert.equal(next.getLocalMix().mode, 'pandora');
     next.setLocalMix({ mode: 'custom', ids: ['B'], presets: [], activePreset: null });
     next.clearAll();
-    next.setCredentials(account, 'fixture');
+    await next.setCredentials(account, 'fixture');
     assert.deepEqual(structuredClone(next.getLocalMix()), mix);
 });
 
-test('upgrading never assigns a previous login’s mix to the current account', t => {
+test('upgrading never assigns a previous login’s mix to the current account', async t => {
     const reopen = setup(t);
     const localMix = { account: 'one@example.invalid', mode: 'custom', ids: ['A'] };
     fs.writeFileSync(reopen.file, JSON.stringify({ credentials: { email: 'two@example.invalid' }, localMix }));
@@ -279,29 +279,29 @@ test('upgrading never assigns a previous login’s mix to the current account', 
     assert.deepEqual(structuredClone(cfg.getLocalMix()), { mode: 'pandora', ids: [] });
     cfg.clearAll();
     const restored = reopen();
-    restored.setCredentials(localMix.account, 'fixture');
+    await restored.setCredentials(localMix.account, 'fixture');
     assert.deepEqual(Array.from(restored.getLocalMix().ids), ['A']);
 });
 
-test('a tune retained for shuffle can be recovered after restart by the same account', t => {
+test('a tune retained for shuffle can be recovered after restart by the same account', async t => {
     const reopen = setup(t);
     const config = reopen();
-    config.setCredentials('first@example.invalid', 'fixture');
+    await config.setCredentials('first@example.invalid', 'fixture');
     assert.equal(config.setShuffleReturnMode('station-1', 5), true);
     const restarted = reopen();
     assert.equal(restarted.getShuffleReturnMode('station-1'), 5);
-    restarted.setCredentials('second@example.invalid', 'fixture');
+    await restarted.setCredentials('second@example.invalid', 'fixture');
     assert.equal(restarted.getShuffleReturnMode('station-1'), null);
-    restarted.setCredentials('first@example.invalid', 'fixture');
+    await restarted.setCredentials('first@example.invalid', 'fixture');
     assert.equal(restarted.getShuffleReturnMode('station-1'), 5);
     assert.equal(restarted.setShuffleReturnMode('station-1', null), true);
     assert.equal(reopen().getShuffleReturnMode('station-1'), null);
 });
 
-test('a listening mode and a return to My Station survive restart without crossing accounts', t => {
+test('a listening mode and a return to My Station survive restart without crossing accounts', async t => {
     const reopen = setup(t);
     const config = reopen();
-    config.setCredentials('first@example.invalid', 'fixture');
+    await config.setCredentials('first@example.invalid', 'fixture');
     const preset = { name: 'Fresh', ids: ['a'], tuneMode: 'Discovery' };
     const mix = { mode: 'custom', ids: ['a'], presets: [preset], activePreset: 'Fresh', tuneMode: 'Discovery' };
     assert.equal(config.setLocalMix(mix), true);
@@ -309,28 +309,28 @@ test('a listening mode and a return to My Station survive restart without crossi
     const restarted = reopen();
     assert.deepEqual(structuredClone(restarted.getLocalMix()), mix);
     assert.equal(restarted.getShuffleReturnMode('a'), 0);
-    restarted.setCredentials('second@example.invalid', 'fixture');
+    await restarted.setCredentials('second@example.invalid', 'fixture');
     assert.equal(restarted.getLocalMix().tuneMode, undefined);
     assert.equal(restarted.getShuffleReturnMode('a'), null);
-    restarted.setCredentials('first@example.invalid', 'fixture');
+    await restarted.setCredentials('first@example.invalid', 'fixture');
     assert.equal(restarted.getShuffleReturnMode('a'), 0);
     assert.equal(restarted.setShuffleReturnMode('a', null), true);
     assert.equal(reopen().getShuffleReturnMode('a'), null);
 });
 
-test('smart choices follow each login and mix across restarts without song data', t => {
+test('smart choices follow each login and mix across restarts without song data', async t => {
     const reopen = setup(t);
     const cfg = reopen();
-    cfg.setCredentials('local@example.invalid', 'fixture');
+    await cfg.setCredentials('local@example.invalid', 'fixture');
     const smart = { preload: true, preferUnrated: true };
     const mix = { mode: 'custom', ids: ['a'], activePreset: 'New', smart, presets: [
         { name: 'New', ids: ['a'], smart }, { name: 'Other', ids: ['a'], smart: { avoidRecent: true } }
     ] };
     assert.equal(cfg.setLocalMix(mix), true);
     assert.deepEqual(structuredClone(reopen().getLocalMix()), mix);
-    cfg.setCredentials('second@example.invalid', 'fixture');
+    await cfg.setCredentials('second@example.invalid', 'fixture');
     assert.equal(reopen().getLocalMix().smart, undefined);
-    cfg.setCredentials('local@example.invalid', 'fixture');
+    await cfg.setCredentials('local@example.invalid', 'fixture');
     cfg.setLocalMix({ ...mix, mode: 'pandora' });
     assert.equal(reopen().getLocalMix().smart, undefined);
     assert.deepEqual(structuredClone(reopen().getLocalMix().presets), mix.presets);
