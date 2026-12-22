@@ -4419,10 +4419,12 @@ function initAPIListeners() {
         if (report.playing && report.trackToken && (lastHeard?.trackToken !== report.trackToken ||
             lastHeard.playbackGeneration !== report.playbackGeneration)) {
             const heard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration };
+            const tuneMode = AppState.playerState.shuffleMix?.tuneMode;
             lastHeard = heard;
             window.api.player.heard?.(heard)?.then(message => {
                 const state = AppState.playerState;
                 if (message && lastHeard === heard && AppState.isLoggedIn && state.isPlaying &&
+                    state.shuffleMix?.tuneMode === tuneMode &&
                     !state.stationLoading && !state.streamBlocked && state.trackToken === heard.trackToken &&
                     state.playbackGeneration === heard.playbackGeneration) showMixToast(message);
             });
@@ -4501,6 +4503,13 @@ function initAPIListeners() {
             failedAudioRevision = null;
         }
         const previous = AppState.playerState;
+        if (previous.shuffleMix && state.shuffleMix && previous.shuffleMix.tuneMode !== state.shuffleMix.tuneMode) {
+            // A mode edit leaves this song playing. Release only the detached
+            // audio and allow timeupdate to prepare the same station again.
+            discardPreparedAudio();
+            preparation = null;
+            dismissMixToast();
+        }
         if (state.queue?.length || state.streamBlocked || state.isPlaying === false) preparation = null;
         let warmed = takePreparedAudio(state);
         if (replayBuffer && state.replayId === replayBuffer.id) {

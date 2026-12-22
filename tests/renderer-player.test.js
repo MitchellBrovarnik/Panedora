@@ -111,7 +111,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
     const state = (value = {}) => onState({ audioURL: 'https://fixture.invalid/buffer.wav', trackToken: 'saved-track', playbackGeneration: 1, isPlaying: false, ...value });
     testWindow.testState.isLoggedIn = true;
     return {
-        state, trayReports, node: document.getElementById, replayRecent: testWindow.replayRecent,
+        state, onState, trayReports, node: document.getElementById, replayRecent: testWindow.replayRecent,
         mini: () => onMiniMode({ isMini: true }),
         action: name => mediaActions.get(name)(),
         get audio() { return audio; },
@@ -718,6 +718,32 @@ test('catalog media errors refresh the same recording and never schedule a stati
     assert.equal(s.recoveryRequests[0].trackToken, 'saved-track');
     s.fireTimers();
     assert.equal(s.nextRequests.length, 0);
+});
+
+test('a live shuffle mode change releases the old preload and retries without interrupting audio', async () => {
+    let attempts = 0;
+    const notice = Promise.withResolvers();
+    const s = setup({ heard: () => notice.promise, prepareMix: async () => ({
+        audioURL: 'https://fixture.invalid/next-' + ++attempts, expires: Date.now() + 60000
+    }) });
+    const mix = { smart: { preload: true }, canPreload: true, tuneMode: 'Artist Only' };
+    s.state({ isPlaying: true, isShuffle: true, shuffleMix: mix, duration: 240 });
+    const playing = s.audio;
+    playing.currentTime = 15;
+    playing.dispatch('timeupdate');
+    await new Promise(resolve => setImmediate(resolve));
+    const prepared = s.audio;
+    assert.match(prepared.src, /next-1$/);
+    s.onState({ shuffleMix: { ...mix, tuneMode: null } });
+    notice.resolve('Artist Only is unavailable');
+    assert.equal(prepared.src, '');
+    assert.equal(playing.paused, false);
+    assert.equal(playing.currentTime, 15);
+    playing.dispatch('timeupdate');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(s.audio.src, /next-2$/);
+    assert.equal(s.toasts.length, 0);
+    assert.equal(s.pauseRequests, 0);
 });
 
 test('Shuffle prepares once after a second of playback, even on a long track', async () => {
