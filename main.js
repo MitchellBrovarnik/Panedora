@@ -1163,6 +1163,24 @@ function cancelMixPreparation() {
     }
 }
 
+// Save changes the tuning of future songs without restarting the current
+// track, drawing another station or disturbing the listener's manual queue.
+function updateMixMode(mix, tuneMode) {
+    if (mix.tuneMode === tuneMode) return;
+    mix.tuneMode = tuneMode;
+    mix.modeRevision++;
+    delete mix.fallbackTracks;
+    delete mix.notifiedStations;
+    delete mix.preloadReason;
+    if (mix !== activeMix) return;
+
+    cancelMixPreparation();
+    // A one-station mix can advance within its current Pandora fragment.
+    currentPlaylist.splice(currentTrackIndex + 1);
+    sendToUI('UI:PLAYER_STATE', { shuffleMix: getCurrentState().shuffleMix,
+        upcomingArtwork: [], playlistLength: currentPlaylist.length });
+}
+
 // Speculation is read-only. Never start a new station, change its tuning, take
 // over a device, or report the candidate as playing until it actually wins.
 function matchesMixMode(mix, offer) {
@@ -1192,7 +1210,7 @@ async function prepareMix(expected) {
     const lifetime = Math.min(MAX_MIX_PRELOAD_MS, Math.max(35000, Math.ceil(expected.remaining * 1000) + 15000));
     delete mix.preloadReason;
     const slot = mixPreparation = {
-        mix, stationId, id: ++preparationId, playbackGeneration, trackToken: expected.trackToken,
+        mix, modeRevision: mix.modeRevision, stationId, id: ++preparationId, playbackGeneration, trackToken: expected.trackToken,
         selection: selectionRevision, session: api.loginGeneration, abort: new AbortController(),
         expires: Date.now() + lifetime
     };
@@ -1243,11 +1261,23 @@ async function prepareMix(expected) {
 
 // All local shuffle fragments go through the same check, including refills,
 // expired audio, session renewal and device takeover.
-async function getStationPlaylist(stationId, generation, { start = false, startingAtTrackId = null, prepared = null } = {}) {
+async function getStationPlaylist(stationId, generation, options = {}) {
+    const mix = activeMix;
+    // A save can land during the handoff, even after a mode was confirmed.
+    // Retry that same station without consuming a second turn in the shuffle.
+    while (true) {
+        const revision = mix?.modeRevision;
+        const isCurrent = () => generation === playbackGeneration && revision === mix?.modeRevision;
+        const result = await readStationPlaylist(stationId, options, isCurrent);
+        if (options.start && mix?.smart?.avoidRecent && historySession && isCurrent()) await historySession.ready;
+        if (generation !== playbackGeneration || result.streamConflict || isCurrent()) return result;
+    }
+}
+
+async function readStationPlaylist(stationId, { start = false, startingAtTrackId = null, prepared = null }, isCurrent) {
     const mix = activeMix;
     const localShuffle = !!mix;
     const restoreMode = start && !localShuffle ? config.getShuffleReturnMode(stationId) : null;
-    const isCurrent = () => generation === playbackGeneration;
     const saveError = { error: 'Could not save the station’s previous tune mode. Try Play again.' };
 
     // A refill can have a different mode from the song still playing. Mark
@@ -1273,7 +1303,8 @@ async function getStationPlaylist(stationId, generation, { start = false, starti
             !rememberShuffleReturnMode(stationId, before.currentModeId)) return saveError;
         // Validate again at handoff. A mode change, session refresh or stale URL
         // falls through to a normal station start, including its mode fallback.
-        if (localShuffle && prepared && prepared.mix === mix && prepared.stationId === stationId &&
+        if (localShuffle && prepared && prepared.mix === mix && prepared.modeRevision === mix.modeRevision &&
+            prepared.stationId === stationId &&
             prepared.session === api.loginGeneration && Date.now() < prepared.expires &&
             before.currentModeId === prepared.mode && matchesMixMode(mix, before)) {
             return forMode({ tracks: prepared.tracks, preparedId: prepared.id }, mixTargetMode(mix.tuneMode, before));
@@ -1415,9 +1446,6 @@ async function playStation(stationId, startingAtTrackId = null, mix = null, prep
     currentTrackIndex = 0;
     sendPlayerState({ ...getCurrentState(), preparingId: prepared?.id });
     const result = await getStationPlaylist(stationId, generation, { start: true, startingAtTrackId, prepared });
-    if (mix?.smart?.avoidRecent && historySession && generation === playbackGeneration) {
-        await historySession.ready;
-    }
     if (generation !== playbackGeneration) return getCurrentState();
     stationLoading = false;
     if (result.streamConflict) {
@@ -2118,8 +2146,7 @@ ipcMain.handle('PLAYER:HEARD', (event, expected) => {
     rememberHeardSource();
     if (isMiniPlayer || !activeMix?.fallbackTracks?.has(track) || !currentStation) return;
 
-    // Each playShuffle call creates a mix with a single fixed listening mode.
-    // Keep this per session across rounds, pauses and renderer reloads.
+    // Notify once per station until the user changes this mix's mode.
     const notified = activeMix.notifiedStations ??= new Set();
     if (notified.has(currentStation.stationId)) return;
     notified.add(currentStation.stationId);
@@ -2520,7 +2547,12 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     const saved = config.setLocalMix(mix);
     // During on-demand playback the interrupted round lives on the return station.
     const playingMix = activeMix ?? catalogSession?.returnStation?.mix;
-    if (saved && playingMix?.name) playingMix.name = retainedName(playingMix.name);
+    if (saved && playingMix?.name) {
+        playingMix.name = retainedName(playingMix.name);
+        if (activePreset && playingMix.name === activePreset.name) {
+            updateMixMode(playingMix, activePreset.tuneMode ?? null);
+        }
+    }
     return saved;
 });
 
@@ -2576,7 +2608,7 @@ function playLocalShuffle(saved) {
         ? saved.presets?.findLast(preset => preset.ids.length === saved.ids.length &&
             preset.ids.every(id => saved.ids.includes(id)))?.name
         : saved.activePreset;
-    const mix = { ids:saved.ids, all:saved.mode === 'all', name, tuneMode, bag:[],
+    const mix = { ids:saved.ids, all:saved.mode === 'all', name, tuneMode, modeRevision: 0, bag:[],
         ...SmartShuffle.options(saved.smart) };
     const id = nextMixStation(mix);
     if (!id) return { error:'No eligible stations. Open Edit mix on the Shuffle Stations card.' };
