@@ -2263,6 +2263,57 @@ test('local Shuffle covers predict the next distinct stations without consuming 
     }
 });
 
+test('local mixes keep half a round between turns from the same station, including across previews', async () => {
+    for (const size of [2, 3, 4, 5, 10, 11, 100]) {
+        const ids = Array.from({ length: size }, (_, i) => 'station-' + i);
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids }), getRememberedShuffle: () => null });
+        s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+        await s.loadStations();
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const last = new Map();
+        for (let round = 0; round < 5; round++) {
+            const seen = new Set();
+            for (let pos = 0; pos < size; pos++) {
+                const turn = round * size + pos;
+                if (turn) {
+                    const expected = s.getCurrentState().shuffleMix.stationOrder[1];
+                    await s.skipTrack();
+                    assert.equal(s.getCurrentState().stationId, expected);
+                }
+                const id = s.getCurrentState().stationId;
+                if (last.has(id)) {
+                    assert.ok(turn - last.get(id) - 1 >= Math.floor(size / 2),
+                        'Repeated ' + id + ' too early at turn ' + turn + ' of mix size ' + size);
+                }
+                seen.add(id);
+                last.set(id, turn);
+            }
+            assert.deepEqual(seen, new Set(ids));
+        }
+    }
+});
+
+test('a one-station mix that regains eligible members delays the last station without losing it', async () => {
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids }), getRememberedShuffle: () => null });
+    let available = ['a'];
+    s.api.getStations = async () => available.map(stationId => ({ stationId }));
+    s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+    await s.loadStations();
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(s.getCurrentState().stationId, 'a');
+    available = ids;
+    await s.loadStations();
+    const round = [];
+    for (let i = 0; i < ids.length; i++) {
+        await s.skipTrack();
+        round.push(s.getCurrentState().stationId);
+    }
+    assert.deepEqual(new Set(round), new Set(ids));
+    assert.ok(round.indexOf('a') >= 2);
+});
+
 test('a collection refresh replaces the removed station in the cover preview and in playback', async () => {
     const ids = ['station-1', 'station-2', 'station-3'];
     const s = setup({ getLocalMix: () => ({ mode: 'custom', ids }), getRememberedShuffle: () => null });

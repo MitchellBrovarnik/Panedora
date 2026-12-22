@@ -2346,15 +2346,31 @@ function updatePresetMembers(previous, visible, editable, checked) {
     return kept.concat(visible.filter(id => !existing.has(id)));
 }
 
-function shuffleRound(candidates, previous) {
-    const bag = [...candidates];
-    for (let i = bag.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [bag[i], bag[j]] = [bag[j], bag[i]];
+// The bag is consumed from the end. Project the last few unplayed turns
+// into the history so a preview at the boundary is safe to preload.
+function shuffleRound(candidates, mix) {
+    const gap = Math.floor(candidates.size / 2);
+    const recent = mix.recentIds ?? [mix.currentId ?? currentStation?.stationId];
+    const newest = [...mix.bag, ...recent].slice(0, gap);
+    const blocked = new Set();
+    const release = [];
+    newest.forEach((id, age) => {
+        if (!candidates.has(id) || blocked.has(id)) return;
+        blocked.add(id);
+        release[gap - age - 1] = id;
+    });
+    const pool = [...candidates].filter(id => !blocked.has(id));
+    const bag = [];
+    // Each turn releases one old station. Draw uniformly from the choices
+    // available now, removing each pick so every station gets exactly one turn.
+    for (let turn = 0; turn < candidates.size; turn++) {
+        const pick = Math.floor(Math.random() * pool.length);
+        bag.push(pool[pick]);
+        pool[pick] = pool[pool.length - 1];
+        pool.pop();
+        if (release[turn] !== undefined) pool.push(release[turn]);
     }
-    const last = bag.length - 1;
-    if (last > 0 && bag[last] === previous) [bag[0], bag[last]] = [bag[last], bag[0]];
-    return bag;
+    return bag.reverse();
 }
 
 // Keep enough of the next round for four distinct covers, even during a replay.
@@ -2367,13 +2383,18 @@ function syncMixRounds(mix, draw = false) {
         mix.nextBag.at(-1) === previous)) mix.nextBag = null;
     if (draw) {
         if (!mix.bag.length) {
-            mix.bag = mix.nextBag ?? shuffleRound(eligible, previous);
+            mix.bag = mix.nextBag ?? shuffleRound(eligible, mix);
             mix.nextBag = null;
         }
         mix.currentId = mix.bag.pop();
+        if (mix.currentId != null) {
+            const recent = mix.recentIds ??= [];
+            recent.unshift(mix.currentId);
+            recent.length = Math.min(recent.length, Math.max(1, Math.floor(eligible.size / 2)));
+        }
     }
     if (!mix.nextBag && eligible.size && mix.bag.length < 4) {
-        mix.nextBag = shuffleRound(eligible, mix.bag[0] ?? mix.currentId);
+        mix.nextBag = shuffleRound(eligible, mix);
     }
 }
 
