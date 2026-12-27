@@ -967,11 +967,27 @@ async function editLocalMix(fresh = false) {
             else issue = conflict(title, ids);
         }
         if (issue) status.textContent = issue;
-        else if (removedPresets.length) {
-            const count = removedPresets.length === 1 ? '1 mix' : removedPresets.length + ' mixes';
-            const next = custom ? '“' + title + '”' : 'Pandora Shuffle';
-            status.textContent = 'Save to remove ' + count + ' and use ' + next + '.';
-        } else status.textContent = (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
+        else {
+            let prefix = custom ? ids.length + ' selected · ' : '';
+            if (removedPresets.length) {
+                const count = removedPresets.length === 1 ? '1 mix' : removedPresets.length + ' mixes';
+                const next = custom ? '“' + title + '”' : 'Pandora Shuffle';
+                prefix = 'Save to remove ' + count + ' and use ' + next + '. ';
+            }
+            const playing = AppState.playerState.shuffleMix;
+            // The picker retains the original preset name during a rename.
+            let hint = removedPresets.length ? '' : 'Applies next time you start Shuffle';
+            if (custom && picker.value && picker.value === playing?.name &&
+                tune.value !== (playing.tuneMode || '') && window.api.platform !== 'demo') {
+                hint = 'Listening mode changes on this mix’s next song.';
+                const currentIds = new Set(playing.ids);
+                if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
+                    Object.entries(choices).some(([key, box]) => box.checked !== !!playing.smart?.[key])) {
+                    hint += ' Station and Smarter Shuffle edits apply next time you start Shuffle.';
+                }
+            }
+            status.textContent = (prefix + hint).trim();
+        }
         find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
         return !issue;
     }
@@ -1046,20 +1062,17 @@ async function editLocalMix(fresh = false) {
 
 function renderLibraryPage() {
     const filterQuery = AppState.libraryFilter || '';
-
-    // Sort alphabetically for the full collection
-    const sortedStations = [...AppState.stations]
+    const query = filterQuery.trim().toLowerCase();
+    // The Shuffle shortcut exists with or without a saved Pandora Shuffle row.
+    const stations = AppState.stations.filter(station => !isShuffleCollectionStation(station));
+    const regular = stations.filter(station => (station.name || '').toLowerCase().includes(query))
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-
-    // Apply filter
-    const filtered = filterQuery
-        ? sortedStations.filter(s => s.name.toLowerCase().includes(filterQuery.toLowerCase()))
-        : sortedStations;
+    const showShuffle = 'shuffle stations'.includes(query);
 
     let cardsHtml = '';
 
     // Always pin the Shuffle Stations card to the top if it matches the filter
-    if (!filterQuery || 'shuffle'.includes(filterQuery.toLowerCase())) {
+    if (showShuffle) {
         const shuffleIconUrl = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 2 20 20'%3E%3Cpath fill='%23ffffff' opacity='0.9' d='M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z'/%3E%3C/svg%3E";
         cardsHtml += `
             <div class="card" id="library-shuffle-card" tabindex="0">
@@ -1076,7 +1089,6 @@ function renderLibraryPage() {
             </div>`;
     }
 
-    const regular = filtered.filter(station => !isShuffleCollectionStation(station));
     const pinsEnabled = window.RadioHome?.enabled();
     const ordered = pinsEnabled ? window.RadioHome.pinnedFirst(regular) : regular;
     ordered.forEach(station => {
@@ -1089,9 +1101,10 @@ function renderLibraryPage() {
         );
     });
 
-    const countLabel = filterQuery
-        ? `${filtered.length} of ${AppState.stations.length} stations`
-        : `${AppState.stations.length} Stations`;
+    const stationCount = query
+        ? `${regular.length} of ${stations.length} stations`
+        : `${stations.length} Stations`;
+    const countLabel = !showShuffle ? stationCount : regular.length ? stationCount + ' + Shuffle' : 'Shuffle Stations';
 
     DOM.pageContent.innerHTML = `
     <div class="fade-in">

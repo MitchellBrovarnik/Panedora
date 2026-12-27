@@ -50,63 +50,124 @@ function migratePlayback(stored, afterPlayback, stationRecency) {
     stored.playbackByAccount = profiles;
 }
 
-// Read config from file
-function readConfig() {
-    try {
-        const configPath = getConfigPath();
-        if (fs.existsSync(configPath)) {
-            const data = fs.readFileSync(configPath, 'utf8');
-            const { localMix, afterPlayback, stationRecency, ...stored } = JSON.parse(data);
-            if (afterPlayback || stationRecency) migratePlayback(stored, afterPlayback, stationRecency);
-            // Migrate the old single mix under its original owner on the next config write.
-            const owner = accountKey(localMix?.account);
-            if (owner && Array.isArray(localMix.ids)) {
-                const { mode, ids, presets, activePreset } = localMix;
-                stored.localMixes = { [owner]: { mode, ids, presets, activePreset }, ...stored.localMixes };
-            }
-            return { ...defaultConfig, ...stored };
-        }
-        // Only a missing profile means a new installation. Older profiles used
-        // Classic implicitly, even when no layout was saved in the renderer.
-        return { ...defaultConfig, defaultHomeLayout: 'radio' };
-    } catch (e) {
-        console.error('[Config] Error reading config:', e);
-    }
-    return { ...defaultConfig };
+// Only back up preferences. Never copy or restore credentials, tokens, device
+// identifiers or session records containing the listener's email address.
+const preferenceKeys = [
+    'defaultHomeLayout', 'whatsNewVersion', 'updateSnooze', 'discordEnabled', 'songNotificationsEnabled',
+    'normalizeVolume', 'volume', 'keyboardShortcuts', 'legacyMiniplayer', 'wideMiniBounds',
+    'classicMiniBounds', 'tray', 'localMixes', 'playbackByAccount'
+];
+
+function preferencesOnly(config) {
+    return Object.fromEntries(preferenceKeys.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]));
 }
 
-// Write config to file
-function writeConfig(config) {
+function readObject(file) {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SyntaxError('Invalid profile');
+    return value;
+}
+
+function readConfig() {
+    const file = getConfigPath();
+    let data;
     try {
-        const configPath = getConfigPath();
-        // Ensure the userData directory exists (may not on first launch on macOS/Linux)
-        const dir = path.dirname(configPath);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
+        data = readObject(file);
+    } catch (error) {
+        // A locked file is not an empty profile. Never replace it with defaults
+        // or with a settings-only backup that cannot contain the user's login.
+        if (error.code === 'ENOENT') return { ...defaultConfig, defaultHomeLayout: 'radio' };
+        if (error instanceof SyntaxError) {
+            try {
+                const settings = preferencesOnly(readObject(file + '.bak'));
+                if (Object.keys(settings).length) {
+                    console.warn('[Config] Recovered settings from backup. Please sign in again.');
+                    return { ...defaultConfig, ...settings };
+                }
+            } catch {
+                // The backup is missing or unreadable. Preserve both files.
+            }
         }
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
-        return true;
-    } catch (e) {
-        console.error('[Config] Error writing config:', e);
+        // JSON parse errors can include private data from the profile.
+        console.error('[Config] Cannot load profile. Saving paused.', error.code || error.name);
+        return null;
+    }
+    const { localMix, afterPlayback, stationRecency, ...stored } = data;
+    if (afterPlayback || stationRecency) migratePlayback(stored, afterPlayback, stationRecency);
+    // Migrate the old single mix under its original owner on the next config write.
+    const owner = accountKey(localMix?.account);
+    if (owner && Array.isArray(localMix.ids)) {
+        const { mode, ids, presets, activePreset } = localMix;
+        stored.localMixes = { [owner]: { mode, ids, presets, activePreset }, ...stored.localMixes };
+    }
+    return { ...defaultConfig, ...stored };
+}
+
+function replaceFile(file, data) {
+    const temp = file + '.' + crypto.randomUUID() + '.tmp';
+    try {
+        fs.writeFileSync(temp, data, { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
+        fs.renameSync(temp, file);
+    } catch (error) {
+        if (error.code !== 'EEXIST') {
+            try { fs.unlinkSync(temp); } catch { /* Already removed or inaccessible. */ }
+        }
+        throw error;
+    }
+}
+
+let configCache = null;
+let pendingChanges = null;
+let lastBackup = null;
+
+function writeConfig(config) {
+    if (!configCache) return false;
+    const file = getConfigPath();
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        replaceFile(file, JSON.stringify(config, null, 2));
+    } catch (error) {
+        console.error('[Config] Error writing config:', error.code || error.name);
         return false;
     }
+    // A backup failure must not undo a successful save (especially sign-out).
+    try {
+        const settings = JSON.stringify(preferencesOnly(config));
+        if (settings !== lastBackup) {
+            replaceFile(file + '.bak', settings);
+            lastBackup = settings;
+        }
+    } catch (error) {
+        console.warn('[Config] Could not update settings backup:', error.code || error.name);
+    }
+    return true;
 }
 
-// In-memory cache
-let configCache = null;
-
 function getConfig() {
-    if (!configCache) {
-        configCache = readConfig();
+    if (configCache) return configCache;
+    configCache = readConfig();
+    if (!configCache) return { ...defaultConfig, ...pendingChanges };
+    if (pendingChanges) {
+        Object.assign(configCache, pendingChanges);
+        pendingChanges = null;
+        writeConfig(configCache);
     }
     return configCache;
 }
 
-function setConfig(key, value) {
+// Keep session changes such as sign-out effective in memory during an I/O
+// failure. Retry the read before saving them over the original settings.
+function updateConfig(changes) {
     const config = getConfig();
-    config[key] = value;
-    configCache = config;
-    writeConfig(config);
+    if (!configCache) {
+        pendingChanges = { ...pendingChanges, ...changes };
+        return false;
+    }
+    return writeConfig(Object.assign(config, changes));
+}
+
+function setConfig(key, value) {
+    updateConfig({ [key]: value });
 }
 
 function playbackPreferences() {
@@ -472,11 +533,6 @@ module.exports = {
     // Keep device settings and each account's local mixes and playback preferences.
     clearAll: () => {
         pendingSave = null;
-        configCache = {
-            ...getConfig(), ...defaultConfig,
-            shuffleStation: null,
-            shuffleReturnModes: null
-        };
-        writeConfig(configCache);
+        updateConfig({ ...defaultConfig, shuffleStation: null, shuffleReturnModes: null });
     }
 };

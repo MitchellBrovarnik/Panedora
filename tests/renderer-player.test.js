@@ -3,6 +3,74 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { JSDOM } = require('jsdom');
+
+function setupLibrary(t) {
+    const { window } = new JSDOM('<div id="page-content"></div>', { runScripts: 'outside-only' });
+    t.after(() => window.close());
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.api = { content: {} };
+    const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    window.eval(read('components.js') + '\n' + read('renderer.js') + `
+        document.removeEventListener('DOMContentLoaded', init);
+        window.ui = { AppState, renderLibraryPage, editLocalMix };
+    `);
+    const { AppState } = window.ui;
+    AppState.isLoggedIn = true;
+    AppState.stations = ['First Radio', 'Second Radio'].map((name, index) => ({
+        id: String(index), stationId: String(index), name
+    }));
+    return { window, ...window.ui, find: selector => window.document.querySelector(selector) };
+}
+
+test('Library filters the visible Shuffle Stations shortcut once with or without a saved shuffle row', t => {
+    const { AppState, renderLibraryPage, find } = setupLibrary(t);
+    function check(query, count, cards, shuffle) {
+        AppState.libraryFilter = query;
+        renderLibraryPage();
+        assert.equal(find('.library-count').textContent, count);
+        assert.equal(find('#library-cards').querySelectorAll('.card').length, cards);
+        assert.equal(!!find('#library-shuffle-card'), shuffle);
+        assert.equal(!!find('#library-cards .empty-state'), cards === 0);
+    }
+    for (const saved of [false, true]) {
+        if (saved) AppState.stations.push({ id: 's', name: 'Shuffle Stations', isShuffle: true });
+        check('', '2 Stations + Shuffle', 3, true);
+        check('SHUFFLE Stations', 'Shuffle Stations', 1, true);
+        check('stations', 'Shuffle Stations', 1, true);
+        check('First', '1 of 2 stations', 1, false);
+        check('Absent', '0 of 2 stations', 0, false);
+    }
+});
+
+test('Save distinguishes next-song tuning from other changes to the playing mix', async t => {
+    const { window, AppState, editLocalMix, find } = setupLibrary(t);
+    const playing = { name: 'Daily', ids: ['0', '1'], tuneMode: 'Discovery' };
+    AppState.playerState.shuffleMix = playing;
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: playing.ids,
+        activePreset: 'Daily', presets: [playing, { name: 'Other', ids: ['1'] }] });
+    await editLocalMix();
+    const hint = () => find('#mix-editor [role=status]').textContent;
+    const change = (selector, value) => {
+        find(selector).value = value;
+        find(selector).dispatchEvent(new window.Event('change', { bubbles: true }));
+    };
+    assert.doesNotMatch(hint(), /next song/);
+    change('#mix-tune', '');
+    assert.match(hint(), /next song/);
+    assert.doesNotMatch(hint(), /next time/);
+    find('#mix-preload').click();
+    assert.match(hint(), /next song.*Smarter Shuffle.*next time/);
+    find('#mix-preload').click();
+    find('.mix-options input').click();
+    assert.match(hint(), /Already saved as/, 'validation takes priority over playback hints');
+    change('#mix-tune', 'Deep Cuts');
+    assert.match(hint(), /next song.*Station.*next time/);
+    change('.mix-presets select', 'Other');
+    change('#mix-tune', 'Deep Cuts');
+    assert.doesNotMatch(hint(), /next song/);
+    assert.match(hint(), /next time/);
+});
 
 // Run the actual renderer listeners with a small DOM/audio stand-in. These
 // checks verify playback ordering; native Electron fixtures cover real media.
