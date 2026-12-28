@@ -56,6 +56,8 @@ const WHATS_NEW_RELEASE_VERSION = '2.0.0';
 // Current state
 let currentStations = [];
 let accountRevision = 0;
+let pendingLogout = null;
+let signOutUnsaved = false;
 let currentStation = null;
 let activeMix = null;
 const recentSongs = new SmartShuffle.RecentSongs(app.isPackaged ? null :
@@ -400,10 +402,11 @@ function sendLoginStatus(isLoggedIn, account) {
     }
     const status = { isLoggedIn };
     if (isLoggedIn) {
+        signOutUnsaved = false;
         status.appVersion = app.getVersion();
         // The development preview simulates an upgrade on an empty profile.
         status.defaultHomeLayout = !app.isPackaged && whatsNew?.pending ? 'classic' : config.getDefaultHomeLayout();
-    }
+    } else if (signOutUnsaved) status.signOutUnsaved = true;
     if (isLoggedIn && api?.hasPremiumAccess?.()) status.premium = true;
     if (isLoggedIn && whatsNew) status.whatsNew = { ...whatsNew };
     if (isLoggedIn && account) {
@@ -776,6 +779,7 @@ async function login(username, password) {
 }
 
 async function restoreSavedSession({ refreshSession = false, isCurrent = () => true } = {}) {
+    if (signOutUnsaved) return { success: false };
     const account = accountRevision;
     const attempt = api.loginGeneration;
     const creds = await config.getCredentials();
@@ -2041,6 +2045,7 @@ ipcMain.handle('APP:INIT', async () => {
     // Restore its actual layout and expand control before sign-in can delay it.
     sendMiniPlayerMode();
     try {
+        if (pendingLogout) await pendingLogout;
         // Always do a fresh login with saved credentials on startup.
         // Auth tokens expire between sessions, so restoring a stale token
         // just causes 401s that trigger the relogin cascade anyway.
@@ -2067,6 +2072,7 @@ ipcMain.handle('APP:INIT', async () => {
 // Login
 ipcMain.handle('AUTH:LOGIN', async (event, { username, password }) => {
     try {
+        if (pendingLogout) await pendingLogout;
         return await login(username, password);
     } catch (err) {
         console.error('[Main] AUTH:LOGIN error:', err);
@@ -2074,8 +2080,11 @@ ipcMain.handle('AUTH:LOGIN', async (event, { username, password }) => {
     }
 });
 
-// Logout
-ipcMain.handle('AUTH:LOGOUT', async () => {
+// A reload or a second click must not race the final pause report.
+ipcMain.handle('AUTH:LOGOUT', () =>
+    pendingLogout ??= logout().finally(() => { pendingLogout = null; }));
+
+async function logout() {
     cancelMixPreparation();
     resetShuffleHistory();
     accountRevision++;
@@ -2088,17 +2097,24 @@ ipcMain.handle('AUTH:LOGOUT', async () => {
     cancelStreamPrompt();
     stationLoading = false;
     resetStationModes();
+    let timer;
     try {
-        // Tell Pandora to stop the stream for this session so it doesn't hang
+        // Give Pandora a chance to release the stream, even on a slow connection.
+        // A failed or stalled pause must never prevent local sign-out.
         const track = currentPlaylist[currentTrackIndex];
-        if (catalogSession && track) await pauseCatalog();
-        else if (!streamReclaimed && currentStation && track && track.trackToken) {
-            await reportStationPause(track);
-        }
-
-        api.logout();
-    } catch (err) {
-        console.error('[Main] AUTH:LOGOUT error:', err);
+        const pause = catalogSession && track ? pauseCatalog() :
+            !streamReclaimed && currentStation && track?.trackToken ? reportStationPause(track) : null;
+        if (pause) await Promise.race([pause, new Promise(resolve => { timer = setTimeout(resolve, 2000); })]);
+    } catch {
+        console.warn('[Main] Could not report pause during sign-out.');
+    } finally {
+        clearTimeout(timer);
+    }
+    try {
+        signOutUnsaved = api.logout() !== true;
+    } catch {
+        signOutUnsaved = true;
+        console.error('[Main] Could not save sign-out.');
     }
 
     // Clear playback state
@@ -2115,8 +2131,8 @@ ipcMain.handle('AUTH:LOGOUT', async () => {
     sendPlayerState(getCurrentState());
 
     sendLoginStatus(false);
-    return { success: true };
-});
+    return { success: !signOutUnsaved };
+}
 
 // Player commands
 ipcMain.handle('PLAYER:GET_STATION_MODES', (event, { stationId } = {}) => loadStationModes(stationId));
@@ -2158,12 +2174,12 @@ ipcMain.handle('PLAYER:RECOVER_AUDIO', (event, expected) =>
 ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
     switch (action) {
         case 'next':
-            // An automatic transition must not supersede a choice still being resolved.
-            if (value?.natural && pendingSelection?.revision === selectionRevision) {
-                const revision = selectionRevision;
+            // A second choice can supersede the first while the audio is ending.
+            // If both lookups fail, the same song still needs to advance.
+            while (value?.natural && pendingSelection?.revision === selectionRevision) {
                 const pause = pauseRevision;
                 await pendingSelection.promise.catch(() => {});
-                if (revision !== selectionRevision || pause !== pauseRevision) return getCurrentState();
+                if (pause !== pauseRevision) return getCurrentState();
             }
             // A delayed audio error/end event must not advance a different song.
             if (value && (value.trackToken !== currentPlaylist[currentTrackIndex]?.trackToken ||
@@ -2763,7 +2779,7 @@ app.whenReady().then(() => {
     // Initialize API
     api = new PandoraAPI();
     api.onVerificationRequired = (challenge, blockedUrl) => {
-        if (!uiWindow || uiWindow.isDestroyed()) return false;
+        if (pendingLogout || !uiWindow || uiWindow.isDestroyed()) return false;
         console.log('[Main] Pandora requires human verification. Opening challenge...');
         return verification.show(challenge, blockedUrl, { parent: uiWindow, userAgent: api.getUserAgent(), icon: LINUX_WINDOW_ICON });
     };
@@ -2771,7 +2787,7 @@ app.whenReady().then(() => {
     // Handle session expiration
     let isRelogging = false;
     api.onSessionExpired = async (options = {}) => {
-        if (isRelogging) return false;
+        if (isRelogging || pendingLogout) return false;
         isRelogging = true;
 
         try {
@@ -2843,6 +2859,8 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+    // Quit can arrive before the pause finishes or after a temporary file lock.
+    if (pendingLogout || signOutUnsaved) config.clearAll();
     desktopTray?.dispose();
     keyboardShortcuts?.dispose();
     discordPresence?.dispose();

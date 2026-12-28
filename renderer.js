@@ -442,7 +442,11 @@ function renderHomePage() {
         DOM.pageContent.innerHTML = `
       <div class="welcome-container">
         <h1 class="welcome-title">Sign in to Pandora</h1>
-        <p class="welcome-subtitle">Enter your Pandora credentials to continue.</p>
+        ${AppState.signOutUnsaved ? `
+        <div role="alert" class="welcome-subtitle" style="margin-bottom: 0;">
+            Panedora couldn't remove your saved login. You may be signed back in when you restart.
+            <button type="button" id="retry-sign-out" class="shortcut-button" style="margin-top: 12px;">Retry Sign Out</button>
+        </div>` : '<p class="welcome-subtitle">Enter your Pandora credentials to continue.</p>'}
         <form id="login-form" style="display: flex; flex-direction: column; gap: 12px; max-width: 320px; margin: 24px auto 0;">
             <label for="login-email" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Email</label>
             <input type="email" id="login-email" placeholder="Email" required
@@ -458,6 +462,7 @@ function renderHomePage() {
         </form>
       </div>`;
 
+        document.getElementById('retry-sign-out')?.addEventListener('click', requestSignOut);
         // Attach login form handler
         const loginForm = document.getElementById('login-form');
         if (loginForm) {
@@ -1036,6 +1041,7 @@ async function editLocalMix(fresh = false) {
         if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds });
         const draft = { mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset, renamedFrom,
             removedPresets: [...removedPresets] };
+        const playingName = AppState.playerState.shuffleMix?.name;
         const ok = await window.api.content.saveMix(draft).catch(() => false);
         if (!dialog.open || request !== mixRequest) return;
         if (!ok) {
@@ -1045,7 +1051,11 @@ async function editLocalMix(fresh = false) {
             return;
         }
         if (renamedFrom || removedPresets.length) {
-            AppState.playerState.shuffleMix = editedPlayingMix(AppState.playerState.shuffleMix, draft);
+            // A listening mode change can publish the new name before Save returns.
+            // Applying the edit twice could clear a name reused from a deleted mix.
+            if (AppState.playerState.shuffleMix?.name === playingName) {
+                AppState.playerState.shuffleMix = editedPlayingMix(AppState.playerState.shuffleMix, draft);
+            }
             window.RadioHome?.updateMixShortcuts(removedPresets, renamedFrom, activePreset);
             refreshPlaybackSource();
         }
@@ -4099,6 +4109,18 @@ function updateMiniPlayerLayout() {
     }
 }
 
+async function requestSignOut(event) {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        await window.api.auth.logout();
+    } catch {
+        showErrorToast('Could not confirm sign-out. Please try again.');
+    } finally {
+        button.disabled = false;
+    }
+}
+
 function initEventListeners() {
     document.getElementById('update-download')?.addEventListener('click', () => answerUpdateNotice('download'));
     document.getElementById('update-later')?.addEventListener('click', () => answerUpdateNotice('later'));
@@ -4133,12 +4155,7 @@ function initEventListeners() {
     });
 
     // Logout
-    const logoutBtn = document.getElementById('logout-btn');
-    if (logoutBtn) {
-        logoutBtn.addEventListener('click', () => {
-            window.api.auth.logout();
-        });
-    }
+    document.getElementById('logout-btn')?.addEventListener('click', requestSignOut);
 
     // Search input
     DOM.searchInput.addEventListener('input', (e) => {
@@ -4346,46 +4363,66 @@ function initAPIListeners() {
             (remaining > 20 && (currentAudio.currentTime < 1 || currentAudio.readyState < 3)) ||
             currentAudio.error || currentAudio.seeking || currentAudio.readyState < 2 ||
             currentAudioToken !== state.trackToken || currentAudioGeneration !== state.playbackGeneration) return;
-        // One attempt per track. If a long song outlives a buffered candidate,
-        // give it one final chance near the end without polling the service.
-        if (preparation && preparation.playbackGeneration === currentAudioGeneration && preparation.trackToken === currentAudioToken &&
-            !(preparation.expired && remaining <= 20 && preparation.remaining > 20)) return;
+        // Keep a healthy early preload for both Next and natural ends. A detached
+        // player can lose data or stall minutes after the original request.
+        if (preparation && preparation.playbackGeneration === currentAudioGeneration && preparation.trackToken === currentAudioToken) {
+            if (remaining > 20 || preparation.remaining <= 20) return;
+            const slot = preparedMixAudio;
+            if (slot) {
+                // Allow a new download to start, and leave time for the pause and mode checks at handoff.
+                const now = Date.now();
+                const usable = slot.ready && !slot.audio.error && slot.audio.readyState >= 2;
+                const expiresTooSoon = slot.expires <= now + remaining * 1000 + 5000;
+                if (!expiresTooSoon && (usable || now - slot.created < 3000)) return;
+                window.api.player.mixBuffer(slot.id, false);
+                discardPreparedAudio();
+            } else if (!preparation.retry) return;
+        }
         const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
         preparation = expected;
         console.log('[Smart Shuffle] Preloading next station...');
         const candidate = await window.api.player.prepareMix(expected).catch(() => null);
         const latest = AppState.playerState;
-        if (!candidate || candidate.expires <= Date.now() || preparation !== expected ||
+        if (!candidate || preparation !== expected ||
             expected.trackToken !== latest.trackToken || expected.playbackGeneration !== latest.playbackGeneration ||
             !latest.isPlaying || latest.stationLoading || latest.streamBlocked || latest.queue?.length ||
             currentAudio.paused || currentAudio.ended || currentAudio.error || !AppState.isLoggedIn) return;
+        if (candidate.expires <= Date.now()) {
+            expected.retry = true;
+            window.api.player.mixBuffer(candidate.id, false);
+            return;
+        }
         discardPreparedAudio();
         const audio = document.createElement('audio');
         audio.crossOrigin = 'anonymous';
         audio.preload = 'auto';
         // Keep the element detached and never call play() while warming it.
-        const slot = preparedMixAudio = { ...candidate, audio };
-        slot.timer = setTimeout(() => {
+        const slot = preparedMixAudio = { ...candidate, audio, created: Date.now() };
+        const failed = () => {
             if (preparedMixAudio !== slot) return;
-            expected.expired = true;
+            expected.retry = true;
+            window.api.player.mixBuffer(slot.id, false);
             discardPreparedAudio();
-        }, slot.expires - Date.now());
+        };
+        slot.timer = setTimeout(failed, slot.expires - Date.now());
         audio.addEventListener('loadeddata', () => {
             if (preparedMixAudio !== slot || audio.error) return;
             console.log('[Smart Shuffle] Next song buffered successfully');
+            slot.ready = true;
             window.api.player.mixBuffer(slot.id, true);
         }, { once: true });
-        audio.addEventListener('error', () => {
-            if (preparedMixAudio !== slot) return;
-            window.api.player.mixBuffer(slot.id, false);
-            discardPreparedAudio();
-        }, { once: true });
+        audio.addEventListener('error', failed, { once: true });
         audio.src = candidate.audioURL;
         preloadUpcomingArtwork([]);
     };
     function takePreparedAudio(state) {
         const slot = preparedMixAudio;
-        if (!slot || state.preparingId === slot.id) return null;
+        if (!slot) return null;
+        // Feedback or collection updates can arrive while the main process
+        // checks the new station. Keep the buffer only for this handoff.
+        if (state.preparingId === slot.id) slot.handoffGeneration = state.playbackGeneration;
+        if (state.stationLoading && slot.handoffGeneration != null && slot.handoffGeneration === state.playbackGeneration &&
+            !state.streamBlocked && !state.queue?.length) return null;
         if (state.preparedId === slot.id && slot.stationId === state.stationId &&
             state.trackToken === slot.trackToken && state.audioURL === slot.audioURL &&
             state.isPlaying && !state.streamBlocked && slot.expires > Date.now() &&
@@ -4849,6 +4886,7 @@ function initAPIListeners() {
         mixRequest++;
         document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
+        AppState.signOutUnsaved = !!status.signOutUnsaved;
         AppState.premium = !!(status.isLoggedIn && status.premium);
         AppState.appVersion = status.appVersion;
         document.querySelector('#settings-confirm[open]')?.close();

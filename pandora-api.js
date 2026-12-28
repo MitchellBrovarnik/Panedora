@@ -335,7 +335,7 @@ class PandoraAPI {
         this.authToken = null;
         this.premiumAuthToken = null;
         this.csrfToken = this.generateCsrfToken();
-        config.clearAll();
+        return config.clearAll();
     }
 
     /**

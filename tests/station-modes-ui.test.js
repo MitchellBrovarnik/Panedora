@@ -105,6 +105,24 @@ function setup(t, { keyboard = false, updates } = {}) {
     return { window, ui, player, calls, node, open, select, events, images, shortcuts };
 }
 
+test('a failed sign-out shows a persistent warning and lets the listener retry from the login page', async t => {
+    const { window, events, node, ui } = setup(t);
+    let attempts = 0;
+    window.api.auth = { logout: async () => {
+        events.LoginStatus({ isLoggedIn: false, signOutUnsaved: ++attempts === 1 });
+        return { success: attempts > 1 };
+    } };
+    node('logout-btn').click();
+    await tick();
+    assert.match(node('page-content').querySelector('[role="alert"]').textContent, /saved login.*restart/s);
+    ui.render('home');
+    node('retry-sign-out').click();
+    await tick();
+    assert.equal(attempts, 2);
+    assert.ok(!node('retry-sign-out'));
+    assert.ok(node('login-form'));
+});
+
 test('shortcut settings show media defaults and record DOM keys with feedback beside the active control', async t => {
     const s = setup(t, { keyboard: true });
     await tick();

@@ -9,6 +9,7 @@ function setupLibrary(t) {
     const { window } = new JSDOM('<div id="page-content"></div>', { runScripts: 'outside-only' });
     t.after(() => window.close());
     window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.close = function () { this.open = false; };
     window.api = { content: {} };
     const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
     window.eval(read('components.js') + '\n' + read('renderer.js') + `
@@ -72,9 +73,36 @@ test('Save distinguishes next-song tuning from other changes to the playing mix'
     assert.match(hint(), /next time/);
 });
 
+test('renaming the playing mix to a removed name keeps the label when tuning updates before Save returns', async t => {
+    const { window, AppState, editLocalMix, find } = setupLibrary(t);
+    const playing = { name: 'Morning', ids: ['0'], tuneMode: 'Discovery' };
+    AppState.playerState.shuffleMix = playing;
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: playing.ids,
+        activePreset: playing.name, presets: [playing, { name: 'Evening', ids: ['1'] }] });
+    window.api.content.saveMix = async draft => {
+        // Updating the listening mode publishes the renamed mix before the IPC reply.
+        AppState.playerState.shuffleMix = { ...playing, name: draft.activePreset, tuneMode: draft.tuneMode };
+        return true;
+    };
+    await editLocalMix();
+    const picker = find('.mix-presets select');
+    picker.value = 'Evening';
+    picker.dispatchEvent(new window.Event('change'));
+    find('#mix-delete').click();
+    assert.equal(picker.value, 'Morning');
+    find('.mix-presets input').value = 'Evening';
+    find('#mix-tune').value = 'Deep Cuts';
+    find('#mix-tune').dispatchEvent(new window.Event('change'));
+    find('#mix-save').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(find('#mix-editor').open, false);
+    assert.equal(AppState.playerState.shuffleMix.name, 'Evening');
+    assert.equal(AppState.playerState.shuffleMix.tuneMode, 'Deep Cuts');
+});
+
 // Run the actual renderer listeners with a small DOM/audio stand-in. These
 // checks verify playback ordering; native Electron fixtures cover real media.
-function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix, prepareReplay, replay, now } = {}) {
+function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareMix, mixBuffer, prepareReplay, replay, now } = {}) {
     function element() {
         const listeners = new Map();
         const classes = new Set();
@@ -132,6 +160,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
             audio = {
                 ...element(), paused: true, currentTime: 0, plays: 0, error: null, ended: false, readyState: 4,
                 get src() { return this._src || ''; },
+                remove() { this.removed = true; },
                 removeAttribute(name) { if (name === 'src') delete this._src; },
                 load() { this.currentTime = 0; this.error = null; this.ended = false; },
                 set src(value) { this._src = value; this.currentTime = 0; this.error = null; this.ended = false; this.paused = true; },
@@ -149,7 +178,7 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
     const api = {
         tray: { setPrevious: report => trayReports.push({ ...report }) },
         player: { play: async () => { resumeRequests++; return { success: true }; },
-            heard, prepareMix, prepareReplay, replay,
+            heard, prepareMix, mixBuffer, prepareReplay, replay,
             pause: async () => { pauseRequests++; return { success: true }; },
             catalogEvent: value => catalogReports.push(value),
             recoverAudio: async expected => { recoveryRequests.push(expected); return { success: true }; },
@@ -812,6 +841,74 @@ test('a live shuffle mode change releases the old preload and retries without in
     assert.match(s.audio.src, /next-2$/);
     assert.equal(s.toasts.length, 0);
     assert.equal(s.pauseRequests, 0);
+});
+
+test('natural Shuffle endings reuse healthy audio and replace a failed, stalled or expiring preload just once', async () => {
+    for (const fault of ['none', 'error', 'stalled', 'evicted', 'expiring', 'late error', 'second failure']) {
+        let now = 0;
+        const candidates = [], reports = [];
+        const s = setup({ now: () => now, mixBuffer: (id, ready) => reports.push([id, ready]),
+            prepareMix: async ({ remaining }) => {
+                const id = candidates.length + 1;
+                const candidate = { id, audioURL: 'https://fixture.invalid/next-' + id, trackToken: 'next-' + id,
+                    stationId: 'next', expires: now + Math.max(35000, remaining * 1000 + 15000) };
+                candidates.push(candidate);
+                return candidate;
+            } });
+        const mix = { smart: { preload: true }, canPreload: true };
+        s.state({ isPlaying: true, shuffleMix: mix, duration: 240 });
+        const playing = s.audio;
+        const advance = async time => {
+            now = time * 1000 + (fault === 'expiring' && time > 10 ? 14000 : 0);
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await advance(1);
+        const first = s.audio;
+        if (fault === 'stalled') first.readyState = 0;
+        else first.dispatch('loadeddata');
+        await advance(10);
+        if (fault === 'evicted') first.readyState = 1;
+        if (fault === 'error' || fault === 'second failure') first.dispatch('error');
+        await advance(219);
+        assert.equal(candidates.length, 1);
+        await advance(221);
+        if (fault === 'late error') first.dispatch('error');
+        await advance(227);
+        const warmed = s.audio;
+        if (fault !== 'none') {
+            assert.equal(candidates.length, 2, fault);
+            assert.equal(first.src, '');
+            assert.deepEqual(reports.at(-1), [1, false]);
+            first.dispatch('loadeddata');
+            assert.deepEqual(reports.at(-1), [1, false], 'late readiness must not revive discarded audio');
+            if (fault === 'second failure') warmed.dispatch('error');
+            else warmed.dispatch('loadeddata');
+        }
+        await advance(234);
+        await advance(239);
+        assert.equal(candidates.length, fault === 'none' ? 1 : 2, fault);
+        assert.equal(warmed.plays, 0, 'the candidate never starts early');
+        playing.paused = playing.ended = true;
+        playing.dispatch('pause');
+        playing.dispatch('ended');
+        playing.dispatch('ended');
+        assert.equal(s.pauseRequests, 0);
+        assert.equal(s.nextRequests.length, 1);
+        assert.equal(s.nextRequests[0].natural, true);
+        if (fault === 'second failure') continue;
+        const next = candidates.at(-1);
+        assert.deepEqual(reports.at(-1), [next.id, true]);
+        const loading = { playbackGeneration: 2, stationLoading: true, isPlaying: false };
+        s.state({ ...loading, pausePlayback: true, preparingId: next.id });
+        // An outstanding thumbs-up can publish another full state during the pause report.
+        s.state({ ...loading, feedback: 'thumbUp' });
+        s.onState({ ...loading, audioURL: null, trackToken: null, preparingId: next.id });
+        s.onState({ ...next, preparedId: next.id, isPlaying: true, playbackGeneration: 2, stationLoading: false });
+        assert.equal(warmed.plays, 1, fault);
+        assert.equal(playing.removed, true);
+    }
 });
 
 test('Shuffle prepares once after a second of playback, even on a long track', async () => {

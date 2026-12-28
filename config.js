@@ -23,6 +23,8 @@ const defaultConfig = {
     csrfToken: null,
     listenerId: null
 };
+const signedOut = { ...defaultConfig, shuffleStation: null, shuffleReturnModes: null };
+const signOutMarker = () => getConfigPath() + '.signed-out';
 
 // Match listening history's account key without keeping a login email after sign-out.
 function accountKey(email) {
@@ -119,6 +121,7 @@ function replaceFile(file, data) {
 let configCache = null;
 let pendingChanges = null;
 let lastBackup = null;
+let hasSignOutMarker = false;
 
 function writeConfig(config) {
     if (!configCache) return false;
@@ -129,6 +132,15 @@ function writeConfig(config) {
     } catch (error) {
         console.error('[Config] Error writing config:', error.code || error.name);
         return false;
+    }
+    // Only retire a pending sign-out after replacing the old saved login.
+    if (hasSignOutMarker) {
+        try {
+            fs.rmSync(signOutMarker(), { force: true });
+            hasSignOutMarker = false;
+        } catch (error) {
+            console.warn('[Config] Could not remove sign-out marker:', error.code || error.name);
+        }
     }
     // A backup failure must not undo a successful save (especially sign-out).
     try {
@@ -143,27 +155,36 @@ function writeConfig(config) {
     return true;
 }
 
-function getConfig() {
-    if (configCache) return configCache;
-    configCache = readConfig();
-    if (!configCache) return { ...defaultConfig, ...pendingChanges };
-    if (pendingChanges) {
-        Object.assign(configCache, pendingChanges);
-        pendingChanges = null;
-        writeConfig(configCache);
+function loadConfig() {
+    try {
+        hasSignOutMarker = !!fs.statSync(signOutMarker(), { throwIfNoEntry: false });
+    } catch (error) {
+        console.error('[Config] Cannot check pending sign-out:', error.code || error.name);
+        return false;
     }
-    return configCache;
+    configCache = readConfig();
+    if (!configCache) return false;
+    // A new manual login during recovery takes precedence over the old sign-out.
+    if (hasSignOutMarker) Object.assign(configCache, signedOut);
+    if (!hasSignOutMarker && !pendingChanges) return true;
+    Object.assign(configCache, pendingChanges);
+    pendingChanges = null;
+    return writeConfig(configCache);
+}
+
+function getConfig() {
+    if (!configCache) loadConfig();
+    return configCache || { ...defaultConfig, ...pendingChanges };
 }
 
 // Keep session changes such as sign-out effective in memory during an I/O
 // failure. Retry the read before saving them over the original settings.
 function updateConfig(changes) {
-    const config = getConfig();
     if (!configCache) {
         pendingChanges = { ...pendingChanges, ...changes };
-        return false;
+        return loadConfig();
     }
-    return writeConfig(Object.assign(config, changes));
+    return writeConfig(Object.assign(configCache, changes));
 }
 
 function setConfig(key, value) {
@@ -533,6 +554,19 @@ module.exports = {
     // Keep device settings and each account's local mixes and playback preferences.
     clearAll: () => {
         pendingSave = null;
-        updateConfig({ ...defaultConfig, shuffleStation: null, shuffleReturnModes: null });
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (updateConfig(signedOut)) return true;
+        }
+        // The profile itself may be locked while the directory is writable.
+        // Suppress auto-login across restarts until we can finish the save.
+        if (!hasSignOutMarker) {
+            try {
+                fs.writeFileSync(signOutMarker(), '', { flag: 'wx', mode: 0o600, flush: true });
+                hasSignOutMarker = true;
+            } catch (error) {
+                console.error('[Config] Could not save sign-out marker:', error.code || error.name);
+            }
+        }
+        return false;
     }
 };

@@ -22,6 +22,111 @@ function profile(t) {
 const email = 'demo@example.invalid';
 const mix = { mode: 'custom', ids: ['A', 'B'], activePreset: 'Daily', presets: [{ name: 'Daily', ids: ['A', 'B'] }] };
 
+test('sign-out retries a failed profile write before an immediate restart', async t => {
+    const { open, read } = profile(t);
+    let failNext = false;
+    const config = open({
+        writeFileSync(...args) {
+            if (!failNext) return fs.writeFileSync(...args);
+            failNext = false;
+            throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+        }
+    });
+    await config.setCredentials(email, 'fixture-password');
+    config.setAuthToken('old-token');
+    config.setCsrfToken('old-csrf');
+    config.setListenerId('old-listener');
+    config.rememberShuffle({ stationId: 'shuffle' });
+    config.setShuffleReturnMode('A', 3);
+    config.setLocalMix(mix);
+    failNext = true;
+    const saved = config.clearAll();
+    const restarted = open();
+    assert.equal(await restarted.getCredentials(), null);
+    assert.doesNotMatch(read(), /@example|old-token|old-csrf|old-listener/);
+    assert.equal(saved, true);
+    await restarted.setCredentials(email, 'new-password');
+    assert.equal(restarted.getLocalMix().activePreset, 'Daily');
+    assert.equal(restarted.getRememberedShuffle(), null);
+    assert.equal(restarted.getShuffleReturnMode('A'), null);
+});
+
+test('a locked profile cannot sign the old account back in after restarting', async t => {
+    const { open, file, read } = profile(t);
+    const first = open();
+    await first.setCredentials(email, 'fixture-password');
+    first.setAuthToken('old-token');
+    first.setVolume(42);
+    first.setLocalMix(mix);
+    const before = read();
+    const locked = {
+        renameSync(source, destination) {
+            if (destination === file) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+            fs.renameSync(source, destination);
+        }
+    };
+    const config = open(locked);
+    const saved = config.clearAll();
+    assert.equal(await config.getCredentials(), null);
+    assert.equal(read(), before);
+    const restarted = open(locked);
+    assert.equal(restarted.getAuthToken(), null);
+    assert.equal(await restarted.getCredentials(), null);
+    assert.equal(saved, false);
+    const recovered = open();
+    assert.equal(await recovered.getCredentials(), null);
+    assert.doesNotMatch(read(), /@example|old-token/);
+    assert.equal(recovered.getVolumeSettings().volume, 42);
+    await recovered.setCredentials(email, 'new-password');
+    assert.equal((await open().getCredentials()).password, 'new-password');
+    assert.equal(open().getLocalMix().activePreset, 'Daily');
+});
+
+test('a manual sign-in during recovery supersedes the pending sign-out', async t => {
+    const { open, read } = profile(t);
+    const first = open();
+    await first.setCredentials(email, 'fixture-password');
+    first.setLocalMix(mix);
+    const before = read();
+    let locked = true;
+    const config = open({
+        readFileSync(...args) {
+            if (locked) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+            return fs.readFileSync(...args);
+        }
+    });
+    assert.equal(config.clearAll(), false);
+    await config.setCredentials('next@example.invalid', 'new-password');
+    config.setAuthToken('new-token');
+    assert.equal(read(), before);
+    locked = false;
+    assert.equal(config.getAuthToken(), 'new-token');
+    const restarted = open();
+    assert.equal((await restarted.getCredentials()).email, 'next@example.invalid');
+    assert.equal(restarted.getLocalMix().mode, 'pandora');
+    await restarted.setCredentials(email, 'fixture-password');
+    assert.equal(restarted.getLocalMix().activePreset, 'Daily');
+});
+
+test('when the whole directory is read-only, report failure and allow retry', async t => {
+    const { open, read } = profile(t);
+    await open().setCredentials(email, 'fixture-password');
+    const before = read();
+    let readOnly = true;
+    const config = open({
+        writeFileSync(...args) {
+            if (readOnly) throw Object.assign(new Error('read-only'), { code: 'EROFS' });
+            fs.writeFileSync(...args);
+        }
+    });
+    assert.equal(config.clearAll(), false);
+    assert.equal(await config.getCredentials(), null);
+    assert.equal(read(), before);
+    readOnly = false;
+    assert.equal(config.clearAll(), true);
+    assert.equal(await open().getCredentials(), null);
+});
+
 test('a transient read error followed by a volume change preserves the saved mix and login', async t => {
     const { open } = profile(t);
     const first = open();

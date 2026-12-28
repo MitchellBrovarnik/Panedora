@@ -32,8 +32,10 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
     const started = [];
     const playlists = [];
     let activeMode = 0;
+    const appEvents = new Map();
     const electron = {
-        app: { isPackaged: true, getVersion: () => '1.2.8', commandLine: { appendSwitch() {} }, on() {}, whenReady: () => new Promise(() => {}) },
+        app: { isPackaged: true, getVersion: () => '1.2.8', commandLine: { appendSwitch() {} },
+            on: (event, fn) => appEvents.set(event, fn), emit: event => appEvents.get(event)?.(), whenReady: () => new Promise(() => {}) },
         shell: { openExternal: async url => { calls.push(['openExternal', url]); } },
         ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
         screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
@@ -47,7 +49,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
         setStationMode: async (stationId, modeId) => { calls.push(['setMode', stationId, modeId]); activeMode = modeId; return modes(activeMode); },
         addFeedback: async () => { calls.push(['addFeedback']); return { success: true, feedbackId: 'new-feedback' }; },
         deleteFeedback: async id => { calls.push(['deleteFeedback', id]); return { success: true }; },
-        logout() {}
+        logout() { return true; }
     };
     const window = { isDestroyed: () => false, webContents: { send: (name, data) => {
         messages.push({ name, data });
@@ -92,7 +94,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
         },
         __dirname: path.join(__dirname, '..'), process, AbortController,
         setTimeout: timers.setTimeout, clearTimeout: timers.clearTimeout, Date: timers.Date ?? Date,
-        console: { log() {}, error() {} }
+        console: { log() {}, warn() {}, error() {} }
     });
     return { ...module.exports, api, handlers, prompts, window, messages, calls, started, playlists, electron };
 }
@@ -341,6 +343,69 @@ test('startup shows the login form quietly unless an attempted login actually fa
         assert.deepEqual(s.messages.filter(m => m.name === 'UI:ERROR').map(m => m.data.message),
             credentials ? ['Sign-in rejected'] : []);
     }
+});
+
+test('sign-out survives a failed pause report and exposes a failed profile save until retry', async () => {
+    let reads = 0;
+    const s = setup({ getCredentials: () => { reads++; return null; } });
+    s.seed([track()]);
+    let attempts = 0;
+    s.api.playbackPaused = async () => { throw new Error('offline'); };
+    s.api.logout = () => ++attempts > 1;
+    const logout = s.handlers.get('AUTH:LOGOUT');
+    const status = () => s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data;
+    assert.equal((await logout()).success, false);
+    assert.equal(attempts, 1);
+    assert.equal(s.getCurrentState().trackToken, null);
+    assert.equal(status().isLoggedIn, false);
+    assert.equal(status().signOutUnsaved, true);
+    await s.handlers.get('APP:INIT')();
+    assert.equal(reads, 0, 'do not attempt to restore a login after failed sign-out');
+    assert.equal(status().signOutUnsaved, true, 'the warning survives reloading the window');
+    assert.equal((await logout()).success, true);
+    assert.ok(!status().signOutUnsaved);
+});
+
+test('quit retries an unfinished sign-out but leaves a later successful login alone', async () => {
+    let retries = 0;
+    const s = setup({ clearAll() { retries++; } });
+    const pause = Promise.withResolvers();
+    s.seed([track()]);
+    s.api.playbackPaused = () => pause.promise;
+    s.api.logout = () => false;
+    const logout = s.handlers.get('AUTH:LOGOUT');
+    const pending = logout();
+    assert.equal(logout(), pending);
+    s.electron.app.emit('before-quit');
+    assert.equal(retries, 1);
+    pause.resolve(true);
+    await pending;
+    s.electron.app.emit('before-quit');
+    assert.equal(retries, 2);
+    s.api.login = async () => ({ success: true });
+    s.api.getStations = async () => null;
+    await s.handlers.get('AUTH:LOGIN')({}, { username: 'other@example.invalid', password: 'fixture' });
+    s.electron.app.emit('before-quit');
+    assert.equal(retries, 2);
+});
+
+test('a stalled pause cannot block sign-out or allow a simultaneous startup to restore the old account', async () => {
+    let timeout, saved = true;
+    const s = setup({ getCredentials: () => saved ? { email: 'old@example.invalid', password: 'fixture' } : null },
+        { setTimeout(fn) { timeout = fn; }, clearTimeout() {} });
+    s.seed([track()]);
+    s.api.playbackPaused = () => new Promise(() => {});
+    s.api.logout = () => { saved = false; return true; };
+    let signIns = 0;
+    s.api.login = () => { signIns++; return { success: false }; };
+    const logout = s.handlers.get('AUTH:LOGOUT')();
+    const startup = s.handlers.get('APP:INIT')();
+    assert.equal(typeof timeout, 'function');
+    timeout();
+    assert.equal((await logout).success, true);
+    await startup;
+    assert.equal(signIns, 0);
+    assert.equal(saved, false);
 });
 
 test('a late startup keychain read cannot sign back in or reset a newer login', async () => {
@@ -4393,4 +4458,38 @@ test('a long track has a bounded preload lifetime and a stream conflict disables
     assert.equal(await t.prepare({ remaining: 10 }), null);
     assert.equal(t.calls.some(([op]) => op === 'resume'), false);
     assert.equal(t.prompts.length, 0);
+});
+
+test('a natural Shuffle end survives two failed song choices but respects a newer choice or pause', async () => {
+    for (const outcome of ['failed', 'played', 'paused']) {
+        const s = catalogPlayer({ getLocalMix: () => ({
+            mode: 'custom', ids: ['station-1', 'station-2'], smart: { preload: true }
+        }) });
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+        const invoke = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
+        await invoke('CONTENT:PLAY_SHUFFLE');
+        const before = s.position(180);
+        const next = await invoke('PLAYER:PREPARE_MIX', { ...before, remaining: 100 });
+        invoke('PLAYER:MIX_BUFFER', next.id, true);
+
+        const first = Promise.withResolvers(), second = Promise.withResolvers();
+        s.api.catalog.selection = id => id === 'TR:31' ? first.promise : second.promise;
+        const older = s.select('catalog-track:TR:31');
+        const end = s.command('next', { ...before, natural: true });
+        const newer = s.select('catalog-track:TR:32');
+        first.reject(new Error('Unavailable'));
+        await older;
+        await tick();
+        assert.equal(s.started.length, 1, 'wait for the latest choice');
+        if (outcome === 'paused') await s.pausePlayer();
+        if (outcome === 'played') second.resolve({ ids: ['TR:32'] });
+        else second.reject(new Error('Unavailable'));
+        await Promise.all([end, newer]);
+
+        const state = s.getCurrentState();
+        assert.equal(state.isPlaying, outcome !== 'paused');
+        assert.equal(s.started.length, outcome === 'failed' ? 2 : 1);
+        if (outcome === 'failed') assert.equal(state.stationId, next.stationId);
+        else assert.equal(state.trackToken, outcome === 'paused' ? before.trackToken : 'TR:32');
+    }
 });

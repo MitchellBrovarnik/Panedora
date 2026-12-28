@@ -323,6 +323,17 @@ test('unoffered, unavailable and unconfirmed modes cannot succeed through a dire
     }
 });
 
+test('logout clears the live session and reports whether the saved login was removed', async () => {
+    const { api, config } = setup([premium()]);
+    await api.login('test@example.invalid', 'test-password');
+    config.clearAll = () => false;
+    assert.equal(api.logout(), false);
+    assert.equal(api.isAuthenticated(), false);
+    assert.equal(api.hasPremiumAccess(), false);
+    config.clearAll = () => true;
+    assert.equal(api.logout(), true);
+});
+
 test('Premium proof is cleared when logging out or restoring a saved token', async () => {
     const { api } = setup([premium(), premium()]);
     await api.login('test@example.invalid', 'test-password');
