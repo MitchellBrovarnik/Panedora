@@ -1,12 +1,14 @@
 const path = require('node:path');
+const LOGIN_ITEM = 'Panedora'; // Keep the existing Windows entry and uninstaller in sync.
 
 class SystemTray {
-    constructor({ electron, window, config, execute, toggleMini, platform = process.platform }) {
+    constructor({ electron, window, config, execute, toggleMini, onFailure = () => {}, platform = process.platform }) {
         this.electron = electron;
         this.win = window;
         this.config = config;
         this.execute = execute;
         this.toggleMini = toggleMini;
+        this.onFailure = onFailure;
         this.platform = platform;
         this.tray = null;
         this.state = {};
@@ -43,19 +45,42 @@ class SystemTray {
     }
 
     status() {
-        const login = this.loginSupported && this.electron.app.getLoginItemSettings({ name:'Panedora' }).openAtLogin;
-        return { ...this.options, loginSupported:this.loginSupported, login };
+        const status = { ...this.options, loginSupported: this.loginSupported, login: false };
+        if (!this.loginSupported) return status;
+        try {
+            // Electron's openAtLogin checks the AppUserModelID, not the custom
+            // name passed to the setter. launchItems is filtered by executable.
+            const { launchItems } = this.electron.app.getLoginItemSettings({ path: process.execPath });
+            status.login = launchItems.some(item => item.scope === 'user' &&
+                item.name.toLowerCase() === LOGIN_ITEM.toLowerCase() && item.enabled);
+        } catch {
+            status.loginUnavailable = true;
+            this.onFailure('login', 'read');
+        }
+        return status;
     }
 
     change(key, value) {
         if (typeof value !== 'boolean') return null;
         if (key === 'login' && this.loginSupported) {
-            this.electron.app.setLoginItemSettings({ name:'Panedora', openAtLogin:value });
-            return this.status();
+            try {
+                this.electron.app.setLoginItemSettings({
+                    name: LOGIN_ITEM, path: process.execPath, openAtLogin: value, enabled: value
+                });
+            } catch {
+                this.onFailure(key, 'write');
+                return null;
+            }
+            const status = this.status();
+            if (!status.loginUnavailable && status.login !== value) this.onFailure(key, 'verification');
+            return status;
         }
         if (!['close','minimize','startHidden'].includes(key)) return null;
         const options = { ...this.options, [key]: value };
-        if (!this.config.setTrayOptions(options)) return null;
+        if (!this.config.setTrayOptions(options)) {
+            this.onFailure(key, 'profile');
+            return null;
+        }
         this.options = options;
         if (this.tray && !options.close && !options.minimize) this.show();
         return this.status();

@@ -1168,9 +1168,9 @@ function nextPlayerTrack(natural = false) {
 
 function pausePlayerPlayback() {
     const audio = document.querySelector('audio');
-    // A failed source can already be paused without emitting a user-pause event.
-    // Keep the user's intent even while a fresh playlist is being requested.
-    if (audio?.error || AppState.playerState.stationLoading) {
+    // Failed and ended elements can already be paused. An explicit Pause
+    // must still cancel a pending recovery or end-of-song selection.
+    if (audio?.error || AppState.playerState.stationLoading || (audio?.ended && AppState.playerState.isPlaying)) {
         updatePlayerUI({ isPlaying: false });
         window.api.player.pause(catalogPosition());
     }
@@ -1327,6 +1327,10 @@ function renderHomePage() {
         DOM.pageContent.innerHTML = `
       <div class="welcome-container">
         <h1 class="welcome-title">Sign in to Pandora</h1>
+        ${AppState.profileDamaged ? `
+        <div role="alert" class="welcome-subtitle">
+            Your settings file is damaged. Signing in will start a fresh profile and keep the damaged files for recovery.
+        </div>` : ''}
         ${AppState.signOutUnsaved ? `
         <div role="alert" class="welcome-subtitle" style="margin-bottom: 0;">
             Panedora couldn't remove your saved login. You may be signed back in when you restart.
@@ -1864,12 +1868,14 @@ async function editLocalMix(fresh = false) {
                 const next = custom ? '“' + title + '”' : 'Sample Shuffle';
                 prefix = 'Save to remove ' + count + ' and use ' + next + '. ';
             }
-            const playing = AppState.playerState.shuffleMix;
+            const { shuffleMix, onDemand } = AppState.playerState;
+            const playing = shuffleMix ?? (onDemand ? savedMix.returnMix : null);
             // The picker retains the original preset name during a rename.
             let hint = removedPresets.length ? '' : 'Applies next time you start Shuffle';
             if (custom && picker.value && picker.value === playing?.name &&
                 tune.value !== (playing.tuneMode || '') && window.api.platform !== 'demo') {
-                hint = 'Listening mode changes on this mix’s next song.';
+                hint = shuffleMix ? 'Listening mode changes on this mix’s next song.'
+                    : 'Listening mode changes when this mix resumes.';
                 const currentIds = new Set(playing.ids);
                 if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
                     Object.entries(choices).some(([key, box]) => box.checked !== !!playing.smart?.[key])) {
@@ -1891,6 +1897,7 @@ async function editLocalMix(fresh = false) {
         name.required = custom;
         removeMix.hidden = !custom || !picker.value;
         removeMix.disabled = saving || removeMix.hidden;
+        find('#mix-cancel').disabled = saving;
         updateActions();
     }
     name.oninput = updateActions;
@@ -1912,6 +1919,7 @@ async function editLocalMix(fresh = false) {
         if (!ids?.length) status.textContent = 'No sample stations are available. Your choices are unchanged.';
     };
     find('#mix-cancel').onclick = () => dialog.close();
+    dialog.oncancel = event => { if (saving) event.preventDefault(); };
     for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
         if (saving || pendingImport || !dialog.open || request !== mixRequest || !updateActions()) return;
         const ids = checkedIds();
@@ -1928,7 +1936,12 @@ async function editLocalMix(fresh = false) {
             removedPresets: [...removedPresets] };
         const playingName = AppState.playerState.shuffleMix?.name;
         const ok = await window.api.content.saveMix(draft).catch(() => false);
-        if (!dialog.open || request !== mixRequest) return;
+        // Mini mode or a login change can still close the dialog. Only reload
+        // the current account's data if this edit no longer owns the view.
+        if (request !== mixRequest) {
+            if (ok && AppState.isLoggedIn) void window.RadioHome?.refreshMix();
+            return;
+        }
         if (!ok) {
             saving = false;
             update();
@@ -1944,8 +1957,9 @@ async function editLocalMix(fresh = false) {
             window.RadioHome?.updateMixShortcuts(removedPresets, renamedFrom, activePreset);
             refreshPlaybackSource();
         }
-        dialog.close();
         void window.RadioHome?.refreshMix();
+        if (!dialog.open) return;
+        dialog.close();
         if (id === '#mix-play') {
             const result = await window.api.content.playShuffle().catch(() => ({ error: 'Could not start Shuffle.' }));
             if (result?.error && request === mixRequest) showErrorToast(result.error);
@@ -2039,6 +2053,15 @@ function renderLibraryPage() {
             refresh();
         });
     }
+
+    // Activate only the focused card itself. Buttons inside it and modified
+    // keys retain their native behavior and configured shortcuts.
+    document.getElementById('library-cards').addEventListener('keydown', event => {
+        if (!event.target.classList.contains('card') || !['Enter', ' '].includes(event.key) ||
+            event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (!event.repeat) event.target.click();
+    });
 
     // Attach click handlers
     const shuffleCard = document.getElementById('library-shuffle-card');
@@ -2830,6 +2853,7 @@ async function bindTrayOptions() {
         return;
     }
     const toggles = new Map();
+    const loginHelp = 'Windows startup settings are unavailable. Check Settings → Apps → Startup in Windows.';
     for (const [key, label, help] of [
         ['minimize', 'Minimize to system tray', 'Use the tray icon to reopen Panedora after minimizing.'],
         ['close', 'Close to system tray', 'Keep listening when you close the window. Quit from the tray menu.'],
@@ -2843,26 +2867,32 @@ async function bindTrayOptions() {
         toggle.className = 'setting-toggle';
         toggle.type = 'checkbox';
         toggle.setAttribute('role', 'switch');
-        toggle.checked = !!options[key];
         toggle.onchange = trackSettingSave('general', async () => {
             const enabled = toggle.checked;
-            for (const input of toggles.values()) input.disabled = true;
+            for (const input of toggles.keys()) input.disabled = true;
             const saved = await window.api.tray.set(key, enabled).catch(() => null);
             if (!container.isConnected) return;
-            if (!saved || !!saved[key] !== enabled) showErrorToast('Could not apply this startup or tray setting.');
-            options = saved || options;
-            for (const [name, input] of toggles) {
-                input.checked = !!options[name];
-                input.disabled = false;
+            if (key === 'login' && (!saved || saved.loginUnavailable || saved.login !== enabled)) {
+                showErrorToast('Could not confirm Start with Windows. Check Settings → Apps → Startup in Windows.');
+            } else if (!saved || !!saved[key] !== enabled) {
+                showErrorToast('Could not save “' + label + '”. Check that Panedora can write to your profile.');
             }
+            options = saved || options;
+            for (const sync of toggles.values()) sync();
         });
-        toggles.set(key, toggle);
         row.innerHTML = `<span>${label}<span class="setting-help">${help}</span></span>`;
+        const sync = () => {
+            toggle.disabled = key === 'login' && !!options.loginUnavailable;
+            toggle.checked = !!options[key];
+            row.querySelector('.setting-help').textContent = toggle.disabled ? loginHelp : help;
+        };
+        toggles.set(toggle, sync);
+        sync();
         row.append(toggle);
         container.append(row);
     }
     return async () => {
-        for (const toggle of toggles.values()) await turnOffSetting(toggle);
+        for (const toggle of toggles.keys()) await turnOffSetting(toggle);
     };
 }
 
@@ -5007,6 +5037,18 @@ async function requestSignOut(event) {
 }
 
 function initEventListeners() {
+    document.getElementById('retry-profile-save')?.addEventListener('click', async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            if (await window.api.auth.retrySave()) document.getElementById('profile-warning').hidden = true;
+            else showErrorToast('Could not save this profile. Check disk space and write access, then try again.');
+        } catch {
+            showErrorToast('Could not confirm the save. Please try again.');
+        } finally {
+            button.disabled = false;
+        }
+    });
     document.getElementById('update-download')?.addEventListener('click', () => answerUpdateNotice('download'));
     document.getElementById('update-later')?.addEventListener('click', () => answerUpdateNotice('later'));
     document.getElementById('station-remove-confirm')?.addEventListener('click', () => removeSelectedStation());
@@ -5056,7 +5098,7 @@ function initEventListeners() {
         const audioEl = document.querySelector('audio');
         if (AppState.playerState.streamBlocked || !AppState.playerState.audioURL) {
             window.api.player.play();
-        } else if (AppState.playerState.isPlaying && (audioEl?.error || AppState.playerState.stationLoading)) {
+        } else if (AppState.playerState.isPlaying && (audioEl?.error || audioEl?.ended || AppState.playerState.stationLoading)) {
             pausePlayerPlayback();
         } else if (audioEl) {
             if (audioEl.paused) {
@@ -5254,10 +5296,11 @@ function initAPIListeners() {
             if (remaining > 20 || preparation.remaining <= 20) return;
             const slot = preparedMixAudio;
             if (slot) {
-                // Allow a new download to start, and leave time for the pause and mode checks at handoff.
+                // Keep healthy audio through the expected end, even with little
+                // time to spare. Main rechecks expiry after the handoff requests.
                 const now = Date.now();
                 const usable = slot.ready && !slot.audio.error && slot.audio.readyState >= 2;
-                const expiresTooSoon = slot.expires <= now + remaining * 1000 + 5000;
+                const expiresTooSoon = slot.expires <= now + remaining * 1000;
                 if (!expiresTooSoon && (usable || now - slot.created < 3000)) return;
                 window.api.player.mixBuffer(slot.id, false);
                 discardPreparedAudio();
@@ -5382,6 +5425,8 @@ function initAPIListeners() {
     };
     const playbackSucceeded = () => {
         if (!currentAudio || currentAudio.paused || currentAudio.error || currentAudio.ended) return;
+        // Play can restart the same ended element after an empty station refill.
+        endedRevision = null;
         cancelRecovery();
         consecutiveErrors = 0;
         freshPlaylistTried = false;
@@ -5595,7 +5640,7 @@ function initAPIListeners() {
                             recoveryTimer = null;
                             if (revision === audioRevision && expected.playbackGeneration === AppState.playerState.playbackGeneration &&
                                 AppState.isLoggedIn && AppState.playerState.isPlaying && !AppState.playerState.streamBlocked && currentAudio.error) {
-                                window.api.player.next(expected);
+                                window.api.player.next({ ...expected, audioRecovery: true });
                             }
                         }, 2000);
                     }
@@ -5772,6 +5817,9 @@ function initAPIListeners() {
         document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
         AppState.signOutUnsaved = !!status.signOutUnsaved;
+        AppState.profileDamaged = !!status.profileDamaged;
+        const warning = document.getElementById('profile-warning');
+        if (warning) warning.hidden = !status.profileUnsaved;
         AppState.premium = !!(status.isLoggedIn && status.premium);
         AppState.appVersion = status.appVersion;
         document.querySelector('#settings-confirm[open]')?.close();
@@ -6384,7 +6432,7 @@ window.RadioHome = (() => {
                 s.canShuffleStation !== false).map(idOf));
             const ids = (preset?.ids || settings.ids || []).filter(id => available.has(id));
             const saved = await window.api.content.saveMix({
-                mode: preset ? 'custom' : 'pandora', ids,
+                selectOnly: true, mode: preset ? 'custom' : 'pandora', ids,
                 presets, activePreset: preset?.name || null, tuneMode: preset?.tuneMode,
                 ...(preset?.smart ? { smart: preset.smart } : {})
             }).catch(() => false);
@@ -6392,7 +6440,8 @@ window.RadioHome = (() => {
             if (!saved) {
                 reset(key);
                 showErrorToast('Could not switch mixes. Check the stations in Edit mix.');
-            } else await refreshMix();
+            }
+            await refreshMix();
             home.savingMix = false;
             for (const button of home.querySelectorAll('.radio-edit, .radio-play-mix, .radio-mix-picker .station-mode-select')) {
                 button.disabled = !AppState.stations.length;
@@ -6557,7 +6606,7 @@ window.RadioHome = (() => {
         home.querySelector('.radio-edit').disabled = !stations.length || !!home.savingMix;
         if (!home.mix) return;
         const same = isPlayingMix(home.mix, state);
-        const { lastShuffle, ...pickerSettings } = home.mix;
+        const { lastShuffle, returnMix, ...pickerSettings } = home.mix;
         const mixKey = JSON.stringify([pickerSettings, same, stations.length,
             stations.find(isShuffleCollectionStation)?.shuffleStationIds]);
         if (home.mixKey !== mixKey || home.collection !== AppState.stations) {

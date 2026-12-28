@@ -412,7 +412,7 @@ window.RadioHome = (() => {
                 s.canShuffleStation !== false).map(idOf));
             const ids = (preset?.ids || settings.ids || []).filter(id => available.has(id));
             const saved = await window.api.content.saveMix({
-                mode: preset ? 'custom' : 'pandora', ids,
+                selectOnly: true, mode: preset ? 'custom' : 'pandora', ids,
                 presets, activePreset: preset?.name || null, tuneMode: preset?.tuneMode,
                 ...(preset?.smart ? { smart: preset.smart } : {})
             }).catch(() => false);
@@ -420,7 +420,8 @@ window.RadioHome = (() => {
             if (!saved) {
                 reset(key);
                 showErrorToast('Could not switch mixes. Check the stations in Edit mix.');
-            } else await refreshMix();
+            }
+            await refreshMix();
             home.savingMix = false;
             for (const button of home.querySelectorAll('.radio-edit, .radio-play-mix, .radio-mix-picker .station-mode-select')) {
                 button.disabled = !AppState.stations.length;
@@ -585,7 +586,7 @@ window.RadioHome = (() => {
         home.querySelector('.radio-edit').disabled = !stations.length || !!home.savingMix;
         if (!home.mix) return;
         const same = isPlayingMix(home.mix, state);
-        const { lastShuffle, ...pickerSettings } = home.mix;
+        const { lastShuffle, returnMix, ...pickerSettings } = home.mix;
         const mixKey = JSON.stringify([pickerSettings, same, stations.length,
             stations.find(isShuffleCollectionStation)?.shuffleStationIds]);
         if (home.mixKey !== mixKey || home.collection !== AppState.stations) {

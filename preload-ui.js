@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('api', {
     // ========================================
     auth: {
         login: (username, password) => ipcRenderer.invoke('AUTH:LOGIN', { username, password }),
+        retrySave: () => ipcRenderer.invoke('AUTH:RETRY_SAVE'),
         logout: () => ipcRenderer.invoke('AUTH:LOGOUT')
     },
 

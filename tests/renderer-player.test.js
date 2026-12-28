@@ -434,6 +434,66 @@ test('natural ending advances once and stale pause/end events cannot interrupt a
     assert.equal(s.node('progress-fill').style.width, '0%');
 });
 
+test('Pause cancels a pending selection even when the old song has already ended', () => {
+    for (const control of ['button', 'OS']) {
+        const s = setup({ deferPlay: true });
+        s.state({ isPlaying: true });
+        s.audio.paused = s.audio.ended = true;
+        s.audio.dispatch('pause');
+        s.audio.dispatch('ended');
+        assert.equal(s.nextRequests.length, 1);
+        assert.equal(s.pauseRequests, 0, 'the automatic pause is part of the natural ending');
+        assert.equal(s.node('play-pause-btn').getAttribute('aria-label'), 'Pause');
+        const resumes = s.resumeRequests;
+        if (control === 'button') s.node('play-pause-btn').click();
+        else s.action('pause');
+        assert.equal(s.resumeRequests, resumes);
+        assert.equal(s.pauseRequests, 1);
+        assert.equal(s.node('play-pause-btn').getAttribute('aria-label'), 'Play');
+    }
+});
+
+test('replaying the same element after an empty refill advances once per natural ending', () => {
+    const s = setup({ deferPlay: true });
+    s.state({ isPlaying: true });
+    for (let play = 1; play <= 2; play++) {
+        assert.equal(s.audio.plays, play);
+        s.audio.ended = false;
+        s.audio.dispatch('playing');
+        s.audio.paused = s.audio.ended = true;
+        s.audio.dispatch('ended');
+        s.audio.dispatch('playing'); // stale event after the end cannot re-arm Next
+        s.audio.dispatch('ended');
+        assert.equal(s.nextRequests.length, play);
+        if (play === 1) {
+            s.state({ isPlaying: false, pausePlayback: true });
+            s.node('play-pause-btn').click();
+            s.state({ isPlaying: true, resumePlayback: true });
+        }
+    }
+});
+
+test('automatic Shuffle switches retain the error limit across playlist generations', () => {
+    const s = setup({ deferPlay: true });
+    for (let playbackGeneration = 1; playbackGeneration <= 6; playbackGeneration++) {
+        if (playbackGeneration > 1) {
+            s.onState({ playbackGeneration, stationLoading: true, isPlaying: false, audioRecovery: true });
+            s.onState({ playbackGeneration, stationLoading: true, audioURL: null, trackToken: null });
+        }
+        s.state({ isPlaying: true, stationLoading: false, playbackGeneration, audioRecovery: false,
+            trackToken: 'song-' + playbackGeneration, audioURL: 'https://fixture.invalid/' + playbackGeneration });
+        s.audio.error = { code: 2 };
+        s.audio.paused = true;
+        s.audio.dispatch('error');
+        s.fireTimers();
+    }
+    assert.equal(s.nextRequests.length, 4);
+    assert.ok(s.nextRequests.every(request => request.audioRecovery === true));
+    assert.equal(s.recoveryRequests.length, 1);
+    assert.equal(s.pauseRequests, 1);
+    assert.equal(s.toasts.length, 1);
+});
+
 test('failed cached songs get one fresh playlist, then stop if fresh audio also fails', () => {
     const s = setup({ deferPlay: true });
     for (let i = 1; i <= 6; i++) {
@@ -843,6 +903,36 @@ test('a live shuffle mode change releases the old preload and retries without in
     assert.equal(s.pauseRequests, 0);
 });
 
+test('natural Shuffle endings keep playable audio with only seconds left on the preload', async () => {
+    for (const [duration, stall] of [[240, 11], [240, 14], [597, 0]]) {
+        let now = 0;
+        const reports = [];
+        let attempts = 0;
+        const candidate = { id: 1, audioURL: 'https://fixture.invalid/buffered', trackToken: 'buffered',
+            stationId: 'next', expires: Math.min(601000, duration * 1000 + 15000) };
+        const s = setup({ now: () => now, prepareMix: async () => ++attempts === 1 ? candidate : null,
+            mixBuffer: (id, ready) => reports.push([id, ready]) });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration });
+        const playing = s.audio;
+        for (const time of [1, duration - 20, duration - 1, duration]) {
+            now = (time + (time > 1 ? stall : 0)) * 1000;
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+            if (time === 1) s.audio.dispatch('loadeddata');
+        }
+        const warmed = s.audio;
+        assert.equal(attempts, 1);
+        assert.deepEqual(reports, [[1, true]]);
+        playing.paused = playing.ended = true;
+        playing.dispatch('ended');
+        s.onState({ playbackGeneration: 2, stationLoading: true, preparingId: 1, isPlaying: false });
+        s.onState({ ...candidate, preparedId: 1, isPlaying: true, playbackGeneration: 2, stationLoading: false });
+        assert.equal(warmed.plays, 1);
+        assert.equal(playing.removed, true);
+    }
+});
+
 test('natural Shuffle endings reuse healthy audio and replace a failed, stalled or expiring preload just once', async () => {
     for (const fault of ['none', 'error', 'stalled', 'evicted', 'expiring', 'late error', 'second failure']) {
         let now = 0;
@@ -859,7 +949,7 @@ test('natural Shuffle endings reuse healthy audio and replace a failed, stalled 
         s.state({ isPlaying: true, shuffleMix: mix, duration: 240 });
         const playing = s.audio;
         const advance = async time => {
-            now = time * 1000 + (fault === 'expiring' && time > 10 ? 14000 : 0);
+            now = time * 1000 + (fault === 'expiring' && time > 10 ? 16000 : 0);
             playing.currentTime = time;
             playing.dispatch('timeupdate');
             await new Promise(resolve => setImmediate(resolve));

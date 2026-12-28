@@ -127,6 +127,45 @@ test('when the whole directory is read-only, report failure and allow retry', as
     assert.equal(await open().getCredentials(), null);
 });
 
+test('a marker locked against deletion applies to just its own sign-out', async t => {
+    const { open, file } = profile(t);
+    await open().setCredentials(email, 'first');
+    const marker = file + '.signed-out';
+    let locked = true;
+    const blocked = {
+        renameSync(source, destination) {
+            if (destination === file && locked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+            fs.renameSync(source, destination);
+        },
+        rmSync(target, options) {
+            if (target === marker) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+            fs.rmSync(target, options);
+        }
+    };
+    const config = open(blocked);
+    assert.equal(config.clearAll(), false);
+    const firstMarker = fs.readFileSync(marker, 'utf8');
+    locked = false;
+    assert.equal(config.clearAll(), true);
+    await config.setCredentials('new@example.invalid', 'second');
+    const restarted = open(blocked);
+    assert.equal((await restarted.getCredentials()).email, 'new@example.invalid');
+    assert.equal(fs.readFileSync(marker, 'utf8'), firstMarker);
+    locked = true;
+    assert.equal(restarted.clearAll(), false);
+    assert.notEqual(fs.readFileSync(marker, 'utf8'), firstMarker);
+    assert.equal(await open().getCredentials(), null);
+    assert.equal(fs.existsSync(marker), false);
+});
+
+test('empty markers written by earlier versions still prevent automatic login', async t => {
+    const { open, file } = profile(t);
+    await open().setCredentials(email, 'first');
+    fs.writeFileSync(file + '.signed-out', '');
+    assert.equal(await open().getCredentials(), null);
+    assert.equal(await open().getCredentials(), null);
+});
+
 test('a transient read error followed by a volume change preserves the saved mix and login', async t => {
     const { open } = profile(t);
     const first = open();
@@ -219,6 +258,66 @@ test('damaged JSON recovers mix preferences without restoring credentials or ses
     assert.equal(recovered.getLocalMix().mode, 'pandora');
     await recovered.setCredentials(email, 'fixture-password');
     assert.equal(open().getLocalMix().activePreset, 'Daily');
+});
+
+test('startup restores a missing profile from the settings backup before the first session write', async t => {
+    const { open, file, backup } = profile(t);
+    const first = open();
+    await first.setCredentials(email, 'first');
+    first.setVolume(23);
+    first.setLocalMix(mix);
+    fs.unlinkSync(file);
+    const before = fs.readFileSync(backup, 'utf8');
+    const unavailable = open({
+        readFileSync(target, ...args) {
+            if (target === backup) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+            return fs.readFileSync(target, ...args);
+        }
+    });
+    unavailable.setCsrfToken('session');
+    assert.equal(fs.existsSync(file), false);
+    assert.equal(fs.readFileSync(backup, 'utf8'), before);
+    const recovered = open();
+    assert.equal(recovered.hasProfile(), true);
+    recovered.setCsrfToken('session');
+    assert.equal(recovered.getVolumeSettings().volume, 23);
+    assert.equal(await recovered.getCredentials(), null);
+    assert.equal(recovered.getLocalMix().mode, 'pandora');
+    await recovered.setCredentials(email, 'next');
+    assert.equal(open().getLocalMix().activePreset, 'Daily');
+    assert.equal(fs.readFileSync(backup, 'utf8'), before);
+});
+
+test('a manual sign-in can recover an unusable profile only after saving its damaged files', async t => {
+    const { file, open, backup, read } = profile(t);
+    fs.writeFileSync(file, '{damaged-profile');
+    fs.writeFileSync(backup, '{damaged-backup');
+    let locked = true;
+    const config = open({
+        renameSync(source, destination) {
+            if (locked) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+            fs.renameSync(source, destination);
+        }
+    });
+    config.setCsrfToken('startup');
+    assert.equal(config.profileDamaged(), true);
+    assert.equal(config.flushProfile(), false);
+    await config.setCredentials(email, 'new');
+    config.setLegacyMiniplayer(true);
+    assert.equal(config.hasUnsavedProfile(), true);
+    assert.equal(read(), '{damaged-profile');
+    assert.equal(fs.readFileSync(backup, 'utf8'), '{damaged-backup');
+    locked = false;
+    assert.equal(config.flushProfile(), true);
+    assert.equal(config.hasUnsavedProfile(), false);
+    assert.equal(config.profileDamaged(), false);
+    const directory = path.dirname(file);
+    const recovered = fs.readdirSync(directory).filter(name => name.includes('.damaged-'))
+        .map(name => fs.readFileSync(path.join(directory, name), 'utf8')).sort();
+    assert.deepEqual(recovered, ['{damaged-backup', '{damaged-profile']);
+    const restarted = open();
+    assert.equal((await restarted.getCredentials()).email, email);
+    assert.equal(restarted.getLegacyMiniplayer(), true);
 });
 
 test('malformed profiles without a usable backup remain untouched', t => {

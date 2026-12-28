@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const {EventEmitter} = require('node:events');
 const {SystemTray} = require('../system-tray');
 
-function create({ fail = false, options = {}, save = () => true } = {}) {
+function create({ fail = false, options = {}, save = () => true, app = {}, onFailure } = {}) {
     let shown = true;
     let minimized = false;
     const calls = [];
@@ -25,12 +25,59 @@ function create({ fail = false, options = {}, save = () => true } = {}) {
         },
         nativeImage:{ createFromPath:() => ({isEmpty:() => fail,resize:() => ({})}) },
         Menu:{ buildFromTemplate:items => items },
-        app:{ quit() { calls.push('quit'); } }
+        app:{ quit() { calls.push('quit'); }, ...app }
     };
-    const tray = new SystemTray({ window, electron, execute:name => calls.push(name),
+    const tray = new SystemTray({ window, electron, onFailure, execute:name => calls.push(name),
         config:{ getTrayOptions:() => options, setTrayOptions:save }, platform:'win32' });
     return { window, tray, calls };
 }
+
+test('Start with Windows reads the same named user item on upgrade, enable, restart and disable', () => {
+    const user = { name: 'Panedora', scope: 'user', enabled: true };
+    let items = [user, { ...user, scope: 'machine' }, { ...user, name: 'Another entry' }];
+    const app = {
+        isPackaged: true,
+        getLoginItemSettings({ path }) {
+            assert.equal(path, process.execPath);
+            // Windows openAtLogin only reflects the default AppUserModelID entry.
+            return { openAtLogin: false, executableWillLaunchAtLogin: true, launchItems: items };
+        },
+        setLoginItemSettings({ name, openAtLogin, enabled, path }) {
+            assert.equal(name, user.name);
+            assert.equal(path, process.execPath);
+            items = items.filter(item => item !== user);
+            if (openAtLogin) {
+                user.enabled = enabled;
+                items.push(user);
+            }
+        }
+    };
+    const { tray } = create({ app });
+    assert.equal(tray.status().login, true);
+    user.enabled = false;
+    assert.equal(tray.status().login, false, 'respect a switch disabled in Windows');
+    assert.equal(tray.change('login', true).login, true);
+    const restarted = create({ app }).tray;
+    assert.equal(restarted.status().login, true);
+    assert.equal(restarted.change('login', false).login, false);
+    assert.equal(items.length, 2, 'leave unrelated items alone');
+});
+
+test('startup failures identify the switch without exposing native error text or blocking local settings', () => {
+    const failures = [];
+    const app = { isPackaged: true, getLoginItemSettings: () => ({ launchItems: [] }),
+        setLoginItemSettings() {} };
+    const { tray } = create({ app, onFailure: (...args) => failures.push(args) });
+    assert.equal(tray.change('login', true).login, false);
+    tray.electron.app.setLoginItemSettings = () => { throw new Error('private'); };
+    assert.equal(tray.change('login', true), null);
+    tray.electron.app.getLoginItemSettings = () => { throw new Error('private'); };
+    assert.equal(tray.change('close', true).close, true);
+    assert.equal(tray.status().loginUnavailable, true);
+    create({ save: () => false, onFailure: (...args) => failures.push(args) }).tray.change('startHidden', true);
+    assert.deepEqual(failures, [['login', 'verification'], ['login', 'write'], ['login', 'read'],
+        ['login', 'read'], ['startHidden', 'profile']]);
+});
 
 test('tray options are opt-in and quitting bypasses close-to-tray', () => {
     const {window, tray, calls} = create();

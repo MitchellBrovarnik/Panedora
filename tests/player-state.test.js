@@ -389,6 +389,55 @@ test('quit retries an unfinished sign-out but leaves a later successful login al
     assert.equal(retries, 2);
 });
 
+test('retry and quit save the new account after a failed sign-out followed by a manual sign-in', async t => {
+    const { loadModule } = require('./test-helpers');
+    const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'panedora-switch-'));
+    t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+    let locked = false;
+    function start() {
+        const config = loadModule(path.join(__dirname, '../config.js'), {
+            electron: { app: { getPath: () => directory }, safeStorage: { isAsyncEncryptionAvailable: async () => false } },
+            fs: { ...fs, writeFileSync(...args) {
+                if (locked) throw Object.assign(new Error('read-only'), { code: 'EROFS' });
+                fs.writeFileSync(...args);
+            } }
+        });
+        const API = loadModule(path.join(__dirname, '../pandora-api.js'), { './config': config });
+        const api = new API();
+        const s = setup(config);
+        const attempts = [];
+        api.request = async (endpoint, data) => {
+            assert.equal(endpoint, '/v1/auth/login');
+            attempts.push(data.username);
+            return { authToken: 'fixture', config: { branding: 'PandoraPlus' } };
+        };
+        s.api.login = api.login.bind(api);
+        s.api.logout = api.logout.bind(api);
+        s.api.getStations = async () => null;
+        const invoke = (name, data) => s.handlers.get(name)({ sender: s.window.webContents }, data);
+        return { attempts, invoke, login: username => invoke('AUTH:LOGIN', { username, password: 'fixture' }),
+            status: () => s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data,
+            quit: () => s.electron.app.emit('before-quit') };
+    }
+    for (const retry of [false, true]) {
+        const s = start();
+        assert.equal((await s.login('first@example.invalid')).success, true);
+        locked = true;
+        assert.equal((await s.invoke('AUTH:LOGOUT')).success, false);
+        assert.equal(s.status().signOutUnsaved, true);
+        assert.equal((await s.login('second@example.invalid')).success, true);
+        assert.equal(s.status().profileUnsaved, true);
+        assert.equal(s.invoke('AUTH:RETRY_SAVE'), false);
+        locked = false;
+        if (retry) assert.equal(s.invoke('AUTH:RETRY_SAVE'), true);
+        s.quit();
+        const reopened = start();
+        assert.equal((await reopened.invoke('APP:INIT')).status, 'authenticated');
+        assert.deepEqual(reopened.attempts, ['second@example.invalid']);
+        assert.ok(!reopened.status().profileUnsaved);
+    }
+});
+
 test('a stalled pause cannot block sign-out or allow a simultaneous startup to restore the old account', async () => {
     let timeout, saved = true;
     const s = setup({ getCredentials: () => saved ? { email: 'old@example.invalid', password: 'fixture' } : null },
@@ -3068,6 +3117,24 @@ test('stations beyond the first page reach the library, import, named mixes and 
     assert.equal(s.getCurrentState().stationId, 'station-264');
 });
 
+test('switching from a stale Home picker cannot undo a rename or newer preload settings', () => {
+    const daily = { name: 'Daily', ids: ['station-1'] };
+    const other = { name: 'Other', ids: ['station-2'] };
+    const renamed = { ...daily, name: 'Renamed', smart: { preload: true } };
+    let saved = { mode: 'custom', ids: daily.ids, activePreset: daily.name, presets: [daily, other] };
+    const s = setup({ getLocalMix: () => saved, setLocalMix: value => { saved = value; return true; } });
+    const save = draft => s.handlers.get('MIX:SAVE')({ sender: s.window.webContents }, draft);
+    const stale = { ...saved, selectOnly: true };
+    assert.equal(save({ ...saved, renamedFrom: daily.name, activePreset: renamed.name, presets: [other, renamed] }), true);
+    assert.equal(save(stale), false, 'a removed shortcut cannot recreate the old preset');
+    assert.equal(save({ ...stale, activePreset: other.name, ids: other.ids }), true);
+    assert.equal(saved.activePreset, other.name);
+    assert.deepEqual(structuredClone(saved.presets), [other, renamed]);
+    assert.equal(save({ ...stale, mode: 'pandora' }), true);
+    assert.equal(saved.activePreset, null);
+    assert.deepEqual(structuredClone(saved.presets), [other, renamed]);
+});
+
 test('saving a different mix or switching to Pandora keeps missing and ineligible preset members', async () => {
     const originals = [
         { name: 'Evening', ids: ['missing', 'station-1', 'blocked'] },
@@ -3662,6 +3729,81 @@ test('a failed manual search lookup leaves the pending natural queue advance int
     assert.equal(s.getCurrentState().queue.length, 0);
 });
 
+test('a later failed choice cannot strand the queue after a natural Shuffle end', async () => {
+    for (const outcome of ['choice first', 'queue first', 'played', 'pause', 'removed', 'retry failed', 'play now']) {
+        const s = catalogPlayer({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'] }) });
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const before = s.position(240);
+        editQueue(s, 'add', 'TR:34');
+        const queued = Promise.withResolvers(), choice = Promise.withResolvers();
+        let queueReads = 0;
+        s.api.catalog.selection = async id => {
+            if (id === 'TR:61') return choice.promise;
+            if (id === 'TR:32') throw new Error('Unavailable');
+            if (++queueReads === 1) return queued.promise;
+            if (outcome === 'retry failed') throw new Error('Unavailable');
+            return { ids: [id] };
+        };
+        const end = s.command('next', { ...before, natural: true });
+        assert.equal(queueReads, 1);
+        const newer = s.select('catalog-track:TR:61');
+        if (outcome === 'pause') await s.pausePlayer();
+        if (outcome === 'play now') {
+            editQueue(s, 'add', 'TR:32');
+            assert.equal(await editQueue(s, 'play', 'TR:32'), false);
+        }
+        if (outcome === 'removed') assert.equal(editQueue(s, 'remove', 'TR:34'), true);
+        if (outcome !== 'choice first') {
+            queued.resolve({ ids: ['TR:34'] });
+            await tick();
+            assert.equal(s.getCurrentState().trackToken, before.trackToken);
+        }
+        if (outcome === 'played' || outcome === 'pause') choice.resolve({ ids: ['TR:61'] });
+        else choice.reject(new Error('Unavailable'));
+        await newer;
+        if (outcome === 'choice first') queued.resolve({ ids: ['TR:34'] });
+        await end;
+        const state = s.getCurrentState();
+        if (outcome === 'played') {
+            assert.equal(state.trackToken, 'TR:61');
+            assert.equal(state.queue[0].id, 'TR:34');
+            assert.equal(queueReads, 1);
+        } else if (['pause', 'removed', 'retry failed', 'play now'].includes(outcome)) {
+            assert.equal(state.isPlaying, false, outcome);
+            assert.equal(state.trackEnded, true);
+            assert.equal(queueReads, outcome === 'retry failed' ? 2 : 1);
+            if (outcome === 'pause' || outcome === 'play now') {
+                await s.command('play');
+                assert.equal(s.getCurrentState().trackToken, 'TR:34');
+            }
+        } else {
+            assert.equal(state.trackToken, 'TR:34', outcome);
+            assert.equal(state.queue.length, 0);
+            assert.equal(state.isPlaying, true);
+        }
+    }
+});
+
+test('a failed catalog lookup still permits a valid Shuffle buffer to finish loading and play', async () => {
+    for (const ready of ['before', 'during', 'prepare during']) {
+        const s = await smartMix({ preload: true });
+        let prepared = ready === 'prepare during' ? null : await s.prepare({ remaining: 200 });
+        if (ready === 'before') s.invoke('PLAYER:MIX_BUFFER', prepared.id, true);
+        s.api.hasPremiumAccess = () => true;
+        const choice = Promise.withResolvers();
+        s.api.catalog = { selection: () => choice.promise };
+        const selection = s.invoke('NAV:PLAY_URI', 'catalog-track:TR:31');
+        prepared ??= await s.prepare({ remaining: 200 });
+        if (ready !== 'before') s.invoke('PLAYER:MIX_BUFFER', prepared.id, true);
+        choice.reject(new Error('Unavailable'));
+        await selection;
+        await s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), natural: true } });
+        assert.equal(s.messages.at(-1).data.preparedId, prepared.id);
+        assert.equal(s.reads.length, 2);
+    }
+});
+
 test('the queue accepts more than 100 distinct recordings and still validates moves and duplicates', async () => {
     const s = catalogPlayer();
     for (let i = 1; i <= 275; i++) assert.equal(editQueue(s, 'add', 'TR:' + i), true);
@@ -3794,6 +3936,27 @@ test('a delayed album return respects pause, sign-out and a new selection', asyn
         assert.equal(state.trackToken, action === 'pause' ? 'TR:22' : action === 'logout' ? null : 'TR:45');
         assert.equal(state.isPlaying, action === 'select');
     }
+});
+
+test('Edit Mix receives the suspended round only when playback can return to it', async () => {
+    const preset = { name: 'Morning', ids: ['station-1', 'station-2'], tuneMode: 'Discovery', smart: { preload: true } };
+    const saved = { mode: 'custom', ids: preset.ids, activePreset: preset.name, presets: [preset],
+        tuneMode: preset.tuneMode, smart: preset.smart };
+    let after = 'return';
+    const s = catalogPlayer({ getAfterPlayback: () => after, getLocalMix: () => saved, getRememberedShuffle: () => null });
+    const read = () => s.handlers.get('MIX:GET')({ sender: s.window.webContents });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    assert.equal(read().returnMix, undefined);
+    await s.select('catalog-track:TR:31');
+    assert.equal(s.getCurrentState().shuffleMix, null);
+    assert.deepEqual(structuredClone(read().returnMix), preset);
+    assert.equal(saved.returnMix, undefined, 'transient playback details never go into the saved settings');
+    after = 'stop';
+    assert.equal(read().returnMix, undefined);
+    after = 'return';
+    s.api.getStations = async () => [{ stationId: 'station-3' }];
+    await s.loadStations();
+    assert.equal(read().returnMix, undefined);
 });
 
 test('return to Shuffle continues the interrupted round and mode even after another mix is saved', async () => {
@@ -4415,6 +4578,20 @@ test('stalled or failed audio preloads and stale ready signals use normal statio
         assert.equal(s.reads[2].start, true);
         assert.equal(s.getCurrentState().trackToken, 'live-3');
         assert.match(s.messages.at(-1).data.preloadReason, reason === 'bad-url' ? /failed to buffer/ : /not ready yet/);
+    }
+});
+
+test('only automatic audio-error skips preserve the recovery budget on a Shuffle switch', async () => {
+    const s = await smartMix();
+    for (const reason of [{ audioRecovery: true }, {}, { natural: true }]) {
+        const before = s.getCurrentState();
+        const index = s.messages.length;
+        await s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), ...reason } });
+        const first = s.messages.slice(index).find(m => m.name === 'UI:PLAYER_STATE' &&
+            m.data.playbackGeneration !== before.playbackGeneration);
+        assert.ok(first?.data.stationLoading);
+        assert.equal(first.data.audioRecovery, !!reason.audioRecovery);
+        assert.notEqual(s.getCurrentState().stationId, before.stationId);
     }
 });
 

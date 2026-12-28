@@ -64,35 +64,42 @@ function preferencesOnly(config) {
     return Object.fromEntries(preferenceKeys.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]));
 }
 
+// Missing files are normal on a fresh install. A damaged file needs recovery,
+// and other I/O errors (including locked files) must block replacement.
 function readObject(file) {
-    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
-    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new SyntaxError('Invalid profile');
-    return value;
+    try {
+        const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    } catch (error) {
+        if (error.code === 'ENOENT') return undefined;
+        if (error instanceof SyntaxError) return null;
+        throw error;
+    }
 }
 
 function readConfig() {
     const file = getConfigPath();
-    let data;
-    try {
-        data = readObject(file);
-    } catch (error) {
-        // A locked file is not an empty profile. Never replace it with defaults
-        // or with a settings-only backup that cannot contain the user's login.
-        if (error.code === 'ENOENT') return { ...defaultConfig, defaultHomeLayout: 'radio' };
-        if (error instanceof SyntaxError) {
-            try {
-                const settings = preferencesOnly(readObject(file + '.bak'));
-                if (Object.keys(settings).length) {
-                    console.warn('[Config] Recovered settings from backup. Please sign in again.');
-                    return { ...defaultConfig, ...settings };
-                }
-            } catch {
-                // The backup is missing or unreadable. Preserve both files.
-            }
+    const data = readObject(file);
+    if (!data) {
+        const backup = readObject(file + '.bak');
+        const settings = preferencesOnly(backup || {});
+        if (Object.keys(settings).length) {
+            console.warn('[Config] Recovered settings from backup. Please sign in again.');
+            return { ...defaultConfig, ...settings };
         }
-        // JSON parse errors can include private data from the profile.
-        console.error('[Config] Cannot load profile. Saving paused.', error.code || error.name);
-        return null;
+        if (data === null || backup === null) {
+            // Startup writes (including CSRF and volume) cannot replace damaged
+            // files. A successful manual login can start a fresh profile only
+            // after preserving the originals intact in the same directory.
+            if (!pendingChanges?.credentials) {
+                profileDamaged = true;
+                return null;
+            }
+            const suffix = '.damaged-' + crypto.randomUUID();
+            if (backup !== undefined) fs.renameSync(file + '.bak', file + '.bak' + suffix);
+            if (data !== undefined) fs.renameSync(file, file + suffix);
+        }
+        return { ...defaultConfig, defaultHomeLayout: 'radio' };
     }
     const { localMix, afterPlayback, stationRecency, ...stored } = data;
     if (afterPlayback || stationRecency) migratePlayback(stored, afterPlayback, stationRecency);
@@ -121,23 +128,29 @@ function replaceFile(file, data) {
 let configCache = null;
 let pendingChanges = null;
 let lastBackup = null;
-let hasSignOutMarker = false;
+let markerId = null;
+let profileDamaged = false;
+let unsaved = false;
 
 function writeConfig(config) {
     if (!configCache) return false;
     const file = getConfigPath();
     try {
         fs.mkdirSync(path.dirname(file), { recursive: true });
-        replaceFile(file, JSON.stringify(config, null, 2));
+        // Record which sign-out this save supersedes in the same atomic
+        // replacement. A locked marker must not clear a later manual login.
+        replaceFile(file, JSON.stringify({ ...config, completedSignOut: markerId ?? undefined }, null, 2));
     } catch (error) {
+        if (config === configCache) unsaved = true;
         console.error('[Config] Error writing config:', error.code || error.name);
         return false;
     }
+    unsaved = false;
     // Only retire a pending sign-out after replacing the old saved login.
-    if (hasSignOutMarker) {
+    if (markerId !== null) {
         try {
             fs.rmSync(signOutMarker(), { force: true });
-            hasSignOutMarker = false;
+            markerId = null;
         } catch (error) {
             console.warn('[Config] Could not remove sign-out marker:', error.code || error.name);
         }
@@ -157,16 +170,26 @@ function writeConfig(config) {
 
 function loadConfig() {
     try {
-        hasSignOutMarker = !!fs.statSync(signOutMarker(), { throwIfNoEntry: false });
+        // An empty string identifies markers written by the original recovery code.
+        markerId = fs.readFileSync(signOutMarker(), 'utf8');
     } catch (error) {
-        console.error('[Config] Cannot check pending sign-out:', error.code || error.name);
+        if (error.code !== 'ENOENT') {
+            console.error('[Config] Cannot check pending sign-out:', error.code || error.name);
+            return false;
+        }
+        markerId = null;
+    }
+    try {
+        configCache = readConfig();
+    } catch (error) {
+        console.error('[Config] Cannot load profile. Saving paused.', error.code || error.name);
         return false;
     }
-    configCache = readConfig();
     if (!configCache) return false;
+    profileDamaged = false;
     // A new manual login during recovery takes precedence over the old sign-out.
-    if (hasSignOutMarker) Object.assign(configCache, signedOut);
-    if (!hasSignOutMarker && !pendingChanges) return true;
+    if (markerId !== null && markerId !== configCache.completedSignOut) Object.assign(configCache, signedOut);
+    if (markerId === null && !pendingChanges) return true;
     Object.assign(configCache, pendingChanges);
     pendingChanges = null;
     return writeConfig(configCache);
@@ -328,6 +351,12 @@ function restoredVolume(value) {
 }
 
 module.exports = {
+    profileDamaged: () => profileDamaged,
+    hasUnsavedProfile: () => unsaved || !!pendingChanges,
+    // Flush the latest intended profile. Signing in to another account during
+    // a write failure supersedes the earlier request to remove the old login.
+    flushProfile: () => configCache ? !unsaved || writeConfig(configCache) : !pendingChanges || loadConfig(),
+
     // Credentials (encrypted at rest)
     getCredentials: async () => {
         // A reload during sign-in must not start a second login for the old account.
@@ -373,7 +402,7 @@ module.exports = {
     },
 
     // Read before the API initializes a new profile with its first CSRF token.
-    hasProfile: () => fs.existsSync(getConfigPath()),
+    hasProfile: () => fs.existsSync(getConfigPath()) || fs.existsSync(getConfigPath() + '.bak'),
     getDefaultHomeLayout: () => getConfig().defaultHomeLayout === 'radio' ? 'radio' : 'classic',
     getWhatsNewVersion: () => getConfig().whatsNewVersion,
     setWhatsNewVersion: version => setConfig('whatsNewVersion', version),
@@ -559,13 +588,13 @@ module.exports = {
         }
         // The profile itself may be locked while the directory is writable.
         // Suppress auto-login across restarts until we can finish the save.
-        if (!hasSignOutMarker) {
-            try {
-                fs.writeFileSync(signOutMarker(), '', { flag: 'wx', mode: 0o600, flush: true });
-                hasSignOutMarker = true;
-            } catch (error) {
-                console.error('[Config] Could not save sign-out marker:', error.code || error.name);
-            }
+        try {
+            const id = crypto.randomUUID();
+            if (markerId === null) fs.writeFileSync(signOutMarker(), id, { flag: 'wx', mode: 0o600, flush: true });
+            else replaceFile(signOutMarker(), id);
+            markerId = id;
+        } catch (error) {
+            console.error('[Config] Could not save sign-out marker:', error.code || error.name);
         }
         return false;
     }

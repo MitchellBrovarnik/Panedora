@@ -144,6 +144,10 @@
             </header>
 
             <div class="main-scroll" id="main-scroll">
+                <aside class="diagnostics-notice" id="profile-warning" aria-label="Unsaved profile" hidden>
+                    <p role="alert">Panedora couldn't save this profile. Restarting may restore a previous login.</p>
+                    <button class="shortcut-button" id="retry-profile-save" type="button">Retry Save</button>
+                </aside>
                 <aside class="diagnostics-notice" id="diagnostics-notice" aria-label="Previous Panedora session" hidden>
                     <p role="status">Panedora may have closed unexpectedly. You can review the log and share it in a GitHub issue.</p>
                     <button class="shortcut-button" id="diagnostics-review" type="button">Review log</button>
