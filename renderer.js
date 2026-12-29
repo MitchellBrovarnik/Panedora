@@ -4471,13 +4471,14 @@ function initAPIListeners() {
         let refreshId;
         let recovery = false;
         const firstAttempt = !preparation || preparation.playbackGeneration !== currentAudioGeneration ||
-            preparation.trackToken !== currentAudioToken;
+            preparation.trackToken !== currentAudioToken ||
+            (preparation.rewound && preparation.requestFinished && !preparedMixAudio);
         if (!firstAttempt) {
-            if (remaining > 20 || replacementAudio) return;
+            if (remaining > 20) return;
             // The first attempt may itself be late, for example when Up
             // next clears. Give it the same single retry as an early miss.
             // A ready buffer that is later lost may also recover once.
-            if (preparation.remaining <= 20) {
+            if (preparation.remaining <= 20 && !preparation.rewound) {
                 if (preparation.recovery || !preparation.requestFinished ||
                     (!preparation.firstAttempt && !preparation.buffered && !preparation.refreshId)) return;
                 recovery = true;
@@ -4487,12 +4488,21 @@ function initAPIListeners() {
                 // The pause report and mode check still have to finish after
                 // 'ended'. Keep the original playable until a refresh is ready.
                 const now = Date.now();
-                const usable = slot.ready && !slot.audio.error && slot.audio.readyState >= 2;
-                if (usable && slot.expires > now) {
+                const usable = item => item.expires > now && !item.audio.error && item.ready && item.audio.readyState >= 2;
+                const loading = item => item.expires > now && !item.audio.error && now - item.created < 3000;
+                if (usable(slot)) {
+                    if (replacementAudio) return;
                     if (slot.id === preparation.refreshId || slot.expires > now + remaining * 1000 + 35000) return;
                     refreshId = slot.id;
                 } else {
-                    if (!slot.audio.error && now - slot.created < 3000 && slot.expires > now) return;
+                    if (loading(slot)) return;
+                    // Both timers can be late after sleep. If the original
+                    // is lost, keep a viable replacement but retire a stalled
+                    // one before using the final recovery attempt.
+                    if (replacementAudio) {
+                        if (usable(replacementAudio) || loading(replacementAudio)) return;
+                        window.api.player.mixBuffer(replacementAudio.id, false);
+                    }
                     window.api.player.mixBuffer(slot.id, false);
                     discardPreparedAudio();
                 }
@@ -4644,6 +4654,10 @@ function initAPIListeners() {
         if (!currentAudio || currentAudio.paused || currentAudio.error || currentAudio.ended) return;
         // Play can restart the same ended element after an empty station refill.
         endedRevision = null;
+        // Both 'playing' and play() can signal success just before the
+        // first frame stalls or fails. Keep the startup timer and error
+        // limit until playback moves off zero.
+        if (!(currentAudio.currentTime > 0)) return;
         waitingForShuffleStart = false;
         cancelRecovery();
         consecutiveErrors = 0;
@@ -4652,7 +4666,7 @@ function initAPIListeners() {
     };
     const playAudio = async (retry = false) => {
         const revision = audioRevision;
-        // loadeddata can cover just the first frame. If play() stays pending
+        // loadeddata can cover just the first frame. If playback stays at zero
         // without a media error, reopen this song once without drawing a new
         // station or reporting a second start.
         if (waitingForShuffleStart) {
@@ -4788,7 +4802,11 @@ function initAPIListeners() {
                 // Seeking back outside the final window creates a new ending.
                 // Keep the current audio buffer and reset only its retry limit.
                 listen('seeked', () => {
-                    if (preparation && currentTrackDuration() - currentAudio.currentTime > 20) preparation.recovery = false;
+                    if (!preparation || currentTrackDuration() - currentAudio.currentTime <= 20) return;
+                    preparation.recovery = false;
+                    // A final read or download may still be in flight. Treat
+                    // it as an early attempt for the new ending if it stalls.
+                    if (preparation.remaining <= 20 && !preparation.buffered) preparation.rewound = true;
                 });
                 // A source refresh can cancel a seek and resume without a seeked event.
                 listen('playing', finishNormalizationSeek);

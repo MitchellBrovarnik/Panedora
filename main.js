@@ -796,17 +796,23 @@ async function resumePlayer({ replayStation = false } = {}) {
     if (resumeOperation?.generation === playbackGeneration && resumeOperation.index === currentTrackIndex &&
         resumeOperation.pauseRevision === pauseRevision) {
         // An explicit Replay can arrive either side of the same approval.
-        if (replayStation && resumeOperation.selectionRevision === selectionRevision) {
+        if (replayStation) {
             if (resumeOperation.waitingForRefill) return replayEndedStationTrack();
             resumeOperation.replayStation = true;
         }
         return resumeOperation.promise;
     }
-    const operation = { generation: playbackGeneration, index: currentTrackIndex, pauseRevision, selectionRevision, replayStation };
+    const operation = { generation: playbackGeneration, index: currentTrackIndex, pauseRevision, replayStation };
     resumeOperation = operation;
     operation.promise = (async () => {
         try {
             const result = await api.playbackResumed(false);
+            // A newer manual lookup may still fail. Keep the approved retry
+            // unless that choice actually replaces this finished entry.
+            while (result.success && (ended || pendingTrackEnd()) && operation.generation === playbackGeneration &&
+                operation.pauseRevision === pauseRevision && pendingSelection?.revision === selectionRevision) {
+                await pendingSelection.promise;
+            }
             if (operation.generation !== playbackGeneration || streamReclaimed || resumeOperation !== operation) {
                 return { success: false };
             }
@@ -834,7 +840,7 @@ async function resumePlayer({ replayStation = false } = {}) {
             // 'ended' event. Recheck the same entry after resume approval.
             const pendingEnd = pendingTrackEnd();
             if (ended || pendingEnd) {
-                if ((ended && pendingEnd !== ended) || operation.selectionRevision !== selectionRevision) {
+                if ((ended && pendingEnd !== ended) || queueAdvance?.revision === selectionRevision) {
                     return { success: false };
                 }
                 if (operation.replayStation) return replayEndedStationTrack();
@@ -1034,10 +1040,8 @@ async function continueAfterCatalog(session, track, continuation) {
         if (session.returnStation.shuffle) {
             // Saving a different mix while listening changes the next manual start only.
             const { mix } = session.returnStation;
-            const result = mix ? await playStation(nextMixStation(mix), null, mix)
-                : await playPandoraShuffle(pauseRevision, continuation);
-            if (result?.error) sendToUI('UI:ERROR', { message:result.error });
-            return;
+            return mix ? playStation(nextMixStation(mix), null, mix)
+                : playPandoraShuffle(pauseRevision, continuation);
         }
         const station = currentStations.find(s => s.stationId === session.returnStation.id);
         if (station) await playStation(station.stationId);
@@ -1050,16 +1054,13 @@ async function continueAfterCatalog(session, track, continuation) {
         // Keep its ID with this recording so Play does not create it again.
         radio.stationId ??= (await api.createStation(track.catalogId))?.stationId;
         if (radio.stationId && current() && !radio.removed.has(radio.stationId)) await loadStations(current, radio.stationId);
-    } catch (error) {
-        if (!current() || queueReady()) return;
-        throw error;
+    } catch {
+        if (!current() || radio.removed.has(radio.stationId)) return;
+        return { error: 'Could not start song radio. Press Play to try again.' };
     }
     while (newerChoicePending()) await pendingSelection.promise;
     if (!current() || queueReady() || radio.removed.has(radio.stationId)) return;
-    if (!radio.stationId) {
-        sendToUI('UI:ERROR', { message:'Could not start song radio. Playback has stopped.' });
-        return;
-    }
+    if (!radio.stationId) return { error: 'Could not start song radio. Press Play to try again.' };
     await playStation(radio.stationId);
 }
 
@@ -1206,6 +1207,12 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
         // Only consume that end on success. A failed Play now must leave
         // the original queue head eligible for the waiting Next command.
         ending = queued?.position.natural ? queued.position : selectionEnd();
+        // A station return can already own the completed end report when
+        // Search interrupts it. Keep that destination if the new stream fails.
+        if (!ending && stationLoading && catalogSession?.finished &&
+            catalogContinuation(catalogSession, currentPlaylist[currentTrackIndex])) {
+            ending = { natural: true, elapsed: catalogSession.elapsed };
+        }
         if (queued && ending) queued.position = ending;
         elapsed = ending?.elapsed ?? queued?.position.elapsed ?? elapsed;
     }
@@ -1322,11 +1329,18 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
             // the return station. A newer selection or Pause still wins.
             const queueReady = () => (action === 'ended' || action === 'continue') && canAdvanceQueue();
             if (!returnAlbum && !queueReady()) {
-                await continueAfterCatalog(previous, oldTrack, {
+                const result = await continueAfterCatalog(previous, oldTrack, {
                     current: () => isCurrent() && revision === pauseRevision, newerChoicePending, queueReady
                 });
                 while (newerChoicePending()) await pendingSelection.promise;
                 if (!isCurrent() || pausedBeforeReturn()) return { success: true };
+                if (result?.error && !queueReady()) {
+                    // The end was acknowledged. Retry only the interrupted
+                    // station lookup on Play, leaving Replay as a separate choice.
+                    rememberTrackEnd({ elapsed: elapsed ?? previous.elapsed });
+                    sendToUI('UI:ERROR', { message: result.error });
+                    return { success: false };
+                }
             }
             if (queueReady()) {
                 stationLoading = false;
@@ -2623,9 +2637,13 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
                 (!catalogSession?.finished && !ended) || !getCurrentState().canRestart) {
                 return { success: false };
             }
-            // Supersede an older lookup before asking Pandora to resume. Its
-            // result must neither replace nor pause the replay. Keep the queue.
-            if (queueAdvance?.revision === selectionRevision) selectionRevision++;
+            // Replay is a new choice even though the track stays the same.
+            // Older lookups and delayed dislikes must not skip it.
+            selectionRevision++;
+            if (pendingSelection) {
+                releaseSelection();
+                sendToUI('UI:LOADING', { isLoading: false });
+            }
             if (catalogSession) return changeCatalogTrack('replayCurrent', ended ?? undefined);
             return resumePlayer({ replayStation: true });
         }
