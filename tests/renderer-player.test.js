@@ -439,6 +439,25 @@ test('current-song recovery carries its identity and is cancelled by pause or st
     }
 });
 
+test('radio Next, automatic recovery and natural end identify the exact repeated playlist entry', () => {
+    for (const action of ['next', 'error', 'ended']) {
+        const s = setup();
+        s.state({ isPlaying: true, trackIndex: 4 });
+        if (action === 'next') s.node('next-btn').click();
+        if (action === 'error') {
+            s.audio.error = { code: 2 };
+            s.audio.dispatch('error');
+            s.fireTimers();
+        }
+        if (action === 'ended') {
+            s.audio.paused = s.audio.ended = true;
+            s.audio.dispatch('ended');
+        }
+        assert.equal(s.nextRequests.length, 1);
+        assert.equal(s.nextRequests[0].trackIndex, 4, action);
+    }
+});
+
 test('natural ending advances once and stale pause/end events cannot interrupt a loading replacement', () => {
     const s = setup({ deferPlay: true });
     s.state({ isPlaying: true });
@@ -652,7 +671,7 @@ test('station and Shuffle Previous use the displayed action and the existing rad
             attempts.push({ token, ...expected });
             return new Promise(resolve => { release = resolve; });
         } });
-        const play = { isPlaying: true, stationCanPrevious: true, canRestart: true, isShuffle };
+        const play = { isPlaying: true, stationCanPrevious: true, canRestart: true, isShuffle, trackIndex: 1 };
         s.state(play);
         const button = s.node('prev-btn');
         const classic = s.node('classic-prev');
@@ -682,7 +701,7 @@ test('station and Shuffle Previous use the displayed action and the existing rad
         button.dispatch('click');
         assert.equal(button.disabled, true);
         assert.equal(classic.disabled, true);
-        assert.deepEqual(attempts, [{ token: null, trackToken: 'saved-track', playbackGeneration: 1, previous: true }]);
+        assert.deepEqual(attempts, [{ token: null, trackToken: 'saved-track', playbackGeneration: 1, trackIndex: 1, previous: true }]);
         assert.equal(s.previousRequests.length, 0, 'station Previous never requests a catalog track');
         assert.equal(s.audio.currentTime, 4, 'loading a replay leaves the current song running');
         s.state({ ...play, stationCanPrevious: false, trackToken: 'new', playbackGeneration: 2 });
@@ -693,6 +712,23 @@ test('station and Shuffle Previous use the displayed action and the existing rad
         assert.equal(s.toasts.length, 0);
         assert.equal(s.audio.src, 'https://fixture.invalid/buffer.wav');
     }
+});
+
+test('a repeated playlist entry cancels the previous song’s pending Previous command', async () => {
+    const pending = Promise.withResolvers();
+    let expected;
+    const s = setup({ prepareReplay: (token, value) => { expected = value; return pending.promise; } });
+    const play = { isPlaying: true, stationCanPrevious: true, canRestart: true };
+    s.state({ ...play, trackIndex: 1 });
+    s.node('prev-btn').click();
+    assert.equal(s.node('prev-btn').disabled, true);
+    s.state({ ...play, trackIndex: 2, reloadAudio: true });
+    assert.equal(s.node('prev-btn').disabled, false);
+    assert.equal(expected.trackIndex, 1);
+    pending.resolve({ id: 3, audioURL: 'https://fixture.invalid/stale' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.audio.src, 'https://fixture.invalid/buffer.wav');
+    assert.equal(s.toasts.length, 0);
 });
 
 test('a failed station Previous preserves playback and respects restart restrictions', async () => {
@@ -997,6 +1033,59 @@ test('a transient early failure gets one retry in the last 20 seconds', async ()
     assert.deepEqual(requests, [239, 20]);
 });
 
+test('a stalled Shuffle start retries the same audio once and never advances another station', async () => {
+    for (const outcome of ['stuck', 'recovered', 'progress', 'playing', 'pause', 'switch', 'error', 'fallback']) {
+        const candidate = { id: 10, audioURL: 'https://fixture.invalid/warm', trackToken: 'warm',
+            stationId: 'next', expires: Date.now() + 280000 };
+        const s = setup({ deferPlay: true, prepareMix: async () => candidate, mixBuffer: () => true });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 240 });
+        const old = s.audio;
+        old.dispatch('playing');
+        old.currentTime = 2;
+        old.dispatch('timeupdate');
+        await new Promise(resolve => setImmediate(resolve));
+        const warm = s.audio;
+        warm.readyState = 2;
+        warm.dispatch('loadeddata');
+        old.paused = old.ended = true;
+        old.dispatch('ended');
+        const id = outcome === 'fallback' ? undefined : candidate.id;
+        s.onState({ playbackGeneration: 2, stationLoading: true, preparingId: id, isPlaying: false });
+        s.onState({ ...candidate, preparedId: id, preloadTransition: true, isPlaying: true,
+            playbackGeneration: 2, stationLoading: false });
+        const audio = id ? warm : old;
+        const starts = audio.plays;
+        audio.dispatch('waiting');
+        audio.dispatch('stalled');
+        if (outcome === 'playing') audio.dispatch('playing');
+        if (outcome === 'progress') { audio.currentTime = 1; audio.dispatch('timeupdate'); }
+        if (outcome === 'pause') audio.pause();
+        if (outcome === 'switch') s.state({ playbackGeneration: 3, isPlaying: true });
+        if (outcome === 'error') { audio.error = { code: 2 }; audio.dispatch('error'); }
+        s.fireTimers();
+        const retries = ['stuck', 'recovered', 'fallback'].includes(outcome);
+        assert.equal(audio.plays, starts + Number(retries || outcome === 'switch'), outcome);
+        if (retries) {
+            assert.equal(audio.src, candidate.audioURL);
+            // A late result from the original play() cannot cancel the retry.
+            s.playRequests[1].resolve();
+            await Promise.resolve();
+        }
+        if (outcome === 'recovered') audio.dispatch('playing');
+        s.fireTimers();
+        s.fireTimers();
+        const stopped = outcome === 'stuck' || outcome === 'fallback';
+        assert.equal(s.pauseRequests, Number(stopped || outcome === 'pause'), outcome);
+        if (stopped) {
+            assert.equal(audio.paused, true);
+            assert.equal(audio.plays, starts + 1);
+            assert.match(s.toasts.at(-1).textContent, /Press Play/);
+        }
+        assert.equal(s.nextRequests.length, outcome === 'error' ? 2 : 1, outcome);
+        assert.equal(s.recoveryRequests.length, 0, outcome);
+    }
+});
+
 test('natural Shuffle endings keep playable audio when a late replacement request fails', async () => {
     for (const [duration, stall] of [[240, 11], [240, 14], [597, 0]]) {
         let now = 0;
@@ -1187,6 +1276,53 @@ test('Skip during a refresh adopts the buffer chosen by main even when the ackno
     }
 });
 
+test('a failed refresh can recover once if the original preload is lost before the end', async () => {
+    for (const failure of ['response', 'audio']) for (const loss of ['expired', 'error', 'evicted']) {
+        let now = 0;
+        const requests = [];
+        const delayed = Promise.withResolvers();
+        const s = setup({ now: () => now, mixBuffer: () => true, prepareMix: async request => {
+            const id = requests.push(request);
+            if (id === 2) {
+                await delayed.promise;
+                if (failure === 'response') return null;
+            }
+            return { id, stationId: 'next', audioURL: 'https://fixture.invalid/' + id,
+                trackToken: 'track-' + id, expires: now + 600000 };
+        } });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 600 });
+        const playing = s.audio;
+        const step = async (time, clock = time) => {
+            now = clock * 1000;
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await step(1);
+        const first = s.audio;
+        first.dispatch('loadeddata');
+        await step(580, 588);
+        await step(581, 589);
+        assert.equal(requests.length, 2, 'never overlap the pending refresh');
+        delayed.resolve();
+        await new Promise(resolve => setImmediate(resolve));
+        if (failure === 'audio') s.audio.dispatch('error');
+        await step(584, 592);
+        assert.equal(requests.length, 2, 'keep using the original while it is healthy');
+        if (loss === 'error') first.dispatch('error');
+        if (loss === 'evicted') first.readyState = 1;
+        if (loss === 'expired') [...s.timers].find(timer => timer.delay === 600000).callback();
+        await step(594, loss === 'expired' ? 602 : 599);
+        assert.equal(requests.length, 3, failure + '/' + loss);
+        assert.equal(requests[2].refreshId, undefined);
+        s.audio.dispatch('error');
+        await step(598, 606);
+        assert.equal(requests.length, 3);
+        assert.equal(playing.paused, false);
+        assert.equal(s.nextRequests.length, 0);
+    }
+});
+
 test('one final recovery after a ready late buffer is lost to replay, sleep, or media eviction', async () => {
     for (const reason of ['replay', 'sleep', 'error', 'eviction']) {
         let now = 0;
@@ -1225,9 +1361,18 @@ test('one final recovery after a ready late buffer is lost to replay, sleep, or 
         await advance(590, 590 + delay);
         assert.deepEqual(requests, [599, 20, 10], reason);
         s.audio.dispatch('loadeddata');
+        if (reason === 'replay') {
+            playing.currentTime = 0;
+            playing.dispatch('seeked');
+            delay += 590;
+            await advance(5, delay + 5);
+            await advance(590, delay + 590);
+            assert.deepEqual(requests, [599, 20, 10, 10], 'each replay gets its own ending');
+            s.audio.dispatch('loadeddata');
+        }
         s.audio.dispatch('error');
         await advance(595, 595 + delay);
-        assert.equal(requests.length, 3, 'no polling after another failure');
+        assert.equal(requests.length, reason === 'replay' ? 4 : 3, 'no polling after another failure');
     }
 });
 

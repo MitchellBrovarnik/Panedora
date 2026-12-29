@@ -178,6 +178,25 @@ for (const premium of [false, true]) {
     }
 }
 
+test('a delayed Previous or History replay cannot interrupt a repeated station entry', async () => {
+    for (const previous of [true, false]) {
+        const s = setup();
+        const replay = radioReplay(s);
+        s.playlists.push({ tracks: [{ ...track(0, 'first'), rights: ['allowReplay'] },
+            track(0, 'same'), track(0, 'same'), track(0, 'later'), track(0, 'last')] });
+        await s.playStation('station-1');
+        await s.skipTrack();
+        const old = s.getCurrentState();
+        const candidate = previous ? replay.preparePrevious() : replay.prepare('first');
+        await s.handlers.get('PLAYER:CMD')({}, { action: 'next', value: { ...old, natural: true } });
+        assert.equal(await replay.play(candidate.id), false);
+        assert.equal(replay.preparePrevious(old), null);
+        assert.equal(s.getCurrentState().trackIndex, 2);
+        assert.equal(s.getCurrentState().trackToken, 'same');
+        assert.equal(await replay.play(replay.preparePrevious().id), true);
+    }
+});
+
 test('station Previous walks C to B to A, then retains A as the predecessor when D starts', async () => {
     const s = setup();
     const replay = radioReplay(s);
@@ -908,6 +927,45 @@ test('confirmed tuning immediately plays the first fresh song and resumes previo
         await s.skipTrack();
         assert.equal(s.getCurrentState().trackToken, 'tuned-2');
         assert.equal(s.getCurrentState().feedback, null);
+    }
+});
+
+test('a natural end sent before the renderer receives the tuning state survives rejected tuning only', async () => {
+    for (const accepted of [true, false]) for (const delayed of [true, false]) {
+        const s = setup();
+        s.seed([track(0, 'original')]);
+        await s.loadStationModes('station-1');
+        const previous = s.getCurrentState();
+        const gate = Promise.withResolvers(), setMode = s.api.setStationMode;
+        s.api.setStationMode = async (...args) => {
+            await gate.promise;
+            return accepted ? setMode(...args) : { success: false, modeRequestSent: false };
+        };
+        // Even a successful switch can reuse the old token and URL.
+        s.api.getPlaylist = async () => ({ tracks: [track(0, accepted ? 'original' : 'fresh'), track(0, 'later')] });
+        const tuning = s.changeStationMode('station-1', 1091989);
+        if (delayed) { gate.resolve(); await tuning; }
+        const ending = s.handlers.get('PLAYER:CMD')({}, { action: 'next', value: { ...previous, natural: true } });
+        gate.resolve();
+        await Promise.all([ending, tuning]);
+        assert.equal(s.getCurrentState().trackIndex, 1);
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.deepEqual(s.started, [['station-1', accepted ? 'original' : 'fresh']]);
+    }
+});
+
+test('an old radio end, skip or audio error cannot skip a repeated entry in the same fragment', async () => {
+    for (const stale of [{ natural: true }, { natural: false }, { audioRecovery: true }]) {
+        const s = setup();
+        s.seed([track(0, 'repeat'), track(0, 'repeat'), track(0, 'later'), track(0, 'last')]);
+        const original = s.getCurrentState();
+        const next = value => s.handlers.get('PLAYER:CMD')({}, { action: 'next', value });
+        await next({ ...original, natural: !stale.natural });
+        await next({ ...original, ...stale });
+        assert.equal(s.getCurrentState().trackIndex, 1);
+        assert.deepEqual(s.started, [['station-1', 'repeat']]);
+        await next({ ...s.getCurrentState(), natural: true });
+        assert.equal(s.getCurrentState().trackToken, 'later');
     }
 });
 
@@ -2890,6 +2948,124 @@ test('Play after an empty Shuffle response never retries a station removed befor
         assert.deepEqual(s.started, next ? [[next, next]] : []);
         if (!next) assert.match(s.messages.findLast(m => m.name === 'UI:ERROR').data.message, /No stations left/);
     }
+});
+
+test('a natural Shuffle handoff never starts a station removed while the next song is loading', async () => {
+    for (const phase of ['pause', 'mode', 'playlist', 'only', 'remaining', 'paused']) {
+        const ids = phase === 'only' ? ['a'] : phase === 'remaining' ? ['a', 'b'] : ['a', 'b', 'c'];
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids, smart: { preload: true } }), getRememberedShuffle: () => null });
+        const invoke = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
+        s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+        await s.loadStations();
+        let reads = 0;
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id + ++reads)] });
+        await invoke('CONTENT:PLAY_SHUFFLE');
+        const initial = s.getCurrentState();
+        const [source, target, following] = initial.shuffleMix.stationOrder;
+        const removed = target ?? source;
+        if (target && phase !== 'playlist') {
+            const slot = await invoke('PLAYER:PREPARE_MIX', { ...initial, remaining: 60 });
+            assert.equal(slot.stationId, target);
+            invoke('PLAYER:MIX_BUFFER', slot.id, true);
+        }
+        const wait = Promise.withResolvers();
+        const method = phase === 'pause' ? 'playbackPaused' : phase === 'playlist' || phase === 'only' ? 'getPlaylist' : 'getStationModes';
+        const read = s.api[method];
+        s.api[method] = async (...args) => { await wait.promise; return read(...args); };
+        const ending = invoke('PLAYER:CMD', { action: 'next', value: { ...initial, natural: true } });
+        await tick();
+        s.api.removeStation = async () => true;
+        await invoke('CONTENT:REMOVE_STATION', removed);
+        if (phase === 'paused') await s.pausePlayer();
+        wait.resolve();
+        await ending;
+        const state = s.getCurrentState();
+        assert.equal(state.stationLoading, false, phase);
+        assert.equal(state.isPlaying, !['only', 'paused'].includes(phase), phase);
+        if (target) assert.equal(state.stationId, following ?? source, phase);
+        else assert.match(s.messages.findLast(m => m.name === 'UI:ERROR').data.message, /No stations left/);
+        assert.deepEqual(s.started.map(([id]) => id), state.isPlaying ? [source, following ?? source] : [source], phase);
+        assert.equal(s.messages.at(-1).data.preparedId, undefined, phase);
+    }
+});
+
+test('losing the last unplayed member during a handoff cannot repeat the station that just ended', async () => {
+    const ids = ['a', 'b', 'c'];
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids }), getRememberedShuffle: () => null });
+    const event = { sender: s.window.webContents };
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+    await s.loadStations();
+    s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const first = s.getCurrentState().stationId;
+    await s.skipTrack();
+    const [second, last] = s.getCurrentState().shuffleMix.stationOrder;
+    const pause = Promise.withResolvers();
+    s.api.playbackPaused = () => pause.promise;
+    const ending = s.skipTrack();
+    s.api.removeStation = async () => true;
+    await s.handlers.get('CONTENT:REMOVE_STATION')(event, last);
+    pause.resolve();
+    await ending;
+    await s.skipTrack();
+    assert.deepEqual(s.started.map(([id]) => id), [first, second, first, second]);
+});
+
+test('a removed station cannot strand audio recovery or override a newer pause or station choice', async () => {
+    for (const action of ['recover', 'pause', 'choose', 'empty']) {
+        const ids = action === 'empty' ? ['a'] : ['a', 'b', 'c'];
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids }), getRememberedShuffle: () => null });
+        const event = { sender: s.window.webContents };
+        s.api.getStations = async () => [...ids, 'other'].map(stationId => ({ stationId }));
+        await s.loadStations();
+        const wait = Promise.withResolvers();
+        s.api.getPlaylist = async (id, start) => start ? { tracks: [track(0, id)] } : wait.promise;
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const [first, second] = s.getCurrentState().shuffleMix.stationOrder;
+        const recovery = recoverAudio(s);
+        s.api.removeStation = async () => true;
+        await s.handlers.get('CONTENT:REMOVE_STATION')(event, first);
+        if (action === 'pause') await s.pausePlayer();
+        if (action === 'choose') await s.playStation('other');
+        wait.resolve({ tracks: [track(0, 'retired')] });
+        assert.equal((await recovery).success, action === 'recover', action);
+        const next = action === 'choose' ? 'other' : action === 'recover' ? second : null;
+        assert.equal(s.getCurrentState().isPlaying, !!next, action);
+        assert.equal(s.getCurrentState().stationLoading, false, action);
+        assert.deepEqual(s.started, next ? [[first, first], [next, next]] : [[first, first]], action);
+        if (action === 'recover') {
+            const generation = s.getCurrentState().playbackGeneration;
+            assert.equal(s.messages.find(m => m.data.playbackGeneration === generation).data.audioRecovery, true);
+        }
+    }
+});
+
+test('an approved takeover follows the remaining mix if a station becomes ineligible during the request', async () => {
+    const ids = ['a', 'b', 'c'];
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids, smart: { preload: true } }), getRememberedShuffle: () => null });
+    let retired = null;
+    s.api.getStations = async () => ids.map(stationId => ({ stationId, canShuffleStation: stationId !== retired }));
+    await s.loadStations();
+    s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const [first, second, third] = s.getCurrentState().shuffleMix.stationOrder;
+    const wait = Promise.withResolvers();
+    const modes = s.api.getStationModes;
+    s.api.getStationModes = async (...args) => { await wait.promise; return modes(...args); };
+    const prompt = s.showStreamConflict(first);
+    s.prompts[0].choose(true);
+    await tick();
+    retired = first;
+    await s.loadStations();
+    wait.resolve();
+    await prompt;
+    const state = s.getCurrentState();
+    assert.equal(state.stationId, second);
+    assert.equal(state.trackToken, second);
+    assert.equal(state.streamBlocked, false);
+    assert.equal(state.shuffleMix.stationOrder[1], third);
+    assert.deepEqual(s.started, [[first, first], [second, second]]);
+    assert.deepEqual(s.calls.filter(([action]) => action === 'resume'), [['resume', true]]);
 });
 
 test('changing the following station leaves the current handoff alone', async () => {
@@ -5046,6 +5222,48 @@ test('a five-song queue respects reordering, removal and return to the original 
     assert.equal(s.getCurrentState().stationId, 'station-1');
     assert.equal(s.getCurrentState().onDemand, false);
     assert.equal(s.getCurrentState().isPlaying, true);
+});
+
+test('a song added while the final end report is pending plays before an automatic return or stop', async () => {
+    for (const destination of ['stop', 'return', 'radio', 'album']) {
+        const s = catalogPlayer({
+            getAfterPlayback: () => destination === 'album' ? 'stop' : destination,
+            getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'], smart: { preload: true } }),
+            getRememberedShuffle: () => null
+        });
+        const end = () => s.command('next', { ...s.position(180), natural: true });
+        const radio = [];
+        s.api.createStation = async id => { radio.push(id); return { stationId: 'radio' }; };
+        s.api.getStations = async () => [{ stationId: 'radio' }];
+        if (destination === 'return') await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const station = s.getCurrentState().stationId;
+        if (destination === 'album') {
+            await s.select('album:AL:1');
+            editQueue(s, 'add', 'TR:31');
+            await end();
+        } else await s.select('catalog-track:TR:31');
+        const gate = Promise.withResolvers();
+        const { event } = s.api.catalog;
+        s.api.catalog.event = async (...args) => { await gate.promise; return event(...args); };
+        const pending = end();
+        await tick();
+        assert.equal(editQueue(s, 'add', 'TR:32'), true);
+        gate.resolve();
+        await pending;
+        assert.equal(s.getCurrentState().trackToken, 'TR:32', destination);
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
+        assert.deepEqual(radio, []);
+        await end();
+        assert.deepEqual(s.calls.filter(([action, token]) => action === 'ended' && token === 'TR:31'), [['ended', 'TR:31', 180]]);
+        if (destination === 'stop') assert.equal(s.getCurrentState().isPlaying, false);
+        if (destination === 'album') assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        if (destination === 'radio') assert.deepEqual(radio, ['TR:32']);
+        if (destination === 'return') {
+            assert.notEqual(s.getCurrentState().stationId, station);
+            assert.equal(s.getCurrentState().shuffleMix.canPreload, true);
+        }
+    }
 });
 
 test('adding another song while the next one loads preserves both the transition and the new entry', async () => {

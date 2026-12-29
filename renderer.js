@@ -278,7 +278,7 @@ function nextPlayerTrack(natural = false) {
     const position = catalogPosition();
     if (position) return window.api.player.next({ ...position, natural });
     return window.api.player.next({ trackToken: AppState.playerState.trackToken,
-        playbackGeneration: AppState.playerState.playbackGeneration, natural });
+        playbackGeneration: AppState.playerState.playbackGeneration, trackIndex: AppState.playerState.trackIndex, natural });
 }
 
 function pausePlayerPlayback() {
@@ -2628,12 +2628,13 @@ async function replayRecent(track, button) {
     // Previous has already taken the shared slot before preparing its radio replay.
     if (track.replay !== 'previous' && window.api.platform !== 'demo' && !rateLimitOk('prev')) return;
     if (button) button.disabled = true;
-    const { trackToken, playbackGeneration } = AppState.playerState;
+    const { trackToken, playbackGeneration, trackIndex } = AppState.playerState;
     let slot;
     const revision = ++replayRequest;
     const current = () => revision === replayRequest && AppState.isLoggedIn &&
         trackToken === AppState.playerState.trackToken &&
-        playbackGeneration === AppState.playerState.playbackGeneration;
+        playbackGeneration === AppState.playerState.playbackGeneration &&
+        trackIndex === AppState.playerState.trackIndex;
     const previous = track.replay === 'previous';
     if (previous) {
         pendingPrevious = current;
@@ -2648,7 +2649,7 @@ async function replayRecent(track, button) {
         }
         // The main process resolves Previous against the live station session,
         // including any earlier presses, and checks rights again at commit.
-        const expected = { trackToken, playbackGeneration };
+        const expected = { trackToken, playbackGeneration, trackIndex };
         const candidate = previous
             ? await window.api.player.prepareReplay(null, { ...expected, previous: true })
             : await window.api.player.prepareReplay(track.trackToken, expected);
@@ -4467,10 +4468,12 @@ function initAPIListeners() {
         let recovery = false;
         if (preparation && preparation.playbackGeneration === currentAudioGeneration && preparation.trackToken === currentAudioToken) {
             if (remaining > 20 || replacementAudio) return;
-            // A replay, sleep or media eviction can outlive even a late
-            // buffer. Only recover one that actually loaded, at most once.
+            // Allow one recovery after a ready buffer is lost. A refresh
+            // can also fail before the original expires. Never overlap a
+            // pending request or poll after repeated failures.
             if (preparation.remaining <= 20) {
-                if (!preparation.buffered || preparation.recovery) return;
+                if (preparation.recovery || !preparation.requestFinished ||
+                    (!preparation.buffered && !preparation.refreshId)) return;
                 recovery = true;
             }
             const slot = preparedMixAudio;
@@ -4480,20 +4483,21 @@ function initAPIListeners() {
                 const now = Date.now();
                 const usable = slot.ready && !slot.audio.error && slot.audio.readyState >= 2;
                 if (usable && slot.expires > now) {
-                    if (slot.expires > now + remaining * 1000 + 20000) return;
+                    if (slot.id === preparation.refreshId || slot.expires > now + remaining * 1000 + 20000) return;
                     refreshId = slot.id;
                 } else {
                     if (!slot.audio.error && now - slot.created < 3000 && slot.expires > now) return;
                     window.api.player.mixBuffer(slot.id, false);
                     discardPreparedAudio();
                 }
-            } else if (!preparation.retry) return;
+            } else if (!preparation.retry && !preparation.refreshId) return;
         }
         const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
         if (refreshId) expected.refreshId = refreshId;
         const attempt = preparation = { ...expected, recovery };
         console.log('[Smart Shuffle] Preloading next station...');
         const candidate = await window.api.player.prepareMix(expected).catch(() => ({ retry: true }));
+        attempt.requestFinished = true;
         if (candidate?.retry) {
             attempt.retry = true;
             return;
@@ -4620,6 +4624,7 @@ function initAPIListeners() {
     let failedAudioRevision = null;
     let freshPlaylistTried = false;
     let endedRevision = null;
+    let waitingForShuffleStart = false;
     const cancelRecovery = () => {
         if (recoveryTimer !== null) clearTimeout(recoveryTimer);
         recoveryTimer = null;
@@ -4628,13 +4633,36 @@ function initAPIListeners() {
         if (!currentAudio || currentAudio.paused || currentAudio.error || currentAudio.ended) return;
         // Play can restart the same ended element after an empty station refill.
         endedRevision = null;
+        waitingForShuffleStart = false;
         cancelRecovery();
         consecutiveErrors = 0;
         freshPlaylistTried = false;
         failedAudioRevision = null;
     };
-    const playAudio = async () => {
+    const playAudio = async (retry = false) => {
         const revision = audioRevision;
+        // loadeddata can cover just the first frame. If play() stays pending
+        // without a media error, reopen this song once without drawing a new
+        // station or reporting a second start.
+        if (waitingForShuffleStart) {
+            cancelRecovery();
+            recoveryTimer = setTimeout(() => {
+                if (audioRevision !== revision || !waitingForShuffleStart) return;
+                recoveryTimer = null;
+                const state = AppState.playerState;
+                if (!AppState.isLoggedIn || !state.isPlaying || state.streamBlocked || state.stationLoading ||
+                    currentAudio.paused || currentAudio.ended || currentAudio.error || currentAudio.seeking ||
+                    currentAudio.currentTime > 0) return;
+                audioRevision++;
+                if (retry) {
+                    stopRecovery('The next song could not start. Press Play to try again.');
+                    currentAudio.pause();
+                    return;
+                }
+                currentAudio.load();
+                void playAudio(true);
+            }, 15000);
+        }
         try {
             await currentAudio.play();
             if (revision !== audioRevision || currentAudio.paused) return;
@@ -4711,6 +4739,7 @@ function initAPIListeners() {
                 (!window.visualizer?.audioContext || window.visualizer.adoptAudio?.(audio))) warmed = audio;
             else cancel();
         } else if (replayBuffer && (state.streamBlocked || state.stationLoading || state.pausePlayback ||
+            (state.trackIndex !== undefined && state.trackIndex !== previous.trackIndex) ||
             (state.trackToken !== undefined && state.trackToken !== previous.trackToken))) replayBuffer.cancel();
         if (warmed) {
             const old = currentAudio;
@@ -4744,6 +4773,11 @@ function initAPIListeners() {
                     if (!currentAudio.seeking) window.visualizer?.finishNormalizationSeek?.();
                 };
                 listen('seeked', finishNormalizationSeek);
+                // Seeking back outside the final window creates a new ending.
+                // Keep the current audio buffer and reset only its retry limit.
+                listen('seeked', () => {
+                    if (preparation && currentTrackDuration() - currentAudio.currentTime > 20) preparation.recovery = false;
+                });
                 // A source refresh can cancel a seek and resume without a seeked event.
                 listen('playing', finishNormalizationSeek);
 
@@ -4827,6 +4861,7 @@ function initAPIListeners() {
                         return;
                     }
 
+                    cancelRecovery();
                     failedAudioRevision = audioRevision;
                     consecutiveErrors++;
                     if (AppState.playerState.onDemand) {
@@ -4846,7 +4881,8 @@ function initAPIListeners() {
                     // Only auto-skip if we are actually logged in and trying to play
                     if (AppState.isLoggedIn && AppState.playerState.isPlaying) {
                         const revision = audioRevision;
-                        const expected = { trackToken: currentAudioToken, playbackGeneration: AppState.playerState.playbackGeneration };
+                        const expected = { trackToken: currentAudioToken, playbackGeneration: AppState.playerState.playbackGeneration,
+                            trackIndex: AppState.playerState.trackIndex };
                         recoveryTimer = setTimeout(() => {
                             recoveryTimer = null;
                             if (revision === audioRevision && expected.playbackGeneration === AppState.playerState.playbackGeneration &&
@@ -4914,6 +4950,7 @@ function initAPIListeners() {
                 console.log('[UI] Loading new audio source');
                 audioRevision++;
                 cancelRecovery();
+                waitingForShuffleStart = !!state.preloadTransition;
                 currentAudioToken = state.trackToken;
                 currentAudioGeneration = state.playbackGeneration;
                 discordHasPlayed = discordAudioPlaying = false;
