@@ -71,6 +71,7 @@ let mixReplacement = null;
 let preparationId = 0;
 const MAX_MIX_PRELOAD_MS = 10 * 60 * 1000;
 let catalogSession = null;
+let catalogSelectionSource = null;
 const songQueue = [];
 let queueAdvance = null;
 let pendingSelection = null;
@@ -746,6 +747,7 @@ function pauseAtTrackEnd(position) {
 }
 
 function replayEndedStationTrack() {
+    catalogSelectionSource = null;
     // Keep the refill for the next ending, but cancel its automatic advance.
     if (pendingRefillEnd()) skipOperation = null;
     unresolvedEnd = null;
@@ -764,6 +766,9 @@ async function resumePlayer({ replayStation = false } = {}) {
         return { success: changing.generation === playbackGeneration && !streamReclaimed && !isPaused };
     }
     const ended = pendingTrackEnd();
+    // An explicit Play or Replay also supersedes a manual Next started
+    // while paused, before the late end arrived. Keep the refill itself.
+    if (ended && skipOperation?.generation === playbackGeneration && !skipOperation.ending) skipOperation = null;
     if (!replayStation && songQueue.length && !streamReclaimed && api?.hasPremiumAccess?.() &&
         (ended || catalogSession?.finished || (!catalogSession && !currentStation))) {
         return { success: await playQueued(songQueue[0]) };
@@ -859,6 +864,7 @@ async function resumePlayer({ replayStation = false } = {}) {
                 return { success: !isPaused && !streamReclaimed };
             }
             isPaused = false;
+            catalogSelectionSource = null;
             if (deferred) reportStationStart(currentPlaylist[currentTrackIndex]);
             sendPlayerState({ ...getCurrentState(), resumePlayback: true });
             return { success: true };
@@ -1239,6 +1245,14 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
 
     cancelMixPreparation();
     const generation = ++playbackGeneration;
+    if (action === 'select') {
+        // Multiple selections can try to replace the same outgoing element
+        // before its end arrives. A successful start retires the whole range.
+        const source = catalogSelectionSource;
+        const sameEntry = source?.generation === generation - 1 && source.index === currentTrackIndex;
+        catalogSelectionSource = { generation, index: currentTrackIndex,
+            firstGeneration: sameEntry ? source.firstGeneration : generation - 1 };
+    }
     if (queued) {
         queued.generation = generation;
         queued.committed = true;
@@ -1382,6 +1396,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
         if (action === 'select') source = queued ? 'queue' : id.startsWith('AL:') ? 'album' : 'song';
         if (continuePlayback) source = 'album';
         unresolvedEnd = null;
+        catalogSelectionSource = null;
         catalogSession = { selection, source, position, elapsed: resumeAt, finished: false, returnStation, returnAlbum };
         activeMix = null;
         currentStation = null;
@@ -2618,11 +2633,28 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
             if (value?.natural && tuningSource?.index === currentTrackIndex &&
                 value.trackIndex === currentTrackIndex && tuningSource.generation === value.playbackGeneration &&
                 playbackGeneration === tuningSource.generation + 1) value = { ...value, playbackGeneration };
+            // Search and Play now pause the outgoing element before opening
+            // the new stream. Its end can cross the loading or failure reply.
+            // A successful replacement invalidates this source immediately.
+            if (value?.natural && isPaused && catalogSelectionSource?.generation === playbackGeneration &&
+                catalogSelectionSource.index === currentTrackIndex) {
+                if (Number.isInteger(value.playbackGeneration) && value.playbackGeneration >= catalogSelectionSource.firstGeneration &&
+                    value.playbackGeneration < playbackGeneration) value = { ...value, playbackGeneration };
+                if (stationLoading && !streamReclaimed && !catalogSession?.finished && !pendingTrackEnd() &&
+                    value.trackToken && matchesCurrentTrack(value)) rememberTrackEnd(value);
+            }
             if (value?.natural && isPaused) {
                 // The OS or player button can pause before Chromium delivers
                 // 'ended'. Stay paused, but let Play continue past this entry.
                 if (!stationLoading && !streamReclaimed && !catalogSession?.finished && !pendingTrackEnd() &&
-                    value.trackToken && matchesCurrentTrack(value)) pauseAtTrackEnd(value);
+                    value.trackToken && matchesCurrentTrack(value)) {
+                    // Next may have started a refill before Pause, when the
+                    // end wasn't known yet. Keep the refill, but let the next
+                    // Play or Replay decide whether to advance.
+                    if (skipOperation?.generation === playbackGeneration && skipOperation.pauseRevision !== pauseRevision &&
+                        skipOperation.track === currentPlaylist[currentTrackIndex] && !stationModeChange) skipOperation = null;
+                    pauseAtTrackEnd(value);
+                }
                 return getCurrentState();
             }
             // A second choice can supersede the first while the audio is ending.

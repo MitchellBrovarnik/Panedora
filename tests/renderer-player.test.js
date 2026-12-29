@@ -607,6 +607,28 @@ test('failed cached songs get one fresh playlist, then stop if fresh audio also 
     assert.equal(s.recoveryRequests.length, 2, 'Approved manual Play can retry after the automatic limit');
 });
 
+test('one Play retries a terminal error even when the audio element did not pause itself', () => {
+    for (const control of ['button', 'media key', 'tray']) {
+        const s = setup({ deferPlay: true });
+        for (let i = 1; i <= 6; i++) {
+            s.state({ isPlaying: true, trackToken: 'track-' + i, playbackGeneration: i > 3 ? 2 : 1, audioRecovery: i > 3 });
+            s.audio.error = { code: 3 };
+            s.audio.dispatch('error');
+            s.fireTimers();
+        }
+        assert.equal(s.pauseRequests, 1);
+        assert.equal(s.audio.paused, true);
+        const resumes = s.resumeRequests;
+        if (control === 'button') s.node('play-pause-btn').click();
+        if (control === 'media key') s.action('play');
+        assert.equal(s.resumeRequests - resumes, Number(control !== 'tray'));
+        assert.equal(s.recoveryRequests.length, 1, 'wait for resume approval');
+        s.state({ isPlaying: true, trackToken: 'track-6', playbackGeneration: 2, resumePlayback: true });
+        assert.equal(s.recoveryRequests.length, 2);
+        assert.equal(s.nextRequests.length, 4);
+    }
+});
+
 test('a failed paused source waits for approved Play, which refreshes without needing another error event', () => {
     const s = setup({ deferPlay: true });
     s.state();
@@ -1257,8 +1279,10 @@ test('natural Shuffle endings keep playable audio when a late replacement reques
             if (time === 1) s.audio.dispatch('loadeddata');
         }
         const warmed = s.audio;
-        assert.equal(attempts.length, 2);
-        assert.equal(attempts[1].refreshId, candidate.id);
+        // The original may expire during the pause report or mode check.
+        // Both unsuccessful refreshes must leave it playable.
+        assert.equal(attempts.length, 3);
+        assert.ok(attempts.slice(1).every(request => request.refreshId === candidate.id));
         assert.deepEqual(reports, [[1, true]]);
         playing.paused = playing.ended = true;
         playing.dispatch('ended');
@@ -1512,6 +1536,58 @@ test('a refresh that fails before its ready reply recovers only when main retire
         const winner = candidates.at(recovered ? 2 : 0);
         s.onState({ ...winner, playbackGeneration: 2, stationLoading: false, preparedId: winner.id, isPlaying: true });
         assert.equal(selected.plays, 1, outcome);
+    }
+});
+
+test('a failed refresh retries before the original expires at or during a natural handoff', async () => {
+    for (const failure of ['response', 'error', 'stalled', 'pause report', 'mode check', 'twice', 'skip']) {
+        let now = 0;
+        const requests = [], candidates = [];
+        const s = setup({ now: () => now, mixBuffer: () => true, prepareMix: async request => {
+            const id = requests.push(request);
+            if ((id === 2 && failure === 'response') || (id === 3 && failure === 'twice')) return null;
+            candidates[id] = { id, stationId: 'next', trackToken: 'song-' + id, audioURL: 'https://fixture.invalid/' + id,
+                expires: now + Math.min(600000, request.remaining * 1000 + 45000) };
+            return candidates[id];
+        } });
+        const duration = failure === 'pause report' ? 600.5 : failure === 'mode check' ? 597 : 601;
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration });
+        const playing = s.audio;
+        const step = async time => {
+            now = time * 1000;
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await step(1);
+        const first = s.audio;
+        first.dispatch('loadeddata');
+        await step(581);
+        if (failure === 'stalled') s.audio.readyState = 0;
+        else if (failure !== 'response') s.audio.dispatch('error');
+        await step(590);
+        assert.equal(requests.length, 2);
+        await step(duration - 3);
+        assert.deepEqual(requests.map(request => request.refreshId), [undefined, 1, 1], failure);
+        assert.ok(first.src, 'Next can still use the original while it lasts');
+        const skip = failure === 'skip';
+        const selected = skip ? first : s.audio;
+        if (!skip && failure !== 'twice') selected.dispatch('loadeddata');
+        await step(duration - 0.1);
+        if (!skip) await step(duration);
+        assert.equal(requests.length, 3, 'never poll on repeated failures');
+        if (failure === 'twice') continue;
+        if (skip) s.node('next-btn').click();
+        else {
+            playing.ended = playing.paused = true;
+            playing.dispatch('ended');
+        }
+        const id = skip ? 1 : 3;
+        s.onState({ playbackGeneration: 2, stationLoading: true, preparingId: id, isPlaying: false });
+        if (failure === 'pause report') now += 750;
+        if (failure === 'mode check') now += 4200;
+        s.onState({ ...candidates[id], preparedId: id, playbackGeneration: 2, stationLoading: false, isPlaying: true });
+        assert.equal(selected.plays, 1);
     }
 });
 

@@ -1651,6 +1651,43 @@ test('Pause and Play while a natural radio refill is pending never resume the en
     }
 });
 
+test('a late natural end after Next and Pause lets Play or Replay own the pending refill', async () => {
+    const actions = ['play', 'replayCurrent', 'denied', 'none'];
+    for (const pausedFirst of [false, true]) for (const fillFirst of [false, true]) for (const action of actions) {
+        const s = catalogPlayer();
+        s.seed([track(0, 'old')]);
+        const refill = Promise.withResolvers(), approval = Promise.withResolvers();
+        let reads = 0;
+        s.api.getPlaylist = () => { reads++; return refill.promise; };
+        s.api.playbackResumed = () => approval.promise;
+        const source = s.getCurrentState();
+        if (pausedFirst) await s.pausePlayer();
+        const next = s.command('next', source);
+        if (!pausedFirst) await s.pausePlayer();
+        await s.command('next', { ...source, natural: true });
+        const play = action !== 'none' && s.command(action === 'denied' ? 'play' : action, source);
+        const fill = () => refill.resolve({ tracks: ['fresh', 'later', 'last', 'final'].map(id => track(0, id)) });
+        if (fillFirst) { fill(); await tick(); }
+        approval.resolve({ success: action !== 'denied' });
+        await tick();
+        fill();
+        await Promise.all([next, play]);
+        const advanced = action === 'play' || (action === 'none' && pausedFirst);
+        const playing = advanced || action === 'replayCurrent';
+        assert.equal(s.getCurrentState().isPlaying, playing, JSON.stringify({ pausedFirst, fillFirst, action }));
+        assert.equal(s.getCurrentState().trackEnded, !playing);
+        assert.equal(s.getCurrentState().trackToken, advanced ? 'fresh' : 'old');
+        assert.equal(s.messages.filter(m => m.data.reloadAudio).length, Number(action === 'replayCurrent'));
+        if (action === 'replayCurrent') await s.command('next', { ...source, natural: true });
+        if (!playing) {
+            s.api.playbackResumed = async () => ({ success: true });
+            await s.resumePlayer();
+        }
+        assert.deepEqual(s.started, [['station-1', 'fresh']]);
+        assert.equal(reads, 1);
+    }
+});
+
 test('a second Pause and Play can reuse the pending refill for a finished song', async () => {
     for (const timing of ['before Play', 'before approval', 'after approval', 'paused']) {
         const s = setup();
@@ -5499,6 +5536,46 @@ test('Pandora Shuffle stays the return destination after switching the saved cho
     await s.command('next', { ...s.position(180), natural: true });
     assert.equal(s.getCurrentState().stationId, 'shuffle-2');
     assert.equal(s.getCurrentState().shuffleMix, null);
+});
+
+test('a delayed natural end survives a failed Search or Play now stream, but never skips its replacement', async () => {
+    for (const via of ['search', 'queue']) for (const outcome of ['old', 'updated', 'success', 'stale', 'paused',
+        'after failure', 'after success', 'two failures', 'stale before both']) {
+        const s = catalogPlayer();
+        await s.select('album:AL:1');
+        const ending = { ...s.position(180), natural: true };
+        const gate = Promise.withResolvers();
+        const { start } = s.api.catalog;
+        s.api.catalog.start = () => gate.promise;
+        const id = outcome === 'after success' ? 'TR:21' : 'TR:33';
+        if (via === 'queue') editQueue(s, 'add', id);
+        const pending = via === 'queue' ? editQueue(s, 'play', id) : s.select('catalog-track:' + id);
+        await tick();
+        assert.equal(s.getCurrentState().stationLoading, true);
+        const twice = outcome === 'two failures' || outcome === 'stale before both';
+        const another = twice && s.select('catalog-track:TR:44');
+        if (twice) await tick();
+        if (outcome === 'updated') Object.assign(ending, s.position(180));
+        if (outcome.startsWith('stale')) ending.playbackGeneration--;
+        if (outcome === 'paused') await s.command('pause');
+        const late = outcome.startsWith('after');
+        const success = outcome.endsWith('success');
+        if (!late) await s.command('next', ending);
+        if (success) gate.resolve(await start({ ids: [id] }, 0));
+        else gate.reject(new Error('Stream unavailable'));
+        await Promise.all([pending, another]);
+        if (success && late) await s.command('pause');
+        await s.command('next', ending);
+        s.api.catalog.start = start;
+        if (via === 'queue') editQueue(s, 'clear');
+        const ended = !success && !outcome.startsWith('stale');
+        assert.equal(s.getCurrentState().trackEnded, ended, via + ' / ' + outcome);
+        assert.equal(s.getCurrentState().isPlaying, success && !late);
+        if (!success || late) await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, ended ? 'TR:22' : outcome === 'success' ? 'TR:33' : 'TR:21');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.calls.filter(([event]) => event === 'ended').length, Number(ended));
+    }
 });
 
 test('Play retries the queued song if Next fails after the old audio ends', async () => {

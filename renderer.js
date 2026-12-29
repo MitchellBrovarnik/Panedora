@@ -4492,16 +4492,20 @@ function initAPIListeners() {
                 // 'ended'. Keep the original playable until a refresh is ready.
                 const now = Date.now();
                 const usable = item => item.expires > now && !item.audio.error && item.ready && item.audio.readyState >= 2;
-                const loading = item => item.expires > now && !item.audio.error && now - item.created < 3000;
+                const bufferGrace = 3000;
+                const loading = item => item.expires > now && !item.audio.error && now - item.created < bufferGrace;
                 if (usable(slot)) {
-                    // A failed refresh leaves the original usable, but after
-                    // a rewind it may expire before the new handoff.
-                    if (slot.id === preparation.refreshId && !preparation.rewound) return;
-                    if (slot.expires > now + remaining * 1000 + 35000) return;
+                    // Leave time for both the pause report and the mode check.
+                    // After a failed refresh give the final download a head
+                    // start before expiry or the last progress tick, whichever
+                    // comes first. Keep the original available for Next.
+                    const untilExpiry = slot.expires - now;
+                    if (untilExpiry > remaining * 1000 + 35000) return;
+                    const retryRefresh = preparation.rewound || Math.min(remaining * 1000, untilExpiry) <= bufferGrace;
+                    if (slot.id === preparation.refreshId && !retryRefresh) return;
                     if (replacementAudio) {
-                        // Retire a stalled download from the previous ending.
                         // A ready replacement may already be selected by main.
-                        if (!preparation.rewound || replacementAudio.ready || loading(replacementAudio)) return;
+                        if (!retryRefresh || replacementAudio.ready || loading(replacementAudio)) return;
                         window.api.player.mixBuffer(replacementAudio.id, false);
                         releasePreparedAudio(replacementAudio);
                     }
@@ -4701,7 +4705,6 @@ function initAPIListeners() {
             audioRevision++;
             if (shuffleStart.retried) {
                 stopRecovery('The next song could not start. Press Play to try again.');
-                currentAudio.pause();
                 return;
             }
             currentAudio.load();
@@ -4743,6 +4746,9 @@ function initAPIListeners() {
         discardPreparedAudio();
         preparation = null;
         updatePlayerUI({ isPlaying: false });
+        // A terminal media error can leave paused false. All Play controls
+        // need a paused element before they can request a fresh source.
+        currentAudio.pause();
         window.api.player.pause(catalogPosition());
         showErrorToast(message);
     };
