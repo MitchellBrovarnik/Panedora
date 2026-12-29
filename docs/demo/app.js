@@ -5557,7 +5557,7 @@ function initAPIListeners() {
     let failedAudioRevision = null;
     let freshPlaylistTried = false;
     let endedRevision = null;
-    let shuffleStart = null;
+    let shufflePlayback = null;
     const cancelRecovery = () => {
         if (recoveryTimer !== null) clearTimeout(recoveryTimer);
         recoveryTimer = null;
@@ -5567,41 +5567,48 @@ function initAPIListeners() {
         // Play can restart the same ended element after an empty station refill.
         endedRevision = null;
         if (!(currentAudio.currentTime >= startupSeconds)) return;
-        shuffleStart = null;
+        // Restoring currentTime after load() isn't proof the retry made progress.
+        if (shufflePlayback?.stalledAt === currentAudio.currentTime && currentAudio.readyState < 3) return;
         cancelRecovery();
         consecutiveErrors = 0;
         freshPlaylistTried = false;
         failedAudioRevision = null;
     };
-    // A detached element can run out of data immediately after starting.
-    // Reopen this song once without drawing a new station or reporting
-    // another start. Leave a late start alone if it has audio to play.
-    const watchShuffleStart = () => {
-        if (!shuffleStart || recoveryTimer !== null) return;
+    // Watch startup, then only arm another check when the stream runs dry.
+    // Repeated buffering events at the same position share one deadline.
+    const watchShufflePlayback = () => {
+        if (!shufflePlayback) return;
+        const stalledAt = currentAudio.currentTime >= startupSeconds ? currentAudio.currentTime : null;
+        if (recoveryTimer !== null) {
+            if (shufflePlayback.stalledAt === stalledAt) return;
+            cancelRecovery();
+        }
+        shufflePlayback.stalledAt = stalledAt;
         const revision = audioRevision;
         recoveryTimer = setTimeout(() => {
-            if (audioRevision !== revision || !shuffleStart) return;
+            if (audioRevision !== revision || !shufflePlayback) return;
             recoveryTimer = null;
             const state = AppState.playerState;
             if (!AppState.isLoggedIn || !state.isPlaying || state.streamBlocked || state.stationLoading ||
                 currentAudio.paused || currentAudio.ended || currentAudio.error || currentAudio.seeking ||
-                currentAudio.currentTime >= startupSeconds ||
+                (stalledAt === null ? currentAudio.currentTime >= startupSeconds : currentAudio.currentTime !== stalledAt) ||
                 (currentAudio.currentTime > 0 && currentAudio.readyState >= 3)) return;
             audioRevision++;
-            if (shuffleStart.retried) {
-                stopRecovery('The next song could not start. Press Play to try again.');
+            if (shufflePlayback.retried) {
+                stopRecovery('Playback stalled. Press Play to try again.');
                 return;
             }
             currentAudio.load();
+            if (stalledAt !== null) currentAudio.currentTime = stalledAt;
             void playAudio(true);
         }, 15000);
     };
     const playAudio = async (retry = false) => {
         const revision = audioRevision;
-        if (shuffleStart) {
+        if (shufflePlayback) {
             cancelRecovery();
-            shuffleStart.retried = retry;
-            watchShuffleStart();
+            shufflePlayback.retried = retry;
+            if (retry || currentAudio.currentTime < startupSeconds || currentAudio.readyState < 3) watchShufflePlayback();
         }
         try {
             await currentAudio.play();
@@ -5860,12 +5867,10 @@ function initAPIListeners() {
                     window.api.player.pause(catalogPosition());
                 });
                 listen('playing', playbackSucceeded);
-                // The first timeout can land while a late start still has a
-                // few frames left. Recheck only if playback then runs dry.
                 for (const event of ['waiting', 'stalled', 'seeked']) {
                     listen(event, () => {
-                        if (shuffleStart && !currentAudio.paused && !currentAudio.ended && !currentAudio.error &&
-                            currentAudio.readyState < 3 && currentAudio.currentTime < startupSeconds) watchShuffleStart();
+                        if (shufflePlayback && !currentAudio.paused && !currentAudio.ended && !currentAudio.error &&
+                            currentAudio.readyState < 3) watchShufflePlayback();
                     });
                 }
 
@@ -5894,7 +5899,7 @@ function initAPIListeners() {
                 console.log('[UI] Loading new audio source');
                 audioRevision++;
                 cancelRecovery();
-                shuffleStart = state.preloadTransition ? { retried: false } : null;
+                shufflePlayback = state.preloadTransition ? { retried: false, stalledAt: null } : null;
                 currentAudioToken = state.trackToken;
                 currentAudioGeneration = state.playbackGeneration;
                 discordHasPlayed = discordAudioPlaying = false;
@@ -5946,7 +5951,7 @@ function initAPIListeners() {
         } else if (state.audioURL === null && currentAudio) {
             // Clear audio if specifically set to null
             audioRevision++;
-            shuffleStart = null;
+            shufflePlayback = null;
             currentAudioToken = null;
             currentAudioGeneration = null;
             discordHasPlayed = discordAudioPlaying = false;

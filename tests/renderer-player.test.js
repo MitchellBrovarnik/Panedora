@@ -1256,6 +1256,76 @@ test('a late Shuffle start can still stall after the initial timeout', async () 
     }
 });
 
+test('after a natural Shuffle handoff a persistent stall retries once at the same position', async () => {
+    for (const recovered of [false, true]) {
+        const candidate = { id: 19, audioURL: 'https://fixture.invalid/warm', trackToken: 'warm',
+            stationId: 'next', expires: Date.now() + 280000 };
+        const s = setup({ prepareMix: async () => candidate, mixBuffer: () => true });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 240 });
+        const old = s.audio;
+        old.currentTime = 2;
+        old.dispatch('timeupdate');
+        await new Promise(resolve => setImmediate(resolve));
+        const audio = s.audio;
+        assert.notEqual(audio, old);
+        audio.dispatch('loadeddata');
+        old.paused = old.ended = true;
+        old.dispatch('ended');
+        s.onState({ ...candidate, preparedId: candidate.id, preloadTransition: true,
+            isPlaying: true, playbackGeneration: 2 });
+        await Promise.resolve();
+        audio.currentTime = 1.25;
+        audio.dispatch('timeupdate');
+        audio.readyState = 2;
+        audio.dispatch('waiting');
+        audio.dispatch('stalled');
+        assert.equal(audio.plays, 1);
+        assert.equal([...s.timers].filter(t => t.delay === 15000).length, 1);
+        s.fireTimers();
+        await Promise.resolve();
+        assert.equal(audio.plays, 2);
+        assert.equal(audio.currentTime, 1.25);
+        assert.equal(audio.src, candidate.audioURL);
+        if (recovered) {
+            audio.readyState = 4;
+            audio.currentTime = 2;
+            audio.dispatch('timeupdate');
+        }
+        s.fireTimers();
+        s.fireTimers();
+        assert.equal(audio.plays, 2);
+        assert.equal(audio.paused, !recovered);
+        assert.equal(s.pauseRequests, Number(!recovered));
+        if (!recovered) assert.match(s.toasts.at(-1).textContent, /Press Play/);
+        assert.equal(s.nextRequests.length, 1, 'only the original natural end advances');
+        assert.equal(s.recoveryRequests.length, 0);
+    }
+});
+
+test('a late Shuffle buffering check respects progress, player controls and unrelated sources', async () => {
+    for (const outcome of ['progress', 'buffered', 'pause', 'seek', 'switch', 'ended', 'blocked', 'radio']) {
+        const s = setup();
+        s.state({ isPlaying: true, preloadTransition: outcome !== 'radio' });
+        await Promise.resolve();
+        const audio = s.audio;
+        audio.currentTime = 25;
+        audio.dispatch('timeupdate');
+        audio.readyState = 2;
+        audio.dispatch('waiting');
+        if (outcome === 'progress') { audio.currentTime += 0.5; audio.dispatch('timeupdate'); }
+        if (outcome === 'buffered') audio.readyState = 4;
+        if (outcome === 'pause') audio.pause();
+        if (outcome === 'seek') { audio.seeking = true; audio.dispatch('seeking'); }
+        if (outcome === 'switch') s.state({ isPlaying: true, trackToken: 'other', playbackGeneration: 2 });
+        if (outcome === 'ended') { audio.ended = audio.paused = true; audio.dispatch('ended'); }
+        if (outcome === 'blocked') s.onState({ streamBlocked: true });
+        s.fireTimers();
+        assert.equal(audio.plays, outcome === 'switch' ? 2 : 1, outcome);
+        assert.equal(s.nextRequests.length, Number(outcome === 'ended'), outcome);
+        assert.equal(s.toasts.length, 0, outcome);
+    }
+});
+
 test('natural Shuffle endings keep playable audio when a late replacement request fails', async () => {
     for (const [duration, stall] of [[240, 11], [240, 14], [597, 0]]) {
         let now = 0;
