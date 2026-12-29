@@ -5331,6 +5331,9 @@ function initAPIListeners() {
     let lastHeard = null;
     let preparation = null;
     let replacementAudio = null;
+    // A decoder can play a few frames and then fail. Wait for a second of
+    // playback before clearing the error count or starting an early preload.
+    const startupSeconds = 1;
     const releasePreparedAudio = slot => {
         if (!slot || (slot !== preparedMixAudio && slot !== replacementAudio)) return;
         if (slot === preparedMixAudio) preparedMixAudio = replacementAudio;
@@ -5348,7 +5351,7 @@ function initAPIListeners() {
         if (!state.shuffleMix?.canPreload || !window.api.player.prepareMix || state.queue?.length ||
             state.stationLoading || !state.isPlaying || state.streamBlocked || state.onDemand ||
             !Number.isFinite(remaining) || remaining <= 0 || currentAudio.paused || currentAudio.ended ||
-            (remaining > 20 && (currentAudio.currentTime < 1 || currentAudio.readyState < 3)) ||
+            (remaining > 20 && (currentAudio.currentTime < startupSeconds || currentAudio.readyState < 3)) ||
             currentAudio.error || currentAudio.seeking || currentAudio.readyState < 2 ||
             currentAudioToken !== state.trackToken || currentAudioGeneration !== state.playbackGeneration) return;
         // Keep a healthy early preload for both Next and natural ends. A detached
@@ -5436,8 +5439,19 @@ function initAPIListeners() {
             slot.ready = attempt.buffered = true;
             // Next can reach main before this notification. Keep both elements
             // until main confirms the replacement or identifies the winner.
+            const original = replacementAudio === slot ? preparedMixAudio : null;
             const accepted = await window.api.player.mixBuffer(slot.id, true);
-            if (replacementAudio !== slot) return;
+            if (replacementAudio !== slot) {
+                // The replacement can fail while its reply is in flight.
+                // If main retired the original, allow the usual final retry
+                // even when this reply arrives after the last timeupdate.
+                if (accepted === true && attempt.retry && preparation === attempt && original &&
+                    preparedMixAudio === original && original.handoffGeneration == null) {
+                    releasePreparedAudio(original);
+                    void warmNextStation(currentTrackDuration() - currentAudio.currentTime);
+                }
+                return;
+            }
             if (accepted === false) return releasePreparedAudio(slot);
             releasePreparedAudio(preparedMixAudio);
             preloadUpcomingArtwork([]);
@@ -5539,10 +5553,7 @@ function initAPIListeners() {
         if (!currentAudio || currentAudio.paused || currentAudio.error || currentAudio.ended) return;
         // Play can restart the same ended element after an empty station refill.
         endedRevision = null;
-        // Both 'playing' and play() can signal success just before the
-        // first frame stalls or fails. Keep the startup timer and error
-        // limit until playback moves off zero.
-        if (!(currentAudio.currentTime > 0)) return;
+        if (!(currentAudio.currentTime >= startupSeconds)) return;
         waitingForShuffleStart = false;
         cancelRecovery();
         consecutiveErrors = 0;
@@ -5551,9 +5562,9 @@ function initAPIListeners() {
     };
     const playAudio = async (retry = false) => {
         const revision = audioRevision;
-        // loadeddata can cover just the first frame. If playback stays at zero
-        // without a media error, reopen this song once without drawing a new
-        // station or reporting a second start.
+        // A detached element can run out of data immediately after starting.
+        // Reopen this song once without drawing a new station or reporting
+        // another start. Leave a late start alone if it has audio to play.
         if (waitingForShuffleStart) {
             cancelRecovery();
             recoveryTimer = setTimeout(() => {
@@ -5562,7 +5573,8 @@ function initAPIListeners() {
                 const state = AppState.playerState;
                 if (!AppState.isLoggedIn || !state.isPlaying || state.streamBlocked || state.stationLoading ||
                     currentAudio.paused || currentAudio.ended || currentAudio.error || currentAudio.seeking ||
-                    currentAudio.currentTime > 0) return;
+                    currentAudio.currentTime >= startupSeconds ||
+                    (currentAudio.currentTime > 0 && currentAudio.readyState >= 3)) return;
                 audioRevision++;
                 if (retry) {
                     stopRecovery('The next song could not start. Press Play to try again.');

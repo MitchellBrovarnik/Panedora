@@ -1052,6 +1052,47 @@ test('a failed tuning change preserves a natural end before, during and after a 
     }
 });
 
+test('tuning during an end-of-song lookup preserves the end unless the new mode starts', async () => {
+    for (const lookup of ['search', 'queue']) for (const outcome of ['accepted', 'rejected', 'paused', 'next']) {
+        const s = catalogPlayer();
+        s.seed([track(0, 'last')]);
+        await s.loadStationModes('station-1');
+        const gate = Promise.withResolvers();
+        const select = s.api.catalog.selection;
+        let reads = 0;
+        s.api.catalog.selection = async id => {
+            if (++reads === 1) await gate.promise;
+            return select(id);
+        };
+        if (outcome !== 'accepted') s.api.setStationMode = async () => ({ success: false, modeRequestSent: false });
+        let refills = 0;
+        s.api.getPlaylist = async () => { refills++; return { tracks: [track(0, 'fresh')] }; };
+        const search = lookup === 'search' && s.select('catalog-track:TR:55');
+        if (!search) editQueue(s, 'add', 'TR:33');
+        const ending = s.command('next', { ...s.getCurrentState(), natural: true });
+        await tick();
+        const tuning = s.changeStationMode('station-1', 1091989);
+        if (outcome === 'paused') await s.command('pause');
+        const next = outcome === 'next' && s.command('next', { ...s.getCurrentState(), natural: false });
+        await Promise.all([tuning, next]);
+        const queued = lookup === 'queue' && outcome !== 'accepted';
+        if (outcome === 'paused') {
+            assert.equal(s.getCurrentState().isPlaying, false);
+            assert.equal(s.getCurrentState().trackEnded, true);
+            await s.command('play');
+        }
+        const expected = queued ? 'TR:33' : 'fresh';
+        assert.equal(s.getCurrentState().trackToken, expected, 'do not wait on the cancelled lookup');
+        gate.resolve();
+        await Promise.all([ending, search]);
+        assert.equal(s.getCurrentState().trackToken, expected, 'a late response cannot replace the new song');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().queue.length, Number(lookup === 'queue' && !queued));
+        assert.equal(refills, queued ? 0 : 1, 'Up next does not wait for an unnecessary station refill');
+        assert.equal(s.started.length, queued ? 0 : 1);
+    }
+});
+
 test('a confirmed mode reusing the same track and URL reloads a paused or ended element once', async () => {
     for (const natural of [true, false]) {
         const s = setup();
@@ -5646,6 +5687,43 @@ test('a failed Search stream during a station return does not make Play repeat t
         await s.command('play');
         assert.equal(s.getCurrentState().stationId, stage === 'radio' ? 'radio' : 'shuffle');
         assert.equal(s.getCurrentState().isPlaying, true);
+        assert.deepEqual(s.calls.filter(([action]) => action === 'ended'), [['ended', 'TR:33', 180]]);
+    }
+});
+
+test('retrying an interrupted song-radio return shares the pending station creation', async () => {
+    for (const outcome of ['play', 'next', 'failure', 'pause', 'queue', 'replacement']) {
+        const s = catalogPlayer({ getAfterPlayback: () => 'radio', getRememberedShuffle: () => null });
+        const gate = Promise.withResolvers();
+        let requests = 0;
+        s.api.createStation = async () => ++requests === 1 ? gate.promise : { stationId: 'retry' };
+        s.api.getStations = async () => [{ stationId: 'radio' }, { stationId: 'retry' }];
+        await s.select('catalog-track:TR:33');
+        const end = s.command('next', { ...s.position(180), natural: true });
+        await tick();
+        const { start } = s.api.catalog;
+        s.api.catalog.start = async () => { throw new Error('Stream unavailable'); };
+        await s.select('album:AL:1');
+        s.api.catalog.start = start;
+        const retry = s.command(outcome === 'next' ? 'next' : 'play', s.position());
+        await tick();
+        assert.equal(requests, 1);
+        if (outcome === 'pause') await s.command('pause');
+        if (outcome === 'queue') editQueue(s, 'add', 'TR:44');
+        if (outcome === 'replacement') await s.select('catalog-track:TR:55');
+        if (outcome === 'failure') gate.reject(new Error('Offline'));
+        else gate.resolve({ stationId: 'radio' });
+        await Promise.all([end, retry]);
+        if (outcome === 'failure' || outcome === 'pause') {
+            assert.equal(s.getCurrentState().isPlaying, false);
+            await s.command('play');
+        }
+        const state = s.getCurrentState();
+        if (outcome === 'queue') assert.equal(state.trackToken, 'TR:44');
+        else if (outcome === 'replacement') assert.equal(state.trackToken, 'TR:55');
+        else assert.equal(state.stationId, outcome === 'failure' ? 'retry' : 'radio');
+        assert.equal(state.isPlaying, true);
+        assert.equal(requests, outcome === 'failure' ? 2 : 1);
         assert.deepEqual(s.calls.filter(([action]) => action === 'ended'), [['ended', 'TR:33', 180]]);
     }
 });

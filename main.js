@@ -1050,9 +1050,16 @@ async function continueAfterCatalog(session, track, continuation) {
     // A station can also be removed before the creation reply identifies it.
     const radio = session.radioReturn ??= { removed: new Set() };
     try {
-        // Pause can arrive after Pandora has already created the station.
-        // Keep its ID with this recording so Play does not create it again.
-        radio.stationId ??= (await api.createStation(track.catalogId))?.stationId;
+        // A failed Search selection can let Play retry this return before
+        // Pandora replies. Share the creation and keep the ID across Pause.
+        if (!radio.stationId) {
+            radio.creation ??= api.createStation(track.catalogId);
+            try {
+                radio.stationId = (await radio.creation)?.stationId;
+            } finally {
+                radio.creation = null;
+            }
+        }
         if (radio.stationId && current() && !radio.removed.has(radio.stationId)) await loadStations(current, radio.stationId);
     } catch {
         if (!current() || radio.removed.has(radio.stationId)) return;
@@ -1815,6 +1822,13 @@ function skipTrack(recovering = false, ending = null) {
         }
         if (operation.generation !== playbackGeneration || streamReclaimed ||
             currentPlaylist[currentTrackIndex] !== operation.track) return getCurrentState();
+        // A rejected mode change can hand the end back to Next. Resume
+        // Up next before starting a potentially slow radio refill.
+        if (operation.ending && operation.pauseRevision === pauseRevision &&
+            pendingSelection?.revision !== selectionRevision && canAdvanceQueue()) {
+            skipOperation = null;
+            return { success: await playQueued(songQueue[0], operation.ending) };
+        }
         if (activeMix) {
             const next = nextMixStation(activeMix);
             if (!next) {
@@ -2048,7 +2062,8 @@ function changeStationMode(stationId, modeId) {
     // A mode request supersedes an old refill, even if the audio already
     // ended. Preserve that end until the new mode actually starts a song.
     const index = currentTrackIndex;
-    const interruptedEnd = pendingTrackEnd() ?? pendingRefillEnd();
+    const interruptedEnd = selectionEnd();
+    supersedeSelection();
     tuningSource = { index, generation: playbackGeneration };
     const operation = { generation: ++playbackGeneration };
     stationModeChange = operation;
@@ -2151,6 +2166,8 @@ function changeStationMode(stationId, modeId) {
                 stationModeChange = null;
                 const waiting = skipOperation?.generation === operation.generation;
                 const ending = isCurrent() && currentTrackIndex === index && (interruptedEnd || (waiting && skipOperation.ending));
+                // A manual Next during tuning owns the same natural end.
+                if (ending && waiting) skipOperation.ending ??= ending;
                 if (ending && isPaused) rememberTrackEnd(ending);
                 sendPlayerState({ ...getCurrentState(), reloadAudio: operation.reloadAudio });
                 // A Next received during tuning already waits on this promise.
@@ -2639,11 +2656,7 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
             }
             // Replay is a new choice even though the track stays the same.
             // Older lookups and delayed dislikes must not skip it.
-            selectionRevision++;
-            if (pendingSelection) {
-                releaseSelection();
-                sendToUI('UI:LOADING', { isLoading: false });
-            }
+            supersedeSelection();
             if (catalogSession) return changeCatalogTrack('replayCurrent', ended ?? undefined);
             return resumePlayer({ replayStation: true });
         }
@@ -2708,6 +2721,15 @@ ipcMain.handle('PLAYER:UNDO_FEEDBACK', async (event, { trackToken }) => {
 function releaseSelection() {
     pendingSelection?.resolve();
     pendingSelection = null;
+}
+
+// Tuning and Replay replace an older choice without opening a new lookup.
+function supersedeSelection() {
+    selectionRevision++;
+    if (pendingSelection) {
+        releaseSelection();
+        sendToUI('UI:LOADING', { isLoading: false });
+    }
 }
 
 async function trackSelection(promise) {

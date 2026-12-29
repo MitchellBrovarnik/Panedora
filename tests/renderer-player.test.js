@@ -515,7 +515,7 @@ test('replaying the same element after an empty refill advances once per natural
     }
 });
 
-test('automatic Shuffle switches retain the error limit across playlist generations until audio advances', async () => {
+test('automatic Shuffle switches retain the error limit when only the first frames decode', async () => {
     const s = setup({ deferPlay: true });
     for (let playbackGeneration = 1; playbackGeneration <= 6; playbackGeneration++) {
         if (playbackGeneration > 1) {
@@ -524,12 +524,16 @@ test('automatic Shuffle switches retain the error limit across playlist generati
         }
         s.state({ isPlaying: true, stationLoading: false, playbackGeneration, audioRecovery: false,
             trackToken: 'song-' + playbackGeneration, audioURL: 'https://fixture.invalid/' + playbackGeneration });
-        // A decoder can fail right after announcing playback, before the
-        // first frame advances. This must not permit an endless skip loop.
+        // A bad stream can announce playback and decode just one frame
+        // on every attempt. This must not permit an endless skip loop.
         if (playbackGeneration % 2 === 0) s.audio.dispatch('playing');
         else {
             s.playRequests.at(-1).resolve();
             await Promise.resolve();
+        }
+        if (playbackGeneration > 1) {
+            s.audio.currentTime = 0.026;
+            s.audio.dispatch('timeupdate');
         }
         s.audio.error = { code: 2 };
         s.audio.paused = true;
@@ -619,7 +623,7 @@ test('successful playback and explicit station changes each reset the recovery b
             s.state({ isPlaying: true, trackToken: 'failed-' + i, audioURL: 'https://fixture.invalid/' + i,
                 playbackGeneration: i > 3 ? 2 : 1, audioRecovery: i > 3 && reset === 'playing' });
             if (i === 4 && reset === 'playing') {
-                s.audio.currentTime = 0.25;
+                s.audio.currentTime = 1;
                 s.audio.dispatch('playing');
             }
             s.audio.error = { code: 2 };
@@ -1090,7 +1094,8 @@ test('a first Shuffle preload in the last 20 seconds can recover once after Up n
 });
 
 test('a stalled Shuffle start retries the same audio once and never advances another station', async () => {
-    for (const outcome of ['stuck', 'early playing', 'late resolution', 'recovered', 'progress', 'playing', 'pause', 'switch', 'error', 'fallback']) {
+    for (const outcome of ['stuck', 'early playing', 'late resolution', 'partial', 'partial twice', 'recovered',
+        'progress', 'playing', 'pause', 'switch', 'error', 'fallback']) {
         const candidate = { id: 10, audioURL: 'https://fixture.invalid/warm', trackToken: 'warm',
             stationId: 'next', expires: Date.now() + 280000 };
         const s = setup({ deferPlay: true, prepareMix: async () => candidate, mixBuffer: () => true });
@@ -1116,6 +1121,13 @@ test('a stalled Shuffle start retries the same audio once and never advances ano
             audio.dispatch('playing');
             audio.readyState = 2;
         }
+        const partialStart = () => {
+            audio.readyState = 4;
+            audio.currentTime = 0.125;
+            audio.dispatch('timeupdate');
+            audio.readyState = 2;
+        };
+        if (outcome.startsWith('partial')) partialStart();
         audio.dispatch('waiting');
         audio.dispatch('stalled');
         if (outcome === 'late resolution') {
@@ -1133,7 +1145,8 @@ test('a stalled Shuffle start retries the same audio once and never advances ano
         if (outcome === 'switch') s.state({ playbackGeneration: 3, isPlaying: true });
         if (outcome === 'error') { audio.error = { code: 2 }; audio.dispatch('error'); }
         s.fireTimers();
-        const retries = ['stuck', 'early playing', 'late resolution', 'recovered', 'fallback'].includes(outcome);
+        const retries = outcome.startsWith('partial') ||
+            ['stuck', 'early playing', 'late resolution', 'recovered', 'fallback'].includes(outcome);
         assert.equal(audio.plays, starts + Number(retries || outcome === 'switch'), outcome);
         if (retries) {
             assert.equal(audio.src, candidate.audioURL);
@@ -1142,6 +1155,7 @@ test('a stalled Shuffle start retries the same audio once and never advances ano
             await Promise.resolve();
         }
         if (outcome === 'recovered') start();
+        if (outcome === 'partial twice') partialStart();
         s.fireTimers();
         s.fireTimers();
         const stopped = retries && outcome !== 'recovered';
@@ -1380,6 +1394,60 @@ test('Skip during a refresh adopts the buffer chosen by main even when the ackno
         assert.equal(buffers[chosen - 1].plays, 1);
         assert.equal(buffers[2 - chosen].src, '');
         assert.equal(playing.plays, 1);
+    }
+});
+
+test('a refresh that fails before its ready reply recovers only when main retired the old buffer', async () => {
+    for (const outcome of ['accepted', 'rejected', 'new attempt', 'handoff']) {
+        let now = 0;
+        const candidates = [];
+        const ack = Promise.withResolvers();
+        const s = setup({ now: () => now, mixBuffer: (id, ready) => id === 2 && ready ? ack.promise : true,
+            prepareMix: async () => {
+                const id = candidates.length + 1;
+                const candidate = { id, stationId: 'next', trackToken: 'next-' + id,
+                    audioURL: 'https://fixture.invalid/next-' + id, expires: now + 600000 };
+                candidates.push(candidate);
+                return candidate;
+            } });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 600 });
+        const playing = s.audio;
+        const step = async time => {
+            now = time * 1000;
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await step(1);
+        const original = s.audio;
+        original.dispatch('loadeddata');
+        await step(580);
+        const replacement = s.audio;
+        replacement.dispatch('loadeddata');
+        replacement.dispatch('error');
+        await step(581);
+        assert.equal(candidates.length, 2, 'wait for main to identify the surviving buffer');
+        assert.ok(original.src);
+        if (outcome === 'new attempt') {
+            s.onState({ resetMixPreload: true });
+            await step(582);
+            s.audio.dispatch('loadeddata');
+        } else if (outcome === 'handoff') {
+            s.onState({ playbackGeneration: 2, stationLoading: true, preparingId: 1, isPlaying: false });
+        }
+        ack.resolve(outcome !== 'rejected');
+        await new Promise(resolve => setImmediate(resolve));
+        if (outcome === 'accepted') assert.equal(candidates.length, 3, 'the last progress tick may have passed');
+        if (outcome !== 'handoff') await step(585);
+        const recovered = outcome === 'accepted' || outcome === 'new attempt';
+        assert.equal(candidates.length, recovered ? 3 : 2, outcome);
+        if (outcome === 'accepted') s.audio.dispatch('loadeddata');
+        const selected = recovered ? s.audio : original;
+        assert.ok(selected.src, outcome);
+        assert.equal(replacement.src, '');
+        const winner = candidates.at(recovered ? 2 : 0);
+        s.onState({ ...winner, playbackGeneration: 2, stationLoading: false, preparedId: winner.id, isPlaying: true });
+        assert.equal(selected.plays, 1, outcome);
     }
 });
 
