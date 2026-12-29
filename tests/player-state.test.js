@@ -1340,6 +1340,34 @@ test('queued songs play immediately while skips share a slow refill, then wait o
     assert.equal(s.getCurrentState().playlistLength, 5);
 });
 
+test('Play retries a failed radio refill after a natural ending without restarting the finished song', async () => {
+    for (const first of ['natural', 'skip then natural', 'skip only']) {
+        const s = setup();
+        s.seed([track(0, 'last')]);
+        const command = (action, value) => s.handlers.get('PLAYER:CMD')({ sender: s.window.webContents }, { action, value });
+        const ending = { ...s.getCurrentState(), natural: true };
+        const refill = Promise.withResolvers();
+        s.api.getPlaylist = () => refill.promise;
+        const pending = command('next', first === 'natural' ? ending : undefined);
+        const late = first === 'skip then natural' && command('next', ending);
+        refill.resolve({ tracks: [], error: 'Connection lost' });
+        await Promise.all([pending, late]);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().trackEnded, first !== 'skip only');
+        if (first === 'natural') {
+            assert.equal(s.getCurrentState().canRestart, false, 'the ended replay command requires Premium');
+            assert.equal((await command('play')).success, false, 'still offline');
+            assert.equal(s.getCurrentState().trackEnded, true);
+        }
+        s.api.getPlaylist = async () => ({ tracks: [track(0, 'fresh')] });
+        assert.equal((await command('play')).success, true);
+        assert.equal(s.getCurrentState().trackToken, first === 'skip only' ? 'last' : 'fresh', first);
+        assert.equal(s.getCurrentState().trackEnded, false);
+        assert.deepEqual(s.calls.filter(([action]) => action === 'resume'),
+            first === 'natural' ? [['resume', false], ['resume', false]] : [['resume', false]]);
+    }
+});
+
 function recoverAudio(s, expected = s.getCurrentState()) {
     return s.handlers.get('PLAYER:RECOVER_AUDIO')({ sender: s.window.webContents }, expected);
 }
@@ -2713,6 +2741,12 @@ test('a collection request from before removal cannot restore the last member of
         assert.equal(state.isPlaying, false);
         assert.equal(s.started.length, 1);
         assert.match(s.messages.findLast(m => m.name === 'UI:ERROR').data.message, /No stations left/);
+        assert.equal(state.trackEnded, natural);
+        if (natural) {
+            await s.handlers.get('PLAYER:CMD')(event, { action: 'play' });
+            assert.equal(s.getCurrentState().isPlaying, false, 'Play cannot restart a finished track from a removed station');
+            assert.equal(s.calls.some(([action]) => action === 'resume'), false);
+        }
     }
 });
 
