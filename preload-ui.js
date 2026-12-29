@@ -98,6 +98,7 @@ contextBridge.exposeInMainWorld('api', {
     // ========================================
     auth: {
         login: (username, password) => ipcRenderer.invoke('AUTH:LOGIN', { username, password }),
+        retrySave: () => ipcRenderer.invoke('AUTH:RETRY_SAVE'),
         logout: () => ipcRenderer.invoke('AUTH:LOGOUT')
     },
 
@@ -110,7 +111,7 @@ contextBridge.exposeInMainWorld('api', {
         pause: (position) => ipcRenderer.invoke('PLAYER:CMD', { action: 'pause', value: position }),
         next: (expectedTrack) => ipcRenderer.invoke('PLAYER:CMD', { action: 'next', value: expectedTrack }),
         prepareMix: expected => ipcRenderer.invoke('PLAYER:PREPARE_MIX', expected),
-        mixBuffer: (id, ready) => { void ipcRenderer.invoke('PLAYER:MIX_BUFFER', id, ready).catch(() => {}); },
+        mixBuffer: (id, ready) => ipcRenderer.invoke('PLAYER:MIX_BUFFER', id, ready).catch(() => false),
         heard: expected => ipcRenderer.invoke('PLAYER:HEARD', expected).catch(() => null),
         shuffleHistory: (session, rows) => ipcRenderer.invoke('PLAYER:SHUFFLE_HISTORY', session, rows),
         recoverAudio: (expectedTrack) => ipcRenderer.invoke('PLAYER:RECOVER_AUDIO', expectedTrack),

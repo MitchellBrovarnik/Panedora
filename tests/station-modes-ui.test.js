@@ -105,6 +105,63 @@ function setup(t, { keyboard = false, updates } = {}) {
     return { window, ui, player, calls, node, open, select, events, images, shortcuts };
 }
 
+test('a failed sign-out shows a persistent warning and lets the listener retry from the login page', async t => {
+    const { window, events, node, ui } = setup(t);
+    let attempts = 0;
+    window.api.auth = { logout: async () => {
+        events.LoginStatus({ isLoggedIn: false, signOutUnsaved: ++attempts === 1 });
+        return { success: attempts > 1 };
+    } };
+    node('logout-btn').click();
+    await tick();
+    assert.match(node('page-content').querySelector('[role="alert"]').textContent, /saved login.*restart/s);
+    ui.render('home');
+    node('retry-sign-out').click();
+    await tick();
+    assert.equal(attempts, 2);
+    assert.ok(!node('retry-sign-out'));
+    assert.ok(node('login-form'));
+});
+
+test('unsaved setting changes offer Retry Save without replacing a more urgent login warning', async t => {
+    const { events, node, window, ui } = setup(t);
+    const warning = node('profile-warning');
+    const initial = warning.querySelector('p').textContent;
+    const pending = { preferenceUnsaved: true, message: 'Could not save the volume.' };
+    events.Error(pending);
+    ui.render('settings');
+    assert.equal(warning.hidden, false);
+    assert.match(warning.querySelector('p').textContent, /settings/);
+    window.api.auth = { retrySave: async () => true };
+    node('retry-profile-save').click();
+    await tick();
+    assert.equal(warning.hidden, true);
+    events.LoginStatus({ isLoggedIn: true, profileUnsaved: true });
+    events.Error(pending);
+    assert.equal(warning.querySelector('p').textContent, initial);
+    events.LoginStatus({ isLoggedIn: false });
+    events.Error(pending);
+    assert.equal(warning.hidden, true);
+});
+
+test('profile recovery is explained before login and unsaved sign-ins offer a persistent retry', async t => {
+    const { events, node, window, ui } = setup(t);
+    events.LoginStatus({ isLoggedIn: false, profileDamaged: true });
+    assert.match(node('page-content').querySelector('[role=alert]').textContent, /damaged.*fresh profile/);
+    events.LoginStatus({ isLoggedIn: true, profileUnsaved: true });
+    assert.equal(node('profile-warning').hidden, false);
+    let attempts = 0;
+    window.api.auth = { retrySave: async () => ++attempts === 2 };
+    node('retry-profile-save').click();
+    await tick();
+    ui.render('home');
+    assert.equal(node('profile-warning').hidden, false);
+    node('retry-profile-save').click();
+    await tick();
+    assert.equal(node('profile-warning').hidden, true);
+    assert.equal(ui.state.isLoggedIn, true);
+});
+
 test('shortcut settings show media defaults and record DOM keys with feedback beside the active control', async t => {
     const s = setup(t, { keyboard: true });
     await tick();
@@ -1284,6 +1341,31 @@ test('sidebar and Library removal use confirmation; Cancel, close and Escape nev
     assert.deepEqual(s.calls, []);
 });
 
+test('Library activates focused cards once without hijacking buttons or shortcut combinations', t => {
+    const { window, node, ui, choose } = radioHome(t);
+    const plays = [];
+    window.api.content.playItem = async station => plays.push(station.id);
+    window.api.content.playShuffle = async () => plays.push('shuffle');
+    ui.render('library');
+    const press = (target, key, extra) => {
+        target.focus();
+        assert.equal(window.document.activeElement, target);
+        return !target.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+    };
+    const station = choose('#library-cards [data-id="station-2"]');
+    const shuffle = node('library-shuffle-card');
+    for (const card of [station, shuffle]) {
+        assert.equal(press(card, 'Enter'), true);
+        assert.equal(press(card, ' '), true);
+        assert.equal(press(card, ' ', { repeat: true }), true);
+        assert.equal(press(card, 'Enter', { ctrlKey: true }), false);
+        assert.equal(press(card, ' ', { altKey: true }), false);
+        for (const button of card.querySelectorAll('button')) assert.equal(press(button, 'Enter'), false);
+        card.querySelector('.card-play-button').click();
+    }
+    assert.deepEqual(plays, ['station-2', 'station-2', 'station-2', 'shuffle', 'shuffle', 'shuffle']);
+});
+
 test('Home and Library can edit a local shuffle without starting playback', async t => {
     const s = setup(t);
     const { document, Event } = s.window;
@@ -1460,6 +1542,133 @@ test('deleting from Pandora Shuffle keeps the picker available through the last 
     assert.equal(source.value, 'pandora');
     assert.equal(node('mix-save').disabled, false);
     assert.match(choose('#mix-editor [role=status]').textContent, /use Pandora Shuffle/);
+});
+
+test('a pending mix save resists Cancel and Escape, then refreshes the picker after a rename', async t => {
+    const { window, choose, node } = radioHome(t);
+    const daily = { name: 'Daily', ids: ['station-1'] };
+    const other = { name: 'Other', ids: ['station-2'] };
+    let saved = { mode: 'custom', ids: daily.ids, activePreset: daily.name, presets: [daily, other] };
+    window.api.content.getMix = async () => structuredClone(saved);
+    const pending = Promise.withResolvers();
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return pending.promise; };
+    await window.RadioHome.refreshMix();
+    choose('.radio-edit').click();
+    await tick();
+    choose('.mix-presets input').value = 'Renamed';
+    node('mix-preload').click();
+    node('mix-save').click();
+    assert.equal(saved.activePreset, 'Renamed');
+    const editor = node('mix-editor');
+    for (const control of editor.querySelectorAll('input, select, .mix-selection-actions button')) {
+        assert.equal(control.disabled, true, control.id || control.getAttribute('aria-label'));
+    }
+    node('mix-preload').click();
+    assert.equal(node('mix-preload').checked, true);
+    node('mix-cancel').click();
+    assert.equal(editor.open, true);
+    assert.equal(editor.dispatchEvent(new window.Event('cancel', { cancelable: true })), false);
+    pending.resolve(true);
+    await tick();
+    assert.equal(editor.open, false);
+    assert.equal(node('radio-mix').value, 'preset:Renamed');
+    node('radio-mix').click();
+    choose('#radio-mix-menu [value="preset:Other"]').click();
+    await tick();
+    assert.equal(saved.selectOnly, true);
+    assert.equal(saved.activePreset, 'Other');
+    assert.equal(saved.presets.find(preset => preset.name === 'Renamed').smart.preload, true);
+});
+
+test('a rename saved while switching to mini mode updates the active mix and its shortcuts without restarting', async t => {
+    const { window, choose, node, ui, events } = radioHome(t);
+    const presets = ['Daily', 'B', 'C', 'D', 'E'].map((name, i) => ({ name, ids: ['station-' + (i + 1)] }));
+    let saved = { mode: 'custom', ids: presets[0].ids, activePreset: 'Daily', presets };
+    const key = 'panedora-mix-shortcuts-first';
+    window.localStorage.setItem(key, JSON.stringify(['Daily', 'B']));
+    const pending = Promise.withResolvers();
+    let starts = 0;
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return pending.promise; };
+    window.api.content.playShuffle = async () => { starts++; };
+    ui.update({ isShuffle: true, shuffleMix: presets[0] });
+    await window.RadioHome.refreshMix();
+    choose('.radio-edit').click();
+    await tick();
+    choose('.mix-presets input').value = 'Renamed';
+    node('mix-play').click();
+    events.MiniMode({ isMini: true });
+    assert.equal(node('mix-editor').open, false);
+    pending.resolve(true);
+    await tick();
+    events.MiniMode({ isMini: false });
+    assert.equal(starts, 0);
+    assert.equal(ui.state.playerState.shuffleMix.name, 'Renamed');
+    assert.equal(choose('.radio-feature h1').textContent, 'Renamed');
+    assert.equal(node('radio-mix').value, 'preset:Renamed');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(key)), ['Renamed', 'B']);
+});
+
+test('a late save cannot rename a different account’s active mix or shortcuts', async t => {
+    const { window, choose, node, ui, events, stations } = radioHome(t);
+    const daily = { name: 'Daily', ids: ['station-1'] };
+    const key = 'panedora-mix-shortcuts-second';
+    window.localStorage.setItem(key, JSON.stringify(['Daily']));
+    const pending = Promise.withResolvers();
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: daily.ids, activePreset: 'Daily', presets: [daily] });
+    window.api.content.saveMix = () => pending.promise;
+    ui.update({ isShuffle: true, shuffleMix: daily });
+    choose('.radio-edit').click();
+    await tick();
+    choose('.mix-presets input').value = 'Renamed';
+    node('mix-save').click();
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    events.Collection(stations);
+    ui.update({ isShuffle: true, shuffleMix: daily });
+    pending.resolve(true);
+    await tick();
+    assert.equal(ui.state.playerState.shuffleMix.name, 'Daily');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(key)), ['Daily']);
+});
+
+test('failed mix saves restore the option to cancel or retry', async t => {
+    const { window, choose, node } = radioHome(t);
+    window.api.content.saveMix = async () => false;
+    choose('.radio-edit').click();
+    await tick();
+    node('mix-save').click();
+    await tick();
+    assert.match(choose('#mix-editor [role=status]').textContent, /Could not save/);
+    assert.equal(node('mix-save').disabled, false);
+    assert.equal(node('mix-preload').disabled, false);
+    assert.equal(choose('.mix-presets input').disabled, false);
+    node('mix-cancel').click();
+    assert.equal(node('mix-editor').open, false);
+});
+
+test('the editor distinguishes a returning Shuffle mix from a different saved one', async t => {
+    const { window, choose, node, ui } = radioHome(t);
+    const returning = { name: 'Daily', ids: ['station-1'], tuneMode: 'Discovery' };
+    const other = { name: 'Other', ids: ['station-2'] };
+    window.api.content.getMix = async () => ({ mode: 'custom', activePreset: other.name, ids: other.ids,
+        presets: [returning, other], returnMix: returning });
+    ui.update({ onDemand: true, shuffleMix: null });
+    choose('.radio-edit').click();
+    await tick();
+    const hint = () => choose('#mix-editor [role=status]').textContent;
+    const change = (select, value) => {
+        select.value = value;
+        select.dispatchEvent(new window.Event('change'));
+    };
+    change(node('mix-tune'), 'Energy Boost');
+    assert.match(hint(), /next time/);
+    change(choose('.mix-presets select'), 'Daily');
+    change(node('mix-tune'), 'Energy Boost');
+    assert.match(hint(), /when this mix resumes/);
+    assert.doesNotMatch(hint(), /next time/);
+    node('mix-preload').click();
+    assert.match(hint(), /resumes.*Smarter Shuffle.*next time/);
 });
 
 test('renaming replaces the selected mix and keeps its chosen Home shortcut', async t => {
@@ -2365,6 +2574,26 @@ test('Library keeps every pin after Shuffle while Jump back in shows only the ei
     assert.deepEqual(library(), [10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 11]);
 });
 
+test('a failed station pin write leaves both Library and Home unchanged until retry', t => {
+    const { ui, choose, window } = radioHome(t);
+    ui.render('library');
+    const pin = () => choose('#library-cards [data-id="station-9"] .radio-pin');
+    const storage = window.Storage.prototype;
+    const write = storage.setItem;
+    storage.setItem = () => { throw new Error('Storage full'); };
+    try { pin().click(); }
+    finally { storage.setItem = write; }
+    assert.equal(pin().getAttribute('aria-pressed'), 'false');
+    assert.match(choose('.error-toast')?.textContent || '', /could not save.*pin/i);
+    ui.render('home');
+    assert.equal(choose('.radio-grid [data-id="station-9"]'), null);
+    ui.render('library');
+    assert.equal(pin().getAttribute('aria-pressed'), 'false');
+    pin().click();
+    assert.equal(pin().getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-pins-first')), ['station-9']);
+});
+
 test('Library respects filters, account-specific pins and the Classic alphabetical order', t => {
     const { ui, choose, events, node, window } = radioHome(t);
     const names = () => [...node('library-cards').querySelectorAll('.card[data-id] .card-title')].map(el => el.textContent);
@@ -2488,6 +2717,7 @@ test('local Shuffle artwork follows playback without resetting the open picker o
     assert.equal(option.value, 'preset:Road Trip');
     ui.update({ isPlaying: false });
     saved.lastShuffle = { mode: 'custom', activePreset: active.name, ids: active.ids };
+    saved.returnMix = active;
     await window.RadioHome.refreshMix();
     events.Collection(stations.map(station => ({ ...station })));
     assert.equal(choose('.radio-cover img'), first, 'pause and refresh preserve the current image');
@@ -2516,6 +2746,30 @@ test('switching to a saved mix ignores stations no longer in the collection', as
     await tick();
     assert.deepEqual(Array.from(saved.ids), ['station-1']);
     assert.equal(saved.activePreset, 'Focus');
+});
+
+test('Library keeps the active text input while filtering and preserves station focus across collection updates', async t => {
+    const { ui, window, choose, events, node, stations } = radioHome(t);
+    ui.render('library');
+    const input = node('library-filter');
+    input.focus();
+    input.value = 'Station 1';
+    input.setSelectionRange(3, 6, 'backward');
+    input.dispatchEvent(new window.Event('input'));
+    await new Promise(resolve => window.setTimeout(resolve, 200));
+    assert.equal(input === node('library-filter'), true, 'replacing the field interrupts text composition and undo');
+    assert.equal(window.document.activeElement, input);
+    assert.equal(input.selectionDirection, 'backward');
+    assert.equal(node('library-cards').children.length, 3);
+    const pin = () => choose('#library-cards [data-id="station-11"] .radio-pin');
+    pin().focus();
+    node('main-scroll').scrollTop = 360;
+    events.Collection(stations.slice(1));
+    assert.equal(node('main-scroll').scrollTop, 360);
+    assert.equal(window.document.activeElement === pin(), true);
+    events.Collection(stations.slice(0, 11));
+    assert.equal(window.document.activeElement === input, true);
+    assert.equal(node('library-cards').children.length, 2);
 });
 
 test('a pending Library filter never replaces another view or steals focus after a refresh', async t => {
@@ -2624,6 +2878,20 @@ test('mix titles stay distinct from the selected preset and render literally in 
         ui.update({ isShuffle: false });
         assert.equal(node('np-source').hidden, layout === 'classic');
     }
+});
+
+test('an import containing only stations added after opening the editor leaves the draft alone', async t => {
+    const { window, choose, node, events } = radioHome(t);
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: ['station-1'] });
+    window.api.content.importMix = async () => ['later'];
+    choose('.radio-edit').click();
+    await tick();
+    events.Collection([{ id: 'station-1', stationId: 'station-1', name: 'First' },
+        { id: 'later', stationId: 'later', name: 'Later' }]);
+    node('mix-import').click();
+    await tick();
+    assert.equal(choose('.mix-options input:checked')?.value, 'station-1');
+    assert.match(choose('#mix-editor [role=status]').textContent, /unchanged/);
 });
 
 test('manual edits cancel pending imports and Save and play submits once', async t => {
@@ -2757,6 +3025,49 @@ function settingsPage(t, { premium = true, tray, afterPlayback } = {}) {
     return { ...s, state, choose, category, visible, type, reset };
 }
 
+test('tray switches wait for Windows, show the failed setting and keep local options usable', async t => {
+    const save = Promise.withResolvers();
+    const options = { loginSupported: true, login: false };
+    const { node, choose } = settingsPage(t, { tray: {
+        get: async () => options, set: (key, enabled) => key === 'login' ? save.promise :
+            Promise.resolve({ ...options, [key]: enabled, loginUnavailable: true })
+    } });
+    await tick();
+    const [minimize, close, launch, login] = node('tray-options').querySelectorAll('input');
+    login.click();
+    assert.ok(login.disabled && minimize.disabled);
+    save.resolve(options);
+    await tick();
+    assert.match(choose('.error-toast').textContent, /Start with Windows/);
+    assert.equal(login.checked, false);
+    assert.equal(login.disabled, false);
+    close.click();
+    await tick();
+    assert.equal(close.checked, true);
+    assert.ok(!minimize.disabled && !close.disabled && !launch.disabled);
+    assert.equal(login.disabled, true);
+    assert.match(login.parentElement.textContent, /unavailable/);
+});
+
+test('General reset refreshes Start with Windows and reports an unconfirmed reset', async t => {
+    for (const unavailable of [false, true]) {
+        let options = { loginSupported: true, login: false };
+        const { choose, reset, node } = settingsPage(t, { tray: {
+            get: async () => options,
+            set: async (key, value) => (options = { ...options, [key]: value })
+        } });
+        await tick();
+        // The OS can change startup settings while the General tab is open.
+        options = { loginSupported: true, login: !unavailable, loginUnavailable: unavailable };
+        await reset('general');
+        const login = node('tray-options').querySelectorAll('input')[3];
+        assert.equal(options.login, false);
+        assert.equal(login.disabled, unavailable);
+        if (unavailable) assert.match(choose('.error-toast').textContent, /Start with Windows/);
+        else assert.equal(choose('.error-toast'), null);
+    }
+});
+
 test('Settings filters live controls across categories, clears with Escape and supports keyboard navigation', async t => {
     const { window, node, visible, category, type, choose } = settingsPage(t);
     await tick();
@@ -2856,6 +3167,35 @@ test('Appearance changes in place and resets only its own controls after confirm
     assert.equal(choose('.effect-speed-control').hidden, false);
     assert.equal(storage.getItem('panedora-pins-local'), '["one"]');
     assert.equal(storage.getItem('panedora-equalizer'), 'unchanged');
+});
+
+test('a failed Premium playback preference read still allows a confirmed reset or a manual choice', async t => {
+    for (const action of ['reset', 'choose', 'failed']) {
+        let after = 'radio';
+        const { node, category, choose, reset } = settingsPage(t, {
+            afterPlayback: async value => {
+                if (value === undefined || action === 'failed') throw new Error('unavailable');
+                return after = value;
+            }
+        });
+        await tick();
+        category('playback').click();
+        assert.equal(node('after-playback-row').hidden, false);
+        assert.match(node('after-playback').textContent, /could not load/i);
+        if (action === 'choose') {
+            node('after-playback').click();
+            choose('#after-playback-menu [value=return]').click();
+            await tick();
+        } else await reset('playback');
+        if (action === 'failed') {
+            assert.match(choose('.error-toast').textContent, /could not save playback preference/i);
+            assert.match(node('after-playback').textContent, /could not load/i);
+            assert.equal(after, 'radio');
+        } else {
+            assert.equal(after, action === 'choose' ? 'return' : 'stop');
+            assert.equal(node('after-playback').value, after);
+        }
+    }
 });
 
 test('Playback reset waits for in-flight changes before restoring Stop and turning normalization off', async t => {

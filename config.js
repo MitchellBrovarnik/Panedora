@@ -23,6 +23,8 @@ const defaultConfig = {
     csrfToken: null,
     listenerId: null
 };
+const signedOut = { ...defaultConfig, shuffleStation: null, shuffleReturnModes: null };
+const signOutMarker = () => getConfigPath() + '.signed-out';
 
 // Match listening history's account key without keeping a login email after sign-out.
 function accountKey(email) {
@@ -50,63 +52,166 @@ function migratePlayback(stored, afterPlayback, stationRecency) {
     stored.playbackByAccount = profiles;
 }
 
-// Read config from file
-function readConfig() {
-    try {
-        const configPath = getConfigPath();
-        if (fs.existsSync(configPath)) {
-            const data = fs.readFileSync(configPath, 'utf8');
-            const { localMix, afterPlayback, stationRecency, ...stored } = JSON.parse(data);
-            if (afterPlayback || stationRecency) migratePlayback(stored, afterPlayback, stationRecency);
-            // Migrate the old single mix under its original owner on the next config write.
-            const owner = accountKey(localMix?.account);
-            if (owner && Array.isArray(localMix.ids)) {
-                const { mode, ids, presets, activePreset } = localMix;
-                stored.localMixes = { [owner]: { mode, ids, presets, activePreset }, ...stored.localMixes };
-            }
-            return { ...defaultConfig, ...stored };
-        }
-        // Only a missing profile means a new installation. Older profiles used
-        // Classic implicitly, even when no layout was saved in the renderer.
-        return { ...defaultConfig, defaultHomeLayout: 'radio' };
-    } catch (e) {
-        console.error('[Config] Error reading config:', e);
-    }
-    return { ...defaultConfig };
+// Only back up preferences. Never copy or restore credentials, tokens, device
+// identifiers or session records containing the listener's email address.
+const preferenceKeys = [
+    'defaultHomeLayout', 'whatsNewVersion', 'updateSnooze', 'discordEnabled', 'songNotificationsEnabled',
+    'normalizeVolume', 'volume', 'keyboardShortcuts', 'legacyMiniplayer', 'wideMiniBounds',
+    'classicMiniBounds', 'tray', 'localMixes', 'playbackByAccount'
+];
+
+function preferencesOnly(config) {
+    return Object.fromEntries(preferenceKeys.filter(key => Object.hasOwn(config, key)).map(key => [key, config[key]]));
 }
 
-// Write config to file
-function writeConfig(config) {
+// Missing files are normal on a fresh install. A damaged file needs recovery,
+// and other I/O errors (including locked files) must block replacement.
+function readObject(file) {
     try {
-        const configPath = getConfigPath();
-        // Ensure the userData directory exists (may not on first launch on macOS/Linux)
-        const dir = path.dirname(configPath);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true });
+        const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
+    } catch (error) {
+        if (error.code === 'ENOENT') return undefined;
+        if (error instanceof SyntaxError) return null;
+        throw error;
+    }
+}
+
+function readConfig() {
+    const file = getConfigPath();
+    const data = readObject(file);
+    if (!data) {
+        const backup = readObject(file + '.bak');
+        const settings = preferencesOnly(backup || {});
+        if (Object.keys(settings).length) {
+            console.warn('[Config] Recovered settings from backup. Please sign in again.');
+            return { ...defaultConfig, ...settings };
         }
-        fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { encoding: 'utf8', mode: 0o600 });
-        return true;
-    } catch (e) {
-        console.error('[Config] Error writing config:', e);
+        if (data === null || backup === null) {
+            // Startup writes (including CSRF and volume) cannot replace damaged
+            // files. A successful manual login can start a fresh profile only
+            // after preserving the originals intact in the same directory.
+            if (!pendingChanges?.credentials) {
+                profileDamaged = true;
+                return null;
+            }
+            const suffix = '.damaged-' + crypto.randomUUID();
+            if (backup !== undefined) fs.renameSync(file + '.bak', file + '.bak' + suffix);
+            if (data !== undefined) fs.renameSync(file, file + suffix);
+        }
+        return { ...defaultConfig, defaultHomeLayout: 'radio' };
+    }
+    const { localMix, afterPlayback, stationRecency, ...stored } = data;
+    if (afterPlayback || stationRecency) migratePlayback(stored, afterPlayback, stationRecency);
+    // Migrate the old single mix under its original owner on the next config write.
+    const owner = accountKey(localMix?.account);
+    if (owner && Array.isArray(localMix.ids)) {
+        const { mode, ids, presets, activePreset } = localMix;
+        stored.localMixes = { [owner]: { mode, ids, presets, activePreset }, ...stored.localMixes };
+    }
+    return { ...defaultConfig, ...stored };
+}
+
+function replaceFile(file, data) {
+    const temp = file + '.' + crypto.randomUUID() + '.tmp';
+    try {
+        fs.writeFileSync(temp, data, { encoding: 'utf8', mode: 0o600, flag: 'wx', flush: true });
+        fs.renameSync(temp, file);
+    } catch (error) {
+        if (error.code !== 'EEXIST') {
+            try { fs.unlinkSync(temp); } catch { /* Already removed or inaccessible. */ }
+        }
+        throw error;
+    }
+}
+
+let configCache = null;
+let pendingChanges = null;
+let lastBackup = null;
+let markerId = null;
+let profileDamaged = false;
+let unsaved = false;
+
+function writeConfig(config) {
+    if (!configCache) return false;
+    const file = getConfigPath();
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        // Record which sign-out this save supersedes in the same atomic
+        // replacement. A locked marker must not clear a later manual login.
+        replaceFile(file, JSON.stringify({ ...config, completedSignOut: markerId ?? undefined }, null, 2));
+    } catch (error) {
+        if (config === configCache) unsaved = true;
+        console.error('[Config] Error writing config:', error.code || error.name);
         return false;
     }
+    unsaved = false;
+    // Only retire a pending sign-out after replacing the old saved login.
+    if (markerId !== null) {
+        try {
+            fs.rmSync(signOutMarker(), { force: true });
+            markerId = null;
+        } catch (error) {
+            console.warn('[Config] Could not remove sign-out marker:', error.code || error.name);
+        }
+    }
+    // A backup failure must not undo a successful save (especially sign-out).
+    try {
+        const settings = JSON.stringify(preferencesOnly(config));
+        if (settings !== lastBackup) {
+            replaceFile(file + '.bak', settings);
+            lastBackup = settings;
+        }
+    } catch (error) {
+        console.warn('[Config] Could not update settings backup:', error.code || error.name);
+    }
+    return true;
 }
 
-// In-memory cache
-let configCache = null;
+function loadConfig() {
+    try {
+        // An empty string identifies markers written by the original recovery code.
+        markerId = fs.readFileSync(signOutMarker(), 'utf8');
+    } catch (error) {
+        if (error.code !== 'ENOENT') {
+            console.error('[Config] Cannot check pending sign-out:', error.code || error.name);
+            return false;
+        }
+        markerId = null;
+    }
+    try {
+        configCache = readConfig();
+    } catch (error) {
+        console.error('[Config] Cannot load profile. Saving paused.', error.code || error.name);
+        return false;
+    }
+    if (!configCache) return false;
+    profileDamaged = false;
+    // A new manual login during recovery takes precedence over the old sign-out.
+    if (markerId !== null && markerId !== configCache.completedSignOut) Object.assign(configCache, signedOut);
+    if (markerId === null && !pendingChanges) return true;
+    Object.assign(configCache, pendingChanges);
+    pendingChanges = null;
+    return writeConfig(configCache);
+}
 
 function getConfig() {
+    if (!configCache) loadConfig();
+    return configCache || { ...defaultConfig, ...pendingChanges };
+}
+
+// Keep session changes such as sign-out effective in memory during an I/O
+// failure. Retry the read before saving them over the original settings.
+function updateConfig(changes) {
     if (!configCache) {
-        configCache = readConfig();
+        pendingChanges = { ...pendingChanges, ...changes };
+        return loadConfig();
     }
-    return configCache;
+    return writeConfig(Object.assign(configCache, changes));
 }
 
 function setConfig(key, value) {
-    const config = getConfig();
-    config[key] = value;
-    configCache = config;
-    writeConfig(config);
+    return updateConfig({ [key]: value });
 }
 
 function playbackPreferences() {
@@ -246,6 +351,12 @@ function restoredVolume(value) {
 }
 
 module.exports = {
+    profileDamaged: () => profileDamaged,
+    hasUnsavedProfile: () => unsaved || !!pendingChanges,
+    // Flush the latest intended profile. Signing in to another account during
+    // a write failure supersedes the earlier request to remove the old login.
+    flushProfile: () => configCache ? !unsaved || writeConfig(configCache) : !pendingChanges || loadConfig(),
+
     // Credentials (encrypted at rest)
     getCredentials: async () => {
         // A reload during sign-in must not start a second login for the old account.
@@ -291,7 +402,7 @@ module.exports = {
     },
 
     // Read before the API initializes a new profile with its first CSRF token.
-    hasProfile: () => fs.existsSync(getConfigPath()),
+    hasProfile: () => fs.existsSync(getConfigPath()) || fs.existsSync(getConfigPath() + '.bak'),
     getDefaultHomeLayout: () => getConfig().defaultHomeLayout === 'radio' ? 'radio' : 'classic',
     getWhatsNewVersion: () => getConfig().whatsNewVersion,
     setWhatsNewVersion: version => setConfig('whatsNewVersion', version),
@@ -302,7 +413,15 @@ module.exports = {
 
     // Optional sharing preference belongs to this installation; default is off.
     getDiscordEnabled: () => getConfig().discordEnabled === true,
-    setDiscordEnabled: enabled => setConfig('discordEnabled', enabled === true),
+    setDiscordEnabled: enabled => {
+        // A failed opt-in must not start sharing or be silently enabled later.
+        // Opting out takes effect immediately even if the profile is locked.
+        if (enabled !== true) return setConfig('discordEnabled', false);
+        const next = { ...getConfig(), discordEnabled: true };
+        if (!writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
 
     // Optional native song notifications; only a successful write updates the cache.
     getSongNotificationsEnabled: () => getConfig().songNotificationsEnabled === true,
@@ -332,7 +451,7 @@ module.exports = {
     getVolumeSettings: () => ({ volume: restoredVolume(getConfig().volume) }),
     setVolume: volume => {
         const value = clampVolume(volume);
-        if (value !== null) setConfig('volume', value);
+        return value !== null && setConfig('volume', value);
     },
 
     getKeyboardShortcuts: () => getConfig().keyboardShortcuts,
@@ -373,8 +492,11 @@ module.exports = {
         const options = getConfig().tray || {};
         return { close:options.close === true, minimize:options.minimize === true, startHidden:options.startHidden === true };
     },
-    setTrayOptions: tray => {
-        const next = { ...getConfig(), tray };
+    setTrayOptions: changes => {
+        // A change can be the first successful read after a locked startup.
+        // Merge only the toggled option with the recovered profile.
+        const current = getConfig();
+        const next = { ...current, tray: { ...current.tray, ...changes } };
         if (!writeConfig(next)) return false;
         configCache = next;
         return true;
@@ -472,11 +594,19 @@ module.exports = {
     // Keep device settings and each account's local mixes and playback preferences.
     clearAll: () => {
         pendingSave = null;
-        configCache = {
-            ...getConfig(), ...defaultConfig,
-            shuffleStation: null,
-            shuffleReturnModes: null
-        };
-        writeConfig(configCache);
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (updateConfig(signedOut)) return true;
+        }
+        // The profile itself may be locked while the directory is writable.
+        // Suppress auto-login across restarts until we can finish the save.
+        try {
+            const id = crypto.randomUUID();
+            if (markerId === null) fs.writeFileSync(signOutMarker(), id, { flag: 'wx', mode: 0o600, flush: true });
+            else replaceFile(signOutMarker(), id);
+            markerId = id;
+        } catch (error) {
+            console.error('[Config] Could not save sign-out marker:', error.code || error.name);
+        }
+        return false;
     }
 };

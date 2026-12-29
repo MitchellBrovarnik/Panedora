@@ -177,6 +177,22 @@ test('a new song ends a drag in progress instead of seeking the new song', t => 
     assert.deepEqual(s.seeks, [], 'The release after the song changed seeks nothing');
 });
 
+test('a repeated radio entry cannot inherit a drag from the previous song', t => {
+    for (const player of ['footer', 'classic']) {
+        const s = setup(t, { audio: true });
+        s.ui.update({ ...playing, trackIndex: 1 });
+        if (player === 'classic') s.enterClassic();
+        const bar = s.bars[player];
+        s.pointer(bar, 'pointerdown', 250);
+        s.ui.update({ ...playing, trackIndex: 1, feedback: 'thumbUp' });
+        assert.equal(bar.classList.contains('scrubbing'), true);
+        s.ui.update({ ...playing, trackIndex: 2, time: 0, reloadAudio: true });
+        assert.equal(bar.classList.contains('scrubbing'), false);
+        s.pointer(bar, 'pointerup', 250);
+        assert.deepEqual(s.seeks, [], player);
+    }
+});
+
 test('with a playing audio element the song itself is sought, once, after the drag', t => {
     const s = setup(t, { audio: true });
     s.ui.update(playing);

@@ -7,8 +7,8 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
     <meta name="robots" content="noindex">
     <title>Panedora interactive demo — no audio</title>
-    <link rel="stylesheet" href="app.css?v=e180530ec5">
-    <link rel="stylesheet" href="demo.css?v=e180530ec5">
+    <link rel="stylesheet" href="app.css?v=2ae248f99a">
+    <link rel="stylesheet" href="demo.css?v=2ae248f99a">
 </head>
 
 <body style="background: transparent !important;">
@@ -125,6 +125,10 @@
             </header>
 
             <div class="main-scroll" id="main-scroll">
+                <aside class="diagnostics-notice" id="profile-warning" aria-label="Unsaved profile" hidden>
+                    <p role="alert">Panedora couldn't save this profile. Restarting may restore a previous login.</p>
+                    <button class="shortcut-button" id="retry-profile-save" type="button">Retry Save</button>
+                </aside>
                 <aside class="diagnostics-notice" id="diagnostics-notice" aria-label="Previous Panedora session" hidden>
                     <p role="status">Panedora may have closed unexpectedly. You can review the log and share it in a GitHub issue.</p>
                     <button class="shortcut-button" id="diagnostics-review" type="button">Review log</button>
@@ -369,8 +373,8 @@
 
 
 
-<script src="app.js?v=e180530ec5" defer></script>
-    <script src="demo.js?v=e180530ec5" defer></script>
+<script src="app.js?v=2ae248f99a" defer></script>
+    <script src="demo.js?v=2ae248f99a" defer></script>
 </body>
 
 </html>

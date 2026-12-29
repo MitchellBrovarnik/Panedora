@@ -1717,6 +1717,7 @@ app.whenReady().then(async () => {
         assert.notEqual(fragments().at(-1).body.stationId, original);
         assert.equal(starts().length, started);
         assert.equal(await run("AppState.playerState.trackToken === 'smart-first' && !document.querySelector('audio').paused && preparedMixAudio.audio.paused"), true);
+        freshTracks = [sample(706, 0, 'smart-expiring')];
         await run("window.warmedAudio = preparedMixAudio.audio; document.querySelector('audio').currentTime = 59.8");
         await waitFor(() => run("AppState.playerState.trackToken === 'smart-second' && document.querySelector('audio').currentTime > 0"), 'natural smart handoff');
         assert.equal(await run("document.querySelectorAll('audio').length === 1 && document.querySelector('audio') === window.warmedAudio"), true);
@@ -1729,6 +1730,30 @@ app.whenReady().then(async () => {
         assert.equal(audioRequests.includes('/rated-up.wav'), false);
         assert.equal(audioRequests.includes('/rated-down.wav'), false);
         await run('delete window.warmedAudio');
+
+        // Simulate a long listen with a ready element that would expire during
+        // the pause report. Exercise a second real media handoff without
+        // waiting ten minutes or changing the main process's expiry check.
+        await waitFor(() => run("preparedMixAudio?.ready && preparedMixAudio.trackToken === 'smart-expiring'"),
+            'next station buffered early');
+        freshTracks = [sample(707, 0, 'smart-refreshed')];
+        await run(`window.agingAudio = preparedMixAudio.audio;
+            preparedMixAudio.expires = Date.now() + 16000;
+            document.querySelector('audio').currentTime = 45`);
+        await waitFor(() => run("preparedMixAudio?.ready && preparedMixAudio.trackToken === 'smart-refreshed'"),
+            'late replacement buffered');
+        assert.equal(await run("!window.agingAudio.hasAttribute('src') && preparedMixAudio.audio.paused"), true);
+        assert.equal(starts().length, started + 1, 'refresh cannot start playback');
+        assert.equal(fragments().length, before + 3);
+        assert.equal(fragments().at(-1).body.stationId, original);
+        assert.equal(fragments().at(-1).body.isStationStart, false);
+        await run("window.refreshedAudio = preparedMixAudio.audio; document.querySelector('audio').currentTime = 59.8");
+        await waitFor(() => run("AppState.playerState.trackToken === 'smart-refreshed' && document.querySelector('audio').currentTime > 0"),
+            'natural handoff uses the replacement');
+        assert.equal(await run("document.querySelector('audio') === window.refreshedAudio && window.visualizer.source.mediaElement === window.refreshedAudio"), true);
+        assert.equal(starts().length, started + 2);
+        assert.equal(fragments().length, before + 3, 'no foreground playlist needed');
+        await run('delete window.agingAudio; delete window.refreshedAudio');
 
         // End the session and discard the in-memory list. A new token and title
         // for the same recording should still match the local IndexedDB entry.

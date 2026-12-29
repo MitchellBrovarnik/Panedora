@@ -335,7 +335,7 @@ class PandoraAPI {
         this.authToken = null;
         this.premiumAuthToken = null;
         this.csrfToken = this.generateCsrfToken();
-        config.clearAll();
+        return config.clearAll();
     }
 
     /**
@@ -616,14 +616,15 @@ class PandoraAPI {
     /**
      * Report playback paused
      */
-    async playbackPaused(stationId, trackToken) {
+    async playbackPaused(stationId, trackToken, signal) {
         try {
             await this.request('/v1/station/playbackPaused', {
                 stationId,
                 trackToken
-            });
+            }, signal ? { signal, isCurrent: () => !signal.aborted } : undefined);
             return true;
         } catch (error) {
+            if (signal?.aborted) return false;
             console.error('[API] Failed to report pause:', error);
             return false;
         }

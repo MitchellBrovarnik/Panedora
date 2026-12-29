@@ -1163,14 +1163,14 @@ function nextPlayerTrack(natural = false) {
     const position = catalogPosition();
     if (position) return window.api.player.next({ ...position, natural });
     return window.api.player.next({ trackToken: AppState.playerState.trackToken,
-        playbackGeneration: AppState.playerState.playbackGeneration, natural });
+        playbackGeneration: AppState.playerState.playbackGeneration, trackIndex: AppState.playerState.trackIndex, natural });
 }
 
 function pausePlayerPlayback() {
     const audio = document.querySelector('audio');
-    // A failed source can already be paused without emitting a user-pause event.
-    // Keep the user's intent even while a fresh playlist is being requested.
-    if (audio?.error || AppState.playerState.stationLoading) {
+    // Failed and ended elements can already be paused. An explicit Pause
+    // must still cancel a pending recovery or end-of-song selection.
+    if (audio?.error || AppState.playerState.stationLoading || (audio?.ended && AppState.playerState.isPlaying)) {
         updatePlayerUI({ isPlaying: false });
         window.api.player.pause(catalogPosition());
     }
@@ -1327,7 +1327,15 @@ function renderHomePage() {
         DOM.pageContent.innerHTML = `
       <div class="welcome-container">
         <h1 class="welcome-title">Sign in to Pandora</h1>
-        <p class="welcome-subtitle">Enter your Pandora credentials to continue.</p>
+        ${AppState.profileDamaged ? `
+        <div role="alert" class="welcome-subtitle">
+            Your settings file is damaged. Signing in will start a fresh profile and keep the damaged files for recovery.
+        </div>` : ''}
+        ${AppState.signOutUnsaved ? `
+        <div role="alert" class="welcome-subtitle" style="margin-bottom: 0;">
+            Panedora couldn't remove your saved login. You may be signed back in when you restart.
+            <button type="button" id="retry-sign-out" class="shortcut-button" style="margin-top: 12px;">Retry Sign Out</button>
+        </div>` : '<p class="welcome-subtitle">Enter your Pandora credentials to continue.</p>'}
         <form id="login-form" style="display: flex; flex-direction: column; gap: 12px; max-width: 320px; margin: 24px auto 0;">
             <label for="login-email" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);">Email</label>
             <input type="email" id="login-email" placeholder="Email" required
@@ -1343,6 +1351,7 @@ function renderHomePage() {
         </form>
       </div>`;
 
+        document.getElementById('retry-sign-out')?.addEventListener('click', requestSignOut);
         // Attach login form handler
         const loginForm = document.getElementById('login-form');
         if (loginForm) {
@@ -1630,11 +1639,17 @@ function editedPlayingMix(mix, { activePreset, renamedFrom, removedPresets = [] 
 const mixListeningModes = ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax'];
 
 let mixRequest = 0;
+let pendingMixSave = null;
 async function editLocalMix(fresh = false) {
     if (document.getElementById('mix-editor') || document.body.classList.contains('mini-mode')) return;
     if (!AppState.stations.length) return showErrorToast('Wait for your stations to load before editing Shuffle.');
     const request = ++mixRequest;
     const page = AppState.currentPage;
+    // Returning from mini mode can reopen the editor before Save has replied.
+    if (pendingMixSave) {
+        await pendingMixSave;
+        if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
+    }
     const savedMix = await window.api.content.getMix().catch(() => null);
     if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
     if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
@@ -1852,11 +1867,29 @@ async function editLocalMix(fresh = false) {
             else issue = conflict(title, ids);
         }
         if (issue) status.textContent = issue;
-        else if (removedPresets.length) {
-            const count = removedPresets.length === 1 ? '1 mix' : removedPresets.length + ' mixes';
-            const next = custom ? '“' + title + '”' : 'Sample Shuffle';
-            status.textContent = 'Save to remove ' + count + ' and use ' + next + '.';
-        } else status.textContent = (custom ? ids.length + ' selected · ' : '') + 'Applies next time you start Shuffle';
+        else {
+            let prefix = custom ? ids.length + ' selected · ' : '';
+            if (removedPresets.length) {
+                const count = removedPresets.length === 1 ? '1 mix' : removedPresets.length + ' mixes';
+                const next = custom ? '“' + title + '”' : 'Sample Shuffle';
+                prefix = 'Save to remove ' + count + ' and use ' + next + '. ';
+            }
+            const { shuffleMix, onDemand } = AppState.playerState;
+            const playing = shuffleMix ?? (onDemand ? savedMix.returnMix : null);
+            // The picker retains the original preset name during a rename.
+            let hint = removedPresets.length ? '' : 'Applies next time you start Shuffle';
+            if (custom && picker.value && picker.value === playing?.name &&
+                tune.value !== (playing.tuneMode || '') && window.api.platform !== 'demo') {
+                hint = shuffleMix ? 'Listening mode changes on this mix’s next song.'
+                    : 'Listening mode changes when this mix resumes.';
+                const currentIds = new Set(playing.ids);
+                if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
+                    Object.entries(choices).some(([key, box]) => box.checked !== !!playing.smart?.[key])) {
+                    hint += ' Station and Smarter Shuffle edits apply next time you start Shuffle.';
+                }
+            }
+            status.textContent = (prefix + hint).trim();
+        }
         find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
         return !issue;
     }
@@ -1870,6 +1903,7 @@ async function editLocalMix(fresh = false) {
         name.required = custom;
         removeMix.hidden = !custom || !picker.value;
         removeMix.disabled = saving || removeMix.hidden;
+        find('#mix-cancel').disabled = saving;
         updateActions();
     }
     name.oninput = updateActions;
@@ -1886,18 +1920,29 @@ async function editLocalMix(fresh = false) {
         const pending = pendingImport = window.api.content.importMix().catch(() => null);
         const ids = await pending;
         if (!dialog.open || request !== mixRequest || pending !== pendingImport) return;
-        if (ids?.length) for (const box of boxes) box.checked = ids.includes(box.value);
+        // The dialog keeps the original checkboxes while the collection can
+        // change. Never replace the draft with an incomplete import.
+        const changed = ids?.some(id => !editable.has(id));
+        if (ids?.length && !changed) for (const box of boxes) box.checked = ids.includes(box.value);
         update();
-        if (!ids?.length) status.textContent = 'No sample stations are available. Your choices are unchanged.';
+        if (changed) status.textContent = 'Your stations changed. Reopen the editor to copy the full mix. Your choices are unchanged.';
+        else if (!ids?.length) status.textContent = 'No sample stations are available. Your choices are unchanged.';
     };
     find('#mix-cancel').onclick = () => dialog.close();
+    dialog.oncancel = event => { if (saving) event.preventDefault(); };
+    function setSaving(value) {
+        saving = value;
+        for (const control of dialog.querySelectorAll('input, select, .mix-selection-actions button')) {
+            control.disabled = value;
+        }
+        update();
+    }
     for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
         if (saving || pendingImport || !dialog.open || request !== mixRequest || !updateActions()) return;
         const ids = checkedIds();
         const activePreset = select.value === 'custom' ? name.value.trim() : null;
         const renamedFrom = activePreset && picker.value && picker.value !== activePreset ? picker.value : undefined;
-        saving = true;
-        update();
+        setSaving(true);
         const saved = presets.filter(item => item.name !== (renamedFrom || activePreset));
         // A station can return to the collection while the editor is open.
         const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
@@ -1905,21 +1950,32 @@ async function editLocalMix(fresh = false) {
         if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds });
         const draft = { mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset, renamedFrom,
             removedPresets: [...removedPresets] };
-        const ok = await window.api.content.saveMix(draft).catch(() => false);
-        if (!dialog.open || request !== mixRequest) return;
+        const playingName = AppState.playerState.shuffleMix?.name;
+        // Mini mode dismisses the dialog, but the committed rename still
+        // belongs to this account. Login changes invalidate the save itself.
+        const save = pendingMixSave = window.api.content.saveMix(draft).catch(() => false);
+        const ok = await save;
+        if (pendingMixSave !== save) return;
+        pendingMixSave = null;
         if (!ok) {
-            saving = false;
-            update();
-            status.textContent = 'Could not save your mix. Reopen the editor and try again.';
+            const message = 'Could not save your mix. Reopen the editor and try again.';
+            if (!dialog.open) return showErrorToast(message);
+            setSaving(false);
+            status.textContent = message;
             return;
         }
         if (renamedFrom || removedPresets.length) {
-            AppState.playerState.shuffleMix = editedPlayingMix(AppState.playerState.shuffleMix, draft);
+            // A listening mode change can publish the new name before Save returns.
+            // Applying the edit twice could clear a name reused from a deleted mix.
+            if (AppState.playerState.shuffleMix?.name === playingName) {
+                AppState.playerState.shuffleMix = editedPlayingMix(AppState.playerState.shuffleMix, draft);
+            }
             window.RadioHome?.updateMixShortcuts(removedPresets, renamedFrom, activePreset);
             refreshPlaybackSource();
         }
-        dialog.close();
         void window.RadioHome?.refreshMix();
+        if (request !== mixRequest || !dialog.open) return;
+        dialog.close();
         if (id === '#mix-play') {
             const result = await window.api.content.playShuffle().catch(() => ({ error: 'Could not start Shuffle.' }));
             if (result?.error && request === mixRequest) showErrorToast(result.error);
@@ -1929,22 +1985,55 @@ async function editLocalMix(fresh = false) {
     dialog.showModal();
 }
 
+function mountLibrary() {
+    DOM.pageContent.innerHTML = `
+    <div class="fade-in">
+      <div class="library-header">
+        <h2 class="section-title">Your Collection</h2>
+        <span class="library-count"></span>
+      </div>
+      <div class="library-filter-container">
+        <svg class="library-filter-icon" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
+        </svg>
+        <input type="text" class="library-filter-input" id="library-filter"
+          placeholder="Filter your stations...">
+      </div>
+      <div class="card-grid" id="library-cards"></div>
+    </div>`;
+
+    const filterInput = document.getElementById('library-filter');
+    const refresh = debounce(() => {
+        if (filterInput.isConnected && AppState.currentPage === 'library') renderLibraryPage();
+    }, 150);
+    filterInput.addEventListener('input', () => {
+        AppState.libraryFilter = filterInput.value;
+        refresh();
+    });
+
+    // Activate only the focused card itself. Buttons inside it and modified
+    // keys retain their native behavior and configured shortcuts.
+    document.getElementById('library-cards').addEventListener('keydown', event => {
+        if (!event.target.classList.contains('card') || !['Enter', ' '].includes(event.key) ||
+            event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (!event.repeat) event.target.click();
+    });
+}
+
 function renderLibraryPage() {
     const filterQuery = AppState.libraryFilter || '';
-
-    // Sort alphabetically for the full collection
-    const sortedStations = [...AppState.stations]
+    const query = filterQuery.trim().toLowerCase();
+    // The Shuffle shortcut exists with or without a saved Sample Shuffle row.
+    const stations = AppState.stations.filter(station => !isShuffleCollectionStation(station));
+    const regular = stations.filter(station => (station.name || '').toLowerCase().includes(query))
         .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-
-    // Apply filter
-    const filtered = filterQuery
-        ? sortedStations.filter(s => s.name.toLowerCase().includes(filterQuery.toLowerCase()))
-        : sortedStations;
+    const showShuffle = 'shuffle stations'.includes(query);
 
     let cardsHtml = '';
 
     // Always pin the Shuffle Stations card to the top if it matches the filter
-    if (!filterQuery || 'shuffle'.includes(filterQuery.toLowerCase())) {
+    if (showShuffle) {
         const shuffleIconUrl = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2 2 20 20'%3E%3Cpath fill='%23ffffff' opacity='0.9' d='M10.59 9.17L5.41 4 4 5.41l5.17 5.17 1.42-1.41zM14.5 4l2.04 2.04L4 18.59 5.41 20 17.96 7.46 20 9.5V4h-5.5zm.33 9.41l-1.41 1.41 3.13 3.13L14.5 20H20v-5.5l-2.04 2.04-3.13-3.13z'/%3E%3C/svg%3E";
         cardsHtml += `
             <div class="card" id="library-shuffle-card" tabindex="0">
@@ -1961,7 +2050,6 @@ function renderLibraryPage() {
             </div>`;
     }
 
-    const regular = filtered.filter(station => !isShuffleCollectionStation(station));
     const pinsEnabled = window.RadioHome?.enabled();
     const ordered = pinsEnabled ? window.RadioHome.pinnedFirst(regular) : regular;
     ordered.forEach(station => {
@@ -1974,48 +2062,21 @@ function renderLibraryPage() {
         );
     });
 
-    const countLabel = filterQuery
-        ? `${filtered.length} of ${AppState.stations.length} stations`
-        : `${AppState.stations.length} Stations`;
+    const stationCount = query
+        ? `${regular.length} of ${stations.length} stations`
+        : `${stations.length} Stations`;
+    const countLabel = !showShuffle ? stationCount : regular.length ? stationCount + ' + Shuffle' : 'Shuffle Stations';
 
-    DOM.pageContent.innerHTML = `
-    <div class="fade-in">
-      <div class="library-header">
-        <h2 class="section-title">Your Collection</h2>
-        <span class="library-count">${countLabel}</span>
-      </div>
-      <div class="library-filter-container">
-        <svg class="library-filter-icon" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
-        </svg>
-        <input type="text" class="library-filter-input" id="library-filter"
-          placeholder="Filter your stations..." value="${escapeAttribute(filterQuery)}">
-      </div>
-      <div class="card-grid" id="library-cards">
-        ${cardsHtml || createEmptyState('No matches', `No stations matching "${filterQuery}"`)}
-      </div>
-    </div>`;
-
-    // Attach filter handler
+    // Keep the actual input alive through typing and passive collection
+    // refreshes so composition, the caret and undo history all survive.
+    if (!document.getElementById('library-cards')) mountLibrary();
     const filterInput = document.getElementById('library-filter');
-    if (filterInput) {
-        const refresh = debounce(() => {
-            // A collection update or navigation may have replaced this input.
-            if (!filterInput.isConnected || AppState.currentPage !== 'library') return;
-            const focused = document.activeElement === filterInput;
-            const { selectionStart, selectionEnd, selectionDirection } = filterInput;
-            renderLibraryPage();
-            if (focused) {
-                const next = document.getElementById('library-filter');
-                next.focus({ preventScroll: true });
-                next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
-            }
-        }, 150);
-        filterInput.addEventListener('input', () => {
-            AppState.libraryFilter = filterInput.value;
-            refresh();
-        });
-    }
+    if (filterInput.value !== filterQuery) filterInput.value = filterQuery;
+    DOM.pageContent.querySelector('.library-count').textContent = countLabel;
+    const grid = document.getElementById('library-cards');
+    const focused = document.activeElement;
+    const focusedCard = grid.contains(focused) && focused.closest('.card');
+    grid.innerHTML = cardsHtml || createEmptyState('No matches', `No stations matching "${filterQuery}"`);
 
     // Attach click handlers
     const shuffleCard = document.getElementById('library-shuffle-card');
@@ -2057,6 +2118,13 @@ function renderLibraryPage() {
             if (station) openStationRemoval(station);
         });
     });
+
+    if (focusedCard) {
+        const card = Array.from(grid.children).find(item =>
+            item.classList.contains('card') && item.dataset.id === focusedCard.dataset.id);
+        const target = focused === focusedCard ? card : card?.getElementsByClassName(focused.className)[0];
+        (target || card || filterInput).focus({ preventScroll: true });
+    }
 }
 
 // ============================================================================
@@ -2230,7 +2298,27 @@ const BG_EFFECTS = {
     static: { name: 'Static', desc: 'Clean gradient only' }
 };
 
-function applyTheme(themeId) {
+// A full or temporarily unavailable web storage area must not block startup
+// or navigation. Keep failed appearance changes for the current window only.
+const sessionAppearance = new Map();
+function readAppearanceSetting(key) {
+    if (sessionAppearance.has(key)) return sessionAppearance.get(key);
+    try { return localStorage.getItem(key); }
+    catch { return undefined; } // A missing preference returns null.
+}
+
+function saveAppearanceSetting(key, value) {
+    try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+        sessionAppearance.delete(key);
+    } catch {
+        if (!sessionAppearance.size) showErrorToast('Appearance changes will only apply in this session.');
+        sessionAppearance.set(key, value === null ? null : String(value));
+    }
+}
+
+function applyTheme(themeId, save = true) {
     const theme = THEMES[themeId];
     if (!theme) return;
 
@@ -2239,7 +2327,7 @@ function applyTheme(themeId) {
         root.style.setProperty(prop, value);
     });
 
-    localStorage.setItem('panedora-theme', themeId);
+    if (save) saveAppearanceSetting('panedora-theme', themeId);
     AppState.currentTheme = themeId;
 
     root.classList.toggle('adaptive-plus', themeId === 'adaptivePlus');
@@ -2258,38 +2346,40 @@ const COLORBLIND_MODES = Object.freeze({
 });
 const COLORBLIND_STORAGE_KEY = 'panedora-colorblind-mode';
 
-function applyColorblindMode(mode) {
+function applyColorblindMode(mode, save = true) {
     const selected = Object.hasOwn(COLORBLIND_MODES, mode) ? mode : 'none';
     document.documentElement.dataset.colorblindMode = selected;
     AppState.colorblindMode = selected;
-    localStorage.setItem(COLORBLIND_STORAGE_KEY, selected);
+    if (save) saveAppearanceSetting(COLORBLIND_STORAGE_KEY, selected);
 }
 
 function loadSavedColorblindMode() {
-    applyColorblindMode(localStorage.getItem(COLORBLIND_STORAGE_KEY));
+    applyColorblindMode(readAppearanceSetting(COLORBLIND_STORAGE_KEY), false);
 }
 
 function loadSavedTheme() {
-    const savedTheme = localStorage.getItem('panedora-theme');
+    const savedTheme = readAppearanceSetting('panedora-theme');
     if (savedTheme && Object.hasOwn(THEMES, savedTheme)) {
-        applyTheme(savedTheme);
+        applyTheme(savedTheme, false);
         return 'saved';
     }
-    applyTheme('midnight');
+    applyTheme('midnight', false);
+    if (savedTheme === undefined) return 'unavailable';
     return savedTheme === null ? 'missing' : 'invalid';
 }
 function loadSavedEffect() {
-    const savedEffect = localStorage.getItem('panedora-effect');
+    const savedEffect = readAppearanceSetting('panedora-effect');
     const valid = savedEffect && Object.hasOwn(BG_EFFECTS, savedEffect);
-    applyBgEffect(valid ? savedEffect : 'waves');
+    applyBgEffect(valid ? savedEffect : 'waves', false);
     // Apply saved speed
-    const savedSpeed = parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
-    applyEffectSpeed(savedSpeed);
+    const savedSpeed = parseFloat(readAppearanceSetting('panedora-effect-speed')) || 1;
+    applyEffectSpeed(savedSpeed, false);
+    if (savedEffect === undefined) return 'unavailable';
     return valid ? 'saved' : savedEffect === null ? 'missing' : 'invalid';
 }
 
-function applyEffectSpeed(speed) {
-    localStorage.setItem('panedora-effect-speed', speed);
+function applyEffectSpeed(speed, save = true) {
+    if (save) saveAppearanceSetting('panedora-effect-speed', speed);
     AppState.effectSpeed = speed;
 
     // Skip reactive effects and static — only scale non-reactive CSS animations
@@ -2312,11 +2402,11 @@ const LYRICS_STYLES = {
     bar: { name: 'Full Line', desc: 'Highlight spans the entire width of the screen' }
 };
 
-function applyLyricsStyle(styleId) {
+function applyLyricsStyle(styleId, save = true) {
     const style = LYRICS_STYLES[styleId];
     if (!style) return;
 
-    localStorage.setItem('panedora-lyrics-style', styleId);
+    if (save) saveAppearanceSetting('panedora-lyrics-style', styleId);
     AppState.currentLyricsStyle = styleId;
 
     const content = document.getElementById('lyrics-content');
@@ -2328,12 +2418,8 @@ function applyLyricsStyle(styleId) {
 }
 
 function loadSavedLyricsStyle() {
-    const savedStyle = localStorage.getItem('panedora-lyrics-style');
-    if (savedStyle && LYRICS_STYLES[savedStyle]) {
-        applyLyricsStyle(savedStyle);
-    } else {
-        applyLyricsStyle('glow'); // Default
-    }
+    const savedStyle = readAppearanceSetting('panedora-lyrics-style');
+    applyLyricsStyle(Object.hasOwn(LYRICS_STYLES, savedStyle) ? savedStyle : 'glow', false);
 }
 
 // Helper: Extract dominant color from image URL
@@ -2502,11 +2588,11 @@ function hslToRgb(h, s, l) {
     return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
 }
 
-function applyBgEffect(effectId) {
+function applyBgEffect(effectId, save = true) {
     if (!BG_EFFECTS[effectId]) effectId = 'waves'; // fallback
 
     document.body.setAttribute('data-bg-effect', effectId);
-    localStorage.setItem('panedora-effect', effectId);
+    if (save) saveAppearanceSetting('panedora-effect', effectId);
     AppState.currentEffect = effectId;
 
     // Stop any physical rendering from the visualizer if we switch away from it
@@ -2576,7 +2662,7 @@ function applyBgEffect(effectId) {
     }
 
     // Apply saved speed via playbackRate on newly created elements
-    const speed = AppState.effectSpeed || parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
+    const speed = AppState.effectSpeed || parseFloat(readAppearanceSetting('panedora-effect-speed')) || 1;
     if (speed !== 1 && container && !effectId.startsWith('reactive-') && effectId !== 'static') {
         requestAnimationFrame(() => {
             container.querySelectorAll('*').forEach(el => {
@@ -2804,9 +2890,10 @@ async function bindTrayOptions() {
     if (!container.isConnected) return;
     if (!options) {
         container.textContent = 'Could not load system tray and startup options.';
-        return;
+        return () => showErrorToast('Could not reset system tray and startup options. Reopen Settings and try again.');
     }
     const toggles = new Map();
+    const loginHelp = 'Windows startup settings are unavailable. Check Settings → Apps → Startup in Windows.';
     for (const [key, label, help] of [
         ['minimize', 'Minimize to system tray', 'Use the tray icon to reopen Panedora after minimizing.'],
         ['close', 'Close to system tray', 'Keep listening when you close the window. Quit from the tray menu.'],
@@ -2820,26 +2907,40 @@ async function bindTrayOptions() {
         toggle.className = 'setting-toggle';
         toggle.type = 'checkbox';
         toggle.setAttribute('role', 'switch');
-        toggle.checked = !!options[key];
         toggle.onchange = trackSettingSave('general', async () => {
             const enabled = toggle.checked;
-            for (const input of toggles.values()) input.disabled = true;
+            for (const input of toggles.keys()) input.disabled = true;
             const saved = await window.api.tray.set(key, enabled).catch(() => null);
             if (!container.isConnected) return;
-            if (!saved || !!saved[key] !== enabled) showErrorToast('Could not apply this startup or tray setting.');
-            options = saved || options;
-            for (const [name, input] of toggles) {
-                input.checked = !!options[name];
-                input.disabled = false;
+            if (key === 'login' && (!saved || saved.loginUnavailable || saved.login !== enabled)) {
+                showErrorToast('Could not confirm Start with Windows. Check Settings → Apps → Startup in Windows.');
+            } else if (!saved || !!saved[key] !== enabled) {
+                showErrorToast('Could not save “' + label + '”. Check that Panedora can write to your profile.');
             }
+            options = saved || options;
+            for (const sync of toggles.values()) sync();
         });
-        toggles.set(key, toggle);
         row.innerHTML = `<span>${label}<span class="setting-help">${help}</span></span>`;
+        const sync = () => {
+            toggle.disabled = key === 'login' && !!options.loginUnavailable;
+            toggle.checked = !!options[key];
+            row.querySelector('.setting-help').textContent = toggle.disabled ? loginHelp : help;
+        };
+        toggles.set(toggle, sync);
+        sync();
         row.append(toggle);
         container.append(row);
     }
     return async () => {
-        for (const toggle of toggles.values()) await turnOffSetting(toggle);
+        // Windows can change its startup switch while Settings remains open.
+        // Refresh it before deciding which options still need to be disabled.
+        const current = await window.api.tray.get().catch(() => null);
+        if (!container.isConnected) return;
+        if (!current) return showErrorToast('Could not reset system tray and startup options. Reopen Settings and try again.');
+        options = current;
+        for (const sync of toggles.values()) sync();
+        for (const toggle of toggles.keys()) await turnOffSetting(toggle);
+        if (options.loginUnavailable) showErrorToast('Could not confirm Start with Windows is off. Check Settings → Apps → Startup in Windows.');
     };
 }
 
@@ -2936,7 +3037,9 @@ async function bindAfterPlayback() {
     const preference = window.api.settings?.afterPlayback;
     if (!row || !preference) return;
     let choice = await preference().catch(() => null);
-    if (!choice || !row.isConnected) return;
+    // A missed read must not silently skip Stop when a Premium listener
+    // resets Playback. Keep the choice unknown until a save succeeds.
+    if (!row.isConnected || (!choice && !AppState.premium)) return;
 
     const picker = row.querySelector('.after-playback-picker');
     const trigger = picker.querySelector('.station-mode-select');
@@ -2950,7 +3053,8 @@ async function bindAfterPlayback() {
         setValue(choice);
         trigger.removeAttribute('aria-disabled');
     }
-    const setValue = bindThemedPicker(picker, choice, trackSettingSave('playback', save), positionSettingsMenus);
+    const setValue = bindThemedPicker(picker, choice, trackSettingSave('playback', save),
+        positionSettingsMenus, 'Could not load');
     row.hidden = false;
     return async () => {
         if (!row.isConnected || choice === 'stop') return;
@@ -3013,9 +3117,9 @@ function bindAppearanceSettings(onLayoutChange) {
     const speed = document.getElementById('effect-speed-slider');
     const output = document.getElementById('speed-label');
     function sync() {
-        const effect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'waves';
-        const theme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
-        const lyrics = AppState.currentLyricsStyle || localStorage.getItem('panedora-lyrics-style') || 'glow';
+        const effect = AppState.currentEffect || readAppearanceSetting('panedora-effect') || 'waves';
+        const theme = AppState.currentTheme || readAppearanceSetting('panedora-theme') || 'midnight';
+        const lyrics = AppState.currentLyricsStyle || readAppearanceSetting('panedora-lyrics-style') || 'glow';
         for (const button of panel.querySelectorAll('.theme-swatch')) {
             const active = button.dataset.theme === theme || button.dataset.effect === effect || button.dataset.lyricsStyle === lyrics;
             button.classList.toggle('active', active);
@@ -3026,7 +3130,7 @@ function bindAppearanceSettings(onLayoutChange) {
             theme === 'adaptivePlus' ? 'Adaptive+ (Experimental) uses two colors from the cover.' : '';
         help.hidden = !help.textContent;
         speed.parentElement.hidden = effect.startsWith('reactive-') || effect === 'static';
-        speed.value = parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
+        speed.value = parseFloat(readAppearanceSetting('panedora-effect-speed')) || 1;
         output.textContent = speed.valueAsNumber.toFixed(1) + '×';
     }
     panel.addEventListener('click', event => {
@@ -3065,7 +3169,7 @@ function bindSettingsNavigation() {
     const results = page.querySelector('#settings-results');
     const scroll = document.getElementById('main-scroll');
     const categories = [...page.querySelectorAll('[data-category]')];
-    const lastCategory = localStorage.getItem('panedora-settings-category');
+    const lastCategory = readAppearanceSetting('panedora-settings-category');
     let current = categories.find(button => button.dataset.category === lastCategory) || categories[0];
     const normalize = value => value.toLowerCase().replace(/[’']/g, '').replace(/[-/]/g, ' ').replace(/\s+/g, ' ').trim();
     // Index labels and choices, so e.g. “EQ” won't match “frequency” in an effect tooltip.
@@ -3106,7 +3210,7 @@ function bindSettingsNavigation() {
     function select(button) {
         cancelRecording();
         current = button;
-        localStorage.setItem('panedora-settings-category', current.dataset.category);
+        saveAppearanceSetting('panedora-settings-category', current.dataset.category);
         search.value = '';
         filter();
         scroll.scrollTop = 0;
@@ -3409,12 +3513,13 @@ async function replayRecent(track, button) {
     // Previous has already taken the shared slot before preparing its radio replay.
     if (track.replay !== 'previous' && window.api.platform !== 'demo' && !rateLimitOk('prev')) return;
     if (button) button.disabled = true;
-    const { trackToken, playbackGeneration } = AppState.playerState;
+    const { trackToken, playbackGeneration, trackIndex } = AppState.playerState;
     let slot;
     const revision = ++replayRequest;
     const current = () => revision === replayRequest && AppState.isLoggedIn &&
         trackToken === AppState.playerState.trackToken &&
-        playbackGeneration === AppState.playerState.playbackGeneration;
+        playbackGeneration === AppState.playerState.playbackGeneration &&
+        trackIndex === AppState.playerState.trackIndex;
     const previous = track.replay === 'previous';
     if (previous) {
         pendingPrevious = current;
@@ -3429,7 +3534,7 @@ async function replayRecent(track, button) {
         }
         // The main process resolves Previous against the live station session,
         // including any earlier presses, and checks rights again at commit.
-        const expected = { trackToken, playbackGeneration };
+        const expected = { trackToken, playbackGeneration, trackIndex };
         const candidate = previous
             ? await window.api.player.prepareReplay(null, { ...expected, previous: true })
             : await window.api.player.prepareReplay(track.trackToken, expected);
@@ -3667,11 +3772,11 @@ async function enterImmersive() {
         button.onclick = () => showImmersiveLayout(view.browsing === button.dataset.open ? '' : button.dataset.open);
     }
     bar.querySelector('[data-exit]').onclick = closeImmersive;
-    const savedLayout = localStorage.getItem('stage-layout');
+    const savedLayout = readAppearanceSetting('stage-layout');
     view.layout.value = ['studio', 'lyrics'].includes(savedLayout) ? 'studio' : 'cinema';
-    if (savedLayout && savedLayout !== view.layout.value) localStorage.setItem('stage-layout', view.layout.value);
+    if (savedLayout && savedLayout !== view.layout.value) saveAppearanceSetting('stage-layout', view.layout.value);
     view.layout.onchange = () => {
-        localStorage.setItem('stage-layout', view.layout.value);
+        saveAppearanceSetting('stage-layout', view.layout.value);
         showImmersiveLayout();
     };
     document.addEventListener('fullscreenchange', () => {
@@ -3995,7 +4100,7 @@ async function toggleLyricsLogic() {
         content.innerHTML = `<div class="lyrics-error">${escapeHtml(result?.error || 'Lyrics not found for this track.')}</div>`;
         return;
     }
-    applyLyricsStyle(AppState.currentLyricsStyle || 'glow');
+    applyLyricsStyle(AppState.currentLyricsStyle || 'glow', false);
     renderLyricsHTML(content, result.lyrics);
 }
 
@@ -4431,9 +4536,10 @@ function updatePlayerUI(state) {
     const changedTrack = state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken;
     if (changedStation || changedTrack || state.stationLoading || state.streamBlocked) dismissMixToast();
     if (changedStation) stationModesRequest = null;
+    // A refill can deliberately restart a repeated token. Releasing a drag
+    // from the previous entry must not seek the replacement audio.
+    if (changedTrack || state.reloadAudio) activeProgressScrub?.cancel();
     if (changedTrack) {
-        // A drag would otherwise seek the new song to the old song's position.
-        activeProgressScrub?.cancel();
         AppState.playerState.coverArt = null;
         AppState.playerState.coverArtSources = [];
     }
@@ -4861,13 +4967,16 @@ function createVolumeControl(slider, popover, thumbPx = VOLUME_THUMB_PX) {
 
 let feedbackPending = false;
 async function handleThumb(isPositive) {
-    if (AppState.playerState.onDemand || feedbackPending || !AppState.playerState.trackToken || !rateLimitOk('thumb')) return;
+    const { onDemand, trackToken, feedback } = AppState.playerState;
+    if (onDemand || feedbackPending || !trackToken || !rateLimitOk('thumb')) return;
     feedbackPending = true;
     try {
+        // The player can advance before this click arrives. A late dislike
+        // should update the displayed song in History, never skip its successor.
         const wanted = isPositive ? 'thumbUp' : 'thumbDown';
-        const result = AppState.playerState.feedback === wanted
-            ? await window.api.player.undoFeedback(AppState.playerState.trackToken)
-            : await (isPositive ? window.api.player.thumbUp() : window.api.player.thumbDown());
+        const result = feedback === wanted
+            ? await window.api.player.undoFeedback(trackToken)
+            : await (isPositive ? window.api.player.thumbUp(trackToken) : window.api.player.thumbDown(trackToken));
         if (!result?.success) showErrorToast(result?.error || 'Could not update your thumb. Please try again.');
     } catch {
         showErrorToast('Could not update your thumb. Please try again.');
@@ -4971,7 +5080,31 @@ function updateMiniPlayerLayout() {
     }
 }
 
+async function requestSignOut(event) {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        await window.api.auth.logout();
+    } catch {
+        showErrorToast('Could not confirm sign-out. Please try again.');
+    } finally {
+        button.disabled = false;
+    }
+}
+
 function initEventListeners() {
+    document.getElementById('retry-profile-save')?.addEventListener('click', async event => {
+        const button = event.currentTarget;
+        button.disabled = true;
+        try {
+            if (await window.api.auth.retrySave()) document.getElementById('profile-warning').hidden = true;
+            else showErrorToast('Could not save this profile. Check disk space and write access, then try again.');
+        } catch {
+            showErrorToast('Could not confirm the save. Please try again.');
+        } finally {
+            button.disabled = false;
+        }
+    });
     document.getElementById('update-download')?.addEventListener('click', () => answerUpdateNotice('download'));
     document.getElementById('update-later')?.addEventListener('click', () => answerUpdateNotice('later'));
     document.getElementById('station-remove-confirm')?.addEventListener('click', () => removeSelectedStation());
@@ -5005,12 +5138,7 @@ function initEventListeners() {
     });
 
     // Logout
-    const logoutBtn = document.getElementById('logout-btn');
-    if (logoutBtn) {
-        logoutBtn.addEventListener('click', () => {
-            window.api.auth.logout();
-        });
-    }
+    document.getElementById('logout-btn')?.addEventListener('click', requestSignOut);
 
     // Search input
     DOM.searchInput.addEventListener('input', (e) => {
@@ -5026,7 +5154,7 @@ function initEventListeners() {
         const audioEl = document.querySelector('audio');
         if (AppState.playerState.streamBlocked || !AppState.playerState.audioURL) {
             window.api.player.play();
-        } else if (AppState.playerState.isPlaying && (audioEl?.error || AppState.playerState.stationLoading)) {
+        } else if (AppState.playerState.isPlaying && (audioEl?.error || audioEl?.ended || AppState.playerState.stationLoading)) {
             pausePlayerPlayback();
         } else if (audioEl) {
             if (audioEl.paused) {
@@ -5202,62 +5330,165 @@ function initAPIListeners() {
     let currentAudioGeneration = null;
     let lastHeard = null;
     let preparation = null;
-    const discardPreparedAudio = () => {
-        const slot = preparedMixAudio;
-        if (!slot) return;
-        preparedMixAudio = null;
+    let replacementAudio = null;
+    // A decoder can play a few frames and then fail. Wait for a second of
+    // playback before clearing the error count or starting an early preload.
+    const startupSeconds = 1;
+    const releasePreparedAudio = slot => {
+        if (!slot || (slot !== preparedMixAudio && slot !== replacementAudio)) return;
+        if (slot === preparedMixAudio) preparedMixAudio = replacementAudio;
+        replacementAudio = null;
         clearTimeout(slot.timer);
         slot.audio.removeAttribute('src');
         slot.audio.load();
+    };
+    const discardPreparedAudio = () => {
+        releasePreparedAudio(replacementAudio);
+        releasePreparedAudio(preparedMixAudio);
     };
     const warmNextStation = async remaining => {
         const state = AppState.playerState;
         if (!state.shuffleMix?.canPreload || !window.api.player.prepareMix || state.queue?.length ||
             state.stationLoading || !state.isPlaying || state.streamBlocked || state.onDemand ||
             !Number.isFinite(remaining) || remaining <= 0 || currentAudio.paused || currentAudio.ended ||
-            (remaining > 20 && (currentAudio.currentTime < 1 || currentAudio.readyState < 3)) ||
+            (remaining > 20 && (currentAudio.currentTime < startupSeconds || currentAudio.readyState < 3)) ||
             currentAudio.error || currentAudio.seeking || currentAudio.readyState < 2 ||
             currentAudioToken !== state.trackToken || currentAudioGeneration !== state.playbackGeneration) return;
-        // One attempt per track. If a long song outlives a buffered candidate,
-        // give it one final chance near the end without polling the service.
-        if (preparation && preparation.playbackGeneration === currentAudioGeneration && preparation.trackToken === currentAudioToken &&
-            !(preparation.expired && remaining <= 20 && preparation.remaining > 20)) return;
+        // Keep a healthy early preload for both Next and natural ends. A detached
+        // player can lose data or stall minutes after the original request.
+        let refreshId;
+        let recovery = false;
+        const firstAttempt = !preparation || preparation.playbackGeneration !== currentAudioGeneration ||
+            preparation.trackToken !== currentAudioToken ||
+            (preparation.rewound && preparation.requestFinished && !preparedMixAudio);
+        if (!firstAttempt) {
+            if (remaining > 20 || !preparation.requestFinished) return;
+            // The first attempt may itself be late, for example when Up
+            // next clears. Give it the same single retry as an early miss.
+            // A ready buffer that is later lost may also recover once.
+            if (preparation.remaining <= 20 && !preparation.rewound) {
+                if (preparation.recovery ||
+                    (!preparation.firstAttempt && !preparation.buffered && !preparation.refreshId)) return;
+                recovery = true;
+            }
+            const slot = preparedMixAudio;
+            if (slot) {
+                // The pause report and mode check still have to finish after
+                // 'ended'. Keep the original playable until a refresh is ready.
+                const now = Date.now();
+                const usable = item => item.expires > now && !item.audio.error && item.ready && item.audio.readyState >= 2;
+                const bufferGrace = 3000;
+                const loading = item => item.expires > now && !item.audio.error && now - item.created < bufferGrace;
+                if (usable(slot)) {
+                    // Leave time for both the pause report and the mode check.
+                    // After a failed refresh give the final download a head
+                    // start before expiry or the last progress tick, whichever
+                    // comes first. Keep the original available for Next.
+                    const untilExpiry = slot.expires - now;
+                    if (untilExpiry > remaining * 1000 + 35000) return;
+                    const retryRefresh = preparation.rewound || Math.min(remaining * 1000, untilExpiry) <= bufferGrace;
+                    if (slot.id === preparation.refreshId && !retryRefresh) return;
+                    if (replacementAudio) {
+                        // A ready replacement may already be selected by main.
+                        if (!retryRefresh || replacementAudio.ready || loading(replacementAudio)) return;
+                        window.api.player.mixBuffer(replacementAudio.id, false);
+                        releasePreparedAudio(replacementAudio);
+                    }
+                    refreshId = slot.id;
+                } else {
+                    if (loading(slot)) return;
+                    // Both timers can be late after sleep. If the original
+                    // is lost, keep a viable replacement but retire a stalled
+                    // one before using the final recovery attempt.
+                    if (replacementAudio) {
+                        if (usable(replacementAudio) || loading(replacementAudio)) return;
+                        window.api.player.mixBuffer(replacementAudio.id, false);
+                    }
+                    window.api.player.mixBuffer(slot.id, false);
+                    discardPreparedAudio();
+                }
+            } else if (!preparation.retry && !preparation.refreshId) return;
+        }
         const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
-        preparation = expected;
+        if (firstAttempt && remaining <= 20) expected.firstAttempt = true;
+        if (refreshId) expected.refreshId = refreshId;
+        const attempt = preparation = { ...expected, recovery };
         console.log('[Smart Shuffle] Preloading next station...');
-        const candidate = await window.api.player.prepareMix(expected).catch(() => null);
+        const candidate = await window.api.player.prepareMix(expected).catch(() => ({ retry: true }));
+        attempt.requestFinished = true;
+        if (candidate?.retry) {
+            attempt.retry = true;
+            return;
+        }
         const latest = AppState.playerState;
-        if (!candidate || candidate.expires <= Date.now() || preparation !== expected ||
+        if (!candidate || preparation !== attempt ||
             expected.trackToken !== latest.trackToken || expected.playbackGeneration !== latest.playbackGeneration ||
             !latest.isPlaying || latest.stationLoading || latest.streamBlocked || latest.queue?.length ||
             currentAudio.paused || currentAudio.ended || currentAudio.error || !AppState.isLoggedIn) return;
-        discardPreparedAudio();
+        if (candidate.expires <= Date.now()) {
+            attempt.retry = true;
+            window.api.player.mixBuffer(candidate.id, false);
+            return;
+        }
+        if (!refreshId) discardPreparedAudio();
         const audio = document.createElement('audio');
         audio.crossOrigin = 'anonymous';
         audio.preload = 'auto';
         // Keep the element detached and never call play() while warming it.
-        const slot = preparedMixAudio = { ...candidate, audio };
-        slot.timer = setTimeout(() => {
-            if (preparedMixAudio !== slot) return;
-            expected.expired = true;
-            discardPreparedAudio();
-        }, slot.expires - Date.now());
-        audio.addEventListener('loadeddata', () => {
-            if (preparedMixAudio !== slot || audio.error) return;
-            console.log('[Smart Shuffle] Next song buffered successfully');
-            window.api.player.mixBuffer(slot.id, true);
-        }, { once: true });
-        audio.addEventListener('error', () => {
-            if (preparedMixAudio !== slot) return;
+        const slot = { ...candidate, audio, created: Date.now() };
+        if (preparedMixAudio) replacementAudio = slot;
+        else preparedMixAudio = slot;
+        const failed = () => {
+            if (preparedMixAudio !== slot && replacementAudio !== slot) return;
+            attempt.retry = true;
             window.api.player.mixBuffer(slot.id, false);
-            discardPreparedAudio();
+            releasePreparedAudio(slot);
+        };
+        slot.timer = setTimeout(failed, slot.expires - Date.now());
+        audio.addEventListener('loadeddata', async () => {
+            if ((preparedMixAudio !== slot && replacementAudio !== slot) || audio.error) return;
+            if (slot.expires <= Date.now() || (replacementAudio === slot && currentAudio.ended)) return failed();
+            console.log('[Smart Shuffle] Next song buffered successfully');
+            slot.ready = attempt.buffered = true;
+            // Next can reach main before this notification. Keep both elements
+            // until main confirms the replacement or identifies the winner.
+            const original = replacementAudio === slot ? preparedMixAudio : null;
+            const accepted = await window.api.player.mixBuffer(slot.id, true);
+            if (replacementAudio !== slot) {
+                // The replacement can fail while its reply is in flight.
+                // If main retired the original, allow the usual final retry
+                // even when this reply arrives after the last timeupdate.
+                if (accepted === true && attempt.retry && preparation === attempt && original &&
+                    preparedMixAudio === original && original.handoffGeneration == null) {
+                    releasePreparedAudio(original);
+                    void warmNextStation(currentTrackDuration() - currentAudio.currentTime);
+                }
+                return;
+            }
+            if (accepted === false) return releasePreparedAudio(slot);
+            releasePreparedAudio(preparedMixAudio);
+            preloadUpcomingArtwork([]);
         }, { once: true });
+        audio.addEventListener('error', failed, { once: true });
         audio.src = candidate.audioURL;
         preloadUpcomingArtwork([]);
     };
     function takePreparedAudio(state) {
+        if (replacementAudio && state.preparingId === replacementAudio.id) releasePreparedAudio(preparedMixAudio);
         const slot = preparedMixAudio;
-        if (!slot || state.preparingId === slot.id) return null;
+        if (!slot) return null;
+        // Feedback or collection updates can arrive while the main process
+        // checks the new station. Keep the buffer only for this handoff.
+        if (state.preparingId === slot.id) {
+            releasePreparedAudio(replacementAudio);
+            slot.handoffGeneration = state.playbackGeneration;
+        }
+        // Once main selects the buffer, new queue edits are for the song
+        // after it. Queue-only updates omit loading and generation.
+        const loading = state.stationLoading ?? AppState.playerState.stationLoading;
+        const generation = state.playbackGeneration ?? AppState.playerState.playbackGeneration;
+        if (loading && slot.handoffGeneration != null && slot.handoffGeneration === generation &&
+            !state.streamBlocked && state.preparedId == null) return null;
         if (state.preparedId === slot.id && slot.stationId === state.stationId &&
             state.trackToken === slot.trackToken && state.audioURL === slot.audioURL &&
             state.isPlaying && !state.streamBlocked && slot.expires > Date.now() &&
@@ -5326,19 +5557,59 @@ function initAPIListeners() {
     let failedAudioRevision = null;
     let freshPlaylistTried = false;
     let endedRevision = null;
+    let shufflePlayback = null;
     const cancelRecovery = () => {
         if (recoveryTimer !== null) clearTimeout(recoveryTimer);
         recoveryTimer = null;
     };
     const playbackSucceeded = () => {
         if (!currentAudio || currentAudio.paused || currentAudio.error || currentAudio.ended) return;
+        // Play can restart the same ended element after an empty station refill.
+        endedRevision = null;
+        if (!(currentAudio.currentTime >= startupSeconds)) return;
+        // Restoring currentTime after load() isn't proof the retry made progress.
+        if (shufflePlayback?.stalledAt === currentAudio.currentTime && currentAudio.readyState < 3) return;
         cancelRecovery();
         consecutiveErrors = 0;
         freshPlaylistTried = false;
         failedAudioRevision = null;
     };
-    const playAudio = async () => {
+    // Watch startup, then only arm another check when the stream runs dry.
+    // Repeated buffering events at the same position share one deadline.
+    const watchShufflePlayback = () => {
+        if (!shufflePlayback) return;
+        const stalledAt = currentAudio.currentTime >= startupSeconds ? currentAudio.currentTime : null;
+        if (recoveryTimer !== null) {
+            if (shufflePlayback.stalledAt === stalledAt) return;
+            cancelRecovery();
+        }
+        shufflePlayback.stalledAt = stalledAt;
         const revision = audioRevision;
+        recoveryTimer = setTimeout(() => {
+            if (audioRevision !== revision || !shufflePlayback) return;
+            recoveryTimer = null;
+            const state = AppState.playerState;
+            if (!AppState.isLoggedIn || !state.isPlaying || state.streamBlocked || state.stationLoading ||
+                currentAudio.paused || currentAudio.ended || currentAudio.error || currentAudio.seeking ||
+                (stalledAt === null ? currentAudio.currentTime >= startupSeconds : currentAudio.currentTime !== stalledAt) ||
+                (currentAudio.currentTime > 0 && currentAudio.readyState >= 3)) return;
+            audioRevision++;
+            if (shufflePlayback.retried) {
+                stopRecovery('Playback stalled. Press Play to try again.');
+                return;
+            }
+            currentAudio.load();
+            if (stalledAt !== null) currentAudio.currentTime = stalledAt;
+            void playAudio(true);
+        }, 15000);
+    };
+    const playAudio = async (retry = false) => {
+        const revision = audioRevision;
+        if (shufflePlayback) {
+            cancelRecovery();
+            shufflePlayback.retried = retry;
+            if (retry || currentAudio.currentTime < startupSeconds || currentAudio.readyState < 3) watchShufflePlayback();
+        }
         try {
             await currentAudio.play();
             if (revision !== audioRevision || currentAudio.paused) return;
@@ -5352,14 +5623,26 @@ function initAPIListeners() {
                 if (canvas) visualizer.start(canvas, AppState.currentEffect.replace('reactive-', ''));
             }
         } catch (error) {
-            if (revision === audioRevision && error.name !== 'AbortError') console.error('[UI] Play error:', error);
+            if (revision !== audioRevision || error.name === 'AbortError') return;
+            console.error('[UI] Play error:', error);
+            // play() can reject without a media error or pause event. Leave
+            // actual source failures to the normal audio recovery handler.
+            const state = AppState.playerState;
+            if (!currentAudio?.paused || currentAudio.error || currentAudio.ended ||
+                !AppState.isLoggedIn || !state.isPlaying || state.stationLoading || state.streamBlocked) return;
+            stopRecovery('Playback could not start. Press Play to try again.');
         }
     };
-    const stopRecovery = () => {
+    const stopRecovery = (message = 'Audio could not be loaded after refreshing the songs. Check your connection and press Play to try again.') => {
         cancelRecovery();
+        discardPreparedAudio();
+        preparation = null;
         updatePlayerUI({ isPlaying: false });
+        // A terminal media error can leave paused false. All Play controls
+        // need a paused element before they can request a fresh source.
+        currentAudio.pause();
         window.api.player.pause(catalogPosition());
-        showErrorToast('Audio could not be loaded after refreshing the songs. Check your connection and press Play to try again.');
+        showErrorToast(message);
     };
     const requestFreshPlaylist = () => {
         if (!AppState.isLoggedIn || !AppState.playerState.isPlaying || AppState.playerState.streamBlocked ||
@@ -5371,10 +5654,50 @@ function initAPIListeners() {
         const revision = audioRevision;
         const expected = { trackToken: currentAudioToken, playbackGeneration: AppState.playerState.playbackGeneration };
         if (AppState.playerState.onDemand) expected.elapsed = currentAudio.currentTime;
+        else expected.trackIndex = AppState.playerState.trackIndex;
         window.api.player.recoverAudio(expected).catch(() => {
             if (revision === audioRevision && expected.playbackGeneration === AppState.playerState.playbackGeneration &&
                 AppState.isLoggedIn && AppState.playerState.isPlaying && !AppState.playerState.streamBlocked) stopRecovery();
         });
+    };
+
+    const handleAudioError = () => {
+        const state = AppState.playerState;
+        if (!currentAudio.getAttribute('src') || !currentAudio.error || currentAudio.error.code === 1 ||
+            failedAudioRevision === audioRevision || state.streamBlocked || !AppState.isLoggedIn ||
+            !state.isPlaying || state.stationLoading) return;
+
+        console.error('[UI] Audio element error:', currentAudio.error);
+        cancelRecovery();
+        failedAudioRevision = audioRevision;
+        consecutiveErrors++;
+
+        // Try two queued alternatives on radio. Only one fresh playlist
+        // is automatic until audio succeeds.
+        if (state.onDemand || consecutiveErrors >= 3) {
+            if (freshPlaylistTried) stopRecovery();
+            else requestFreshPlaylist();
+            return;
+        }
+
+        const revision = audioRevision;
+        const expected = { trackToken: currentAudioToken, playbackGeneration: state.playbackGeneration,
+            trackIndex: state.trackIndex };
+        const stillFailed = () => {
+            const latest = AppState.playerState;
+            return revision === audioRevision && expected.playbackGeneration === latest.playbackGeneration &&
+                AppState.isLoggedIn && latest.isPlaying && !latest.streamBlocked && !latest.stationLoading && currentAudio.error;
+        };
+        recoveryTimer = setTimeout(async () => {
+            recoveryTimer = null;
+            if (!stillFailed()) return;
+            // A failed queue lookup can leave the broken source selected.
+            // Preserve the queue and refresh radio once.
+            const result = await window.api.player.next({ ...expected, audioRecovery: true }).catch(() => ({ success: false }));
+            if (result?.success !== false || !stillFailed()) return;
+            if (freshPlaylistTried) stopRecovery();
+            else requestFreshPlaylist();
+        }, 2000);
     };
 
     // Player state updates
@@ -5388,9 +5711,10 @@ function initAPIListeners() {
             failedAudioRevision = null;
         }
         const previous = AppState.playerState;
-        if (previous.shuffleMix && state.shuffleMix && previous.shuffleMix.tuneMode !== state.shuffleMix.tuneMode) {
-            // A mode edit leaves this song playing. Release only the detached
-            // audio and allow timeupdate to prepare the same station again.
+        if (state.resetMixPreload || (previous.shuffleMix && state.shuffleMix &&
+            previous.shuffleMix.tuneMode !== state.shuffleMix.tuneMode)) {
+            // A new mode or next station invalidates only the detached audio.
+            // Let the next timeupdate prepare again without pausing this song.
             discardPreparedAudio();
             preparation = null;
             dismissMixToast();
@@ -5405,6 +5729,7 @@ function initAPIListeners() {
                 (!window.visualizer?.audioContext || window.visualizer.adoptAudio?.(audio))) warmed = audio;
             else cancel();
         } else if (replayBuffer && (state.streamBlocked || state.stationLoading || state.pausePlayback ||
+            (state.trackIndex !== undefined && state.trackIndex !== previous.trackIndex) ||
             (state.trackToken !== undefined && state.trackToken !== previous.trackToken))) replayBuffer.cancel();
         if (warmed) {
             const old = currentAudio;
@@ -5438,6 +5763,15 @@ function initAPIListeners() {
                     if (!currentAudio.seeking) window.visualizer?.finishNormalizationSeek?.();
                 };
                 listen('seeked', finishNormalizationSeek);
+                // Seeking back outside the final window creates a new ending.
+                // Keep the current audio buffer and reset only its retry limit.
+                listen('seeked', () => {
+                    if (!preparation || currentTrackDuration() - currentAudio.currentTime <= 20) return;
+                    preparation.recovery = false;
+                    // A final read or download may still be in flight. Treat
+                    // it as an early attempt for the new ending if it stalls.
+                    if (preparation.remaining <= 20 && !preparation.buffered) preparation.rewound = true;
+                });
                 // A source refresh can cancel a seek and resume without a seeked event.
                 listen('playing', finishNormalizationSeek);
 
@@ -5510,46 +5844,7 @@ function initAPIListeners() {
                     nextPlayerTrack(true);
                 });
 
-                listen('error', () => {
-                    console.error('[UI] Audio element error:', currentAudio.error);
-
-                    // Don't auto-skip if the source was intentionally cleared
-                    if (!currentAudio.getAttribute('src') || !currentAudio.error || currentAudio.error.code === 1 ||
-                        failedAudioRevision === audioRevision || AppState.playerState.streamBlocked ||
-                        !AppState.isLoggedIn || !AppState.playerState.isPlaying || AppState.playerState.stationLoading) {
-                        console.log('[UI] Ignoring audio error: source is intentionally empty.');
-                        return;
-                    }
-
-                    failedAudioRevision = audioRevision;
-                    consecutiveErrors++;
-                    if (AppState.playerState.onDemand) {
-                        if (freshPlaylistTried) stopRecovery();
-                        else requestFreshPlaylist();
-                        return;
-                    }
-
-                    // Try two queued alternatives, then replace the stale queue.
-                    // Only one fresh playlist is automatic until audio succeeds.
-                    if (consecutiveErrors >= 3) {
-                        if (!freshPlaylistTried) requestFreshPlaylist();
-                        else stopRecovery();
-                        return;
-                    }
-
-                    // Only auto-skip if we are actually logged in and trying to play
-                    if (AppState.isLoggedIn && AppState.playerState.isPlaying) {
-                        const revision = audioRevision;
-                        const expected = { trackToken: currentAudioToken, playbackGeneration: AppState.playerState.playbackGeneration };
-                        recoveryTimer = setTimeout(() => {
-                            recoveryTimer = null;
-                            if (revision === audioRevision && expected.playbackGeneration === AppState.playerState.playbackGeneration &&
-                                AppState.isLoggedIn && AppState.playerState.isPlaying && !AppState.playerState.streamBlocked && currentAudio.error) {
-                                window.api.player.next(expected);
-                            }
-                        }, 2000);
-                    }
-                });
+                listen('error', handleAudioError);
                 // Sync the play/pause icon whenever the audio element's state changes
                 // (covers OS media keys, headphone buttons, etc.)
                 listen('play', () => {
@@ -5561,7 +5856,8 @@ function initAPIListeners() {
                 listen('pause', () => {
                     // Ignore pause events if the track just ended (the 'ended' handler takes over)
                     if (currentAudio.ended || !currentAudio.paused || currentAudio.error || !currentAudio.getAttribute('src')) return;
-                    if (!AppState.playerState.isPlaying && AppState.playerState.stationLoading) return;
+                    // Don't echo a pause already applied by the main process.
+                    if (!AppState.playerState.isPlaying) return;
                     discardPreparedAudio();
                     preparation = null;
                     catalogStarted = false;
@@ -5571,6 +5867,12 @@ function initAPIListeners() {
                     window.api.player.pause(catalogPosition());
                 });
                 listen('playing', playbackSucceeded);
+                for (const event of ['waiting', 'stalled', 'seeked']) {
+                    listen(event, () => {
+                        if (shufflePlayback && !currentAudio.paused && !currentAudio.ended && !currentAudio.error &&
+                            currentAudio.readyState < 3) watchShufflePlayback();
+                    });
+                }
 
                 // Register OS media key handlers (skip, replay, play, pause)
                 if ('mediaSession' in navigator) {
@@ -5597,6 +5899,7 @@ function initAPIListeners() {
                 console.log('[UI] Loading new audio source');
                 audioRevision++;
                 cancelRecovery();
+                shufflePlayback = state.preloadTransition ? { retried: false, stalledAt: null } : null;
                 currentAudioToken = state.trackToken;
                 currentAudioGeneration = state.playbackGeneration;
                 discordHasPlayed = discordAudioPlaying = false;
@@ -5637,12 +5940,18 @@ function initAPIListeners() {
                     // retried. An approved user resume explicitly retries fresh URLs.
                     if (currentAudio.error) requestFreshPlaylist();
                     else void playAudio();
+                } else if (previous.stationModes?.changing && state.stationModes?.changing === false &&
+                    state.isPlaying && currentAudio.error && failedAudioRevision !== audioRevision) {
+                    // Tuning invalidated the old error timer but kept this
+                    // failed element. Resume recovery for the same recording.
+                    handleAudioError();
                 }
                 if (discordHasPlayed) reportDiscordPlayback();
             }
         } else if (state.audioURL === null && currentAudio) {
             // Clear audio if specifically set to null
             audioRevision++;
+            shufflePlayback = null;
             currentAudioToken = null;
             currentAudioGeneration = null;
             discordHasPlayed = discordAudioPlaying = false;
@@ -5694,14 +6003,7 @@ function initAPIListeners() {
             if (document.querySelector('#home-recent, #radio-home')) updateHomeGrids();
             else renderHomePage();
         } else if (AppState.currentPage === 'library') {
-            const focused = document.activeElement;
-            renderPage('library');
-            // A collection update can arrive after a removal restores filter focus.
-            if (focused?.id === 'library-filter') {
-                const filter = document.getElementById('library-filter');
-                filter.focus({ preventScroll: true });
-                filter.setSelectionRange(focused.selectionStart, focused.selectionEnd, focused.selectionDirection);
-            }
+            renderLibraryPage();
         }
     });
 
@@ -5716,11 +6018,19 @@ function initAPIListeners() {
     });
 
     // Login status updates
+    const warning = document.getElementById('profile-warning');
+    const profileMessage = warning?.querySelector?.('p');
+    const loginWarning = profileMessage?.textContent;
     window.api.onLoginStatus((status) => {
         dismissMixToast();
         mixRequest++;
+        pendingMixSave = null;
         document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
         AppState.isLoggedIn = status.isLoggedIn;
+        AppState.signOutUnsaved = !!status.signOutUnsaved;
+        AppState.profileDamaged = !!status.profileDamaged;
+        if (profileMessage) profileMessage.textContent = loginWarning;
+        if (warning) warning.hidden = !status.profileUnsaved;
         AppState.premium = !!(status.isLoggedIn && status.premium);
         AppState.appVersion = status.appVersion;
         document.querySelector('#settings-confirm[open]')?.close();
@@ -5822,6 +6132,10 @@ function initAPIListeners() {
 
     window.api.onError((data) => {
         console.error('[UI] Error from main:', data.message);
+        if (data.preferenceUnsaved && AppState.isLoggedIn && warning?.hidden && profileMessage) {
+            profileMessage.textContent = 'Panedora couldn’t save your settings. Restarting may restore the previous settings.';
+            warning.hidden = false;
+        }
         showErrorToast(data.message);
     });
 }
@@ -5895,6 +6209,7 @@ async function init() {
     try {
         theme = loadSavedTheme();
         loadSavedColorblindMode();
+        loadSavedLyricsStyle();
         effect = loadSavedEffect();
     } finally {
         window.api.diagnostics?.reportAppearance({ theme, effect });
@@ -5929,11 +6244,11 @@ window.RadioHome = (() => {
     let defaultLayout = 'classic';
     let previewing = false;
     const savedLayout = () => {
-        const layout = localStorage.getItem(layoutKey);
+        const layout = readAppearanceSetting(layoutKey);
         return layout === 'classic' || layout === 'radio' ? layout : defaultLayout;
     };
     const enabled = () => previewing || savedLayout() === 'radio';
-    const showRecent = () => localStorage.getItem(recentKey) !== 'off';
+    const showRecent = () => readAppearanceSetting(recentKey) !== 'off';
     const idOf = station => String(station.stationId ?? station.id);
     const paths = {
         signal: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
@@ -6006,18 +6321,18 @@ window.RadioHome = (() => {
         const layout = savedLayout();
         row.hidden = layout !== 'radio' || !premium;
         const setLayout = bindThemedPicker(picker, layout, value => {
-            localStorage.setItem(layoutKey, value);
+            saveAppearanceSetting(layoutKey, value);
             if (previewing && value === 'radio') acknowledgeWhatsNew();
             finishPreview();
             row.hidden = value !== 'radio' || !premium;
             onChange?.();
         }, positionSettingsMenus);
         const recent = row.querySelector('input');
-        recent.onchange = () => localStorage.setItem(recentKey, recent.checked ? 'on' : 'off');
+        recent.onchange = () => saveAppearanceSetting(recentKey, recent.checked ? 'on' : 'off');
         return () => {
             finishPreview();
-            localStorage.removeItem(layoutKey);
-            localStorage.removeItem(recentKey);
+            saveAppearanceSetting(layoutKey, null);
+            saveAppearanceSetting(recentKey, null);
             setLayout(defaultLayout);
             row.hidden = defaultLayout !== 'radio' || !premium;
             recent.checked = true;
@@ -6046,8 +6361,14 @@ window.RadioHome = (() => {
         }
         button.onclick = event => {
             event.stopPropagation();
-            pins = pins.includes(id) ? pins.filter(item => item !== id) : [id, ...pins];
-            localStorage.setItem(pinKey, JSON.stringify(pins));
+            const next = pins.includes(id) ? pins.filter(item => item !== id) : [id, ...pins];
+            try {
+                localStorage.setItem(pinKey, JSON.stringify(next));
+            } catch {
+                showErrorToast('Could not save your station pins. Try again.');
+                return;
+            }
+            pins = next;
             update();
             onChange(event);
         };
@@ -6148,7 +6469,7 @@ window.RadioHome = (() => {
         const home = document.getElementById('radio-home');
         const keep = home.querySelector('#use-new-home');
         if (keep) keep.onclick = () => {
-            localStorage.setItem(layoutKey, 'radio');
+            saveAppearanceSetting(layoutKey, 'radio');
             previewing = false;
             keep.closest('.home-preview-actions').remove();
             home.querySelector('.radio-all').focus({ preventScroll: true });
@@ -6333,7 +6654,7 @@ window.RadioHome = (() => {
                 s.canShuffleStation !== false).map(idOf));
             const ids = (preset?.ids || settings.ids || []).filter(id => available.has(id));
             const saved = await window.api.content.saveMix({
-                mode: preset ? 'custom' : 'pandora', ids,
+                selectOnly: true, mode: preset ? 'custom' : 'pandora', ids,
                 presets, activePreset: preset?.name || null, tuneMode: preset?.tuneMode,
                 ...(preset?.smart ? { smart: preset.smart } : {})
             }).catch(() => false);
@@ -6341,7 +6662,8 @@ window.RadioHome = (() => {
             if (!saved) {
                 reset(key);
                 showErrorToast('Could not switch mixes. Check the stations in Edit mix.');
-            } else await refreshMix();
+            }
+            await refreshMix();
             home.savingMix = false;
             for (const button of home.querySelectorAll('.radio-edit, .radio-play-mix, .radio-mix-picker .station-mode-select')) {
                 button.disabled = !AppState.stations.length;
@@ -6506,7 +6828,7 @@ window.RadioHome = (() => {
         home.querySelector('.radio-edit').disabled = !stations.length || !!home.savingMix;
         if (!home.mix) return;
         const same = isPlayingMix(home.mix, state);
-        const { lastShuffle, ...pickerSettings } = home.mix;
+        const { lastShuffle, returnMix, ...pickerSettings } = home.mix;
         const mixKey = JSON.stringify([pickerSettings, same, stations.length,
             stations.find(isShuffleCollectionStation)?.shuffleStationIds]);
         if (home.mixKey !== mixKey || home.collection !== AppState.stations) {

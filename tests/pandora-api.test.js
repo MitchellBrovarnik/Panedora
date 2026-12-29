@@ -48,6 +48,20 @@ function stationPage(start, count, totalStations) {
     return { status: 200, body: { stations, totalStations } };
 }
 
+test('cancelling one outgoing pause report also cancels its fetch and ignores late success', async () => {
+    const delayed = Promise.withResolvers();
+    const { api, calls } = setup([() => delayed.promise, { status: 200, body: {} }]);
+    const controller = new AbortController();
+    const pending = api.playbackPaused('station', 'first', controller.signal);
+    await new Promise(resolve => setImmediate(resolve));
+    controller.abort();
+    delayed.resolve({ status: 200, body: {} });
+    assert.equal(calls[0].signal.aborted, true);
+    assert.equal(await pending, false);
+    assert.equal(await api.playbackPaused('station', 'second'), true);
+    assert.equal(calls[1].signal.aborted, false);
+});
+
 test('station collections continue past 250 in order and stop at the reported total', async () => {
     for (const count of [0, 249, 250, 251, 264, 500, 501]) {
         const pages = [];
@@ -321,6 +335,17 @@ test('unoffered, unavailable and unconfirmed modes cannot succeed through a dire
         const { api } = setup([{ status: 200, body: modeResponse() }, { status: 200, body: revoked }]);
         assert.equal((await api.setStationMode('station-1', 1091989)).success, false);
     }
+});
+
+test('logout clears the live session and reports whether the saved login was removed', async () => {
+    const { api, config } = setup([premium()]);
+    await api.login('test@example.invalid', 'test-password');
+    config.clearAll = () => false;
+    assert.equal(api.logout(), false);
+    assert.equal(api.isAuthenticated(), false);
+    assert.equal(api.hasPremiumAccess(), false);
+    config.clearAll = () => true;
+    assert.equal(api.logout(), true);
 });
 
 test('Premium proof is cleared when logging out or restoring a saved token', async () => {

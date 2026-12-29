@@ -193,10 +193,29 @@ test('classic controls drive the same actions as the footer controls', async t =
     assert.deepEqual(footerClicks, ['prev-btn', 'play-pause-btn', 'next-btn']);
     s.node('classic-thumb-up').click(); await tick();
     s.node('classic-thumb-down').click(); await tick();
-    assert.deepEqual(s.calls.filter(c => c[0] === 'up' || c[0] === 'down'), [['up', undefined], ['down', undefined]],
-        'Thumbs act on the playing song');
+    assert.deepEqual(s.calls.filter(c => c[0] === 'up' || c[0] === 'down'), [['up', 'now'], ['down', 'now']],
+        'Thumbs target the song shown at the time of the click');
     s.node('classic-expand').click();
     assert.deepEqual(s.calls.at(-1), ['toggleMini']);
+});
+
+test('thumbs at a natural end cannot be applied to the incoming song', async t => {
+    const s = setup(t);
+    for (const [button, action] of [['heart-btn', 'thumbUp'], ['classic-thumb-down', 'thumbDown']]) {
+        s.ui.update({ ...playing, feedback: null });
+        if (button.startsWith('classic')) s.enter();
+        const rated = [];
+        // The player has already advanced, but this window still shows the old song.
+        s.api.player[action] = async (token = 'incoming') => {
+            rated.push(token);
+            return { success: true };
+        };
+        s.node(button).click();
+        s.ui.update({ trackToken: 'incoming', track: 'New song', feedback: null });
+        await tick();
+        assert.deepEqual(rated, ['now']);
+        assert.equal(s.ui.state.playerState.feedback, null);
+    }
 });
 
 test('the chevron opens a Recently Played list with the full player\u2019s rows and thumbs', async t => {
