@@ -816,10 +816,11 @@ async function resumePlayer({ replayStation = false } = {}) {
                 sendToUI('UI:ERROR', { message: result.error });
                 return result;
             }
-            // Play retries the interrupted transition. Only an explicit
-            // Replay reloads the ended song for another full play.
-            if (ended) {
-                if (pendingTrackEnd() !== ended || operation.selectionRevision !== selectionRevision) {
+            // A quick Play can reach us before the paused element's final
+            // 'ended' event. Recheck the same entry after resume approval.
+            const pendingEnd = pendingTrackEnd();
+            if (ended || pendingEnd) {
+                if ((ended && pendingEnd !== ended) || operation.selectionRevision !== selectionRevision) {
                     return { success: false };
                 }
                 if (replayStation) {
@@ -828,6 +829,7 @@ async function resumePlayer({ replayStation = false } = {}) {
                     sendPlayerState({ ...getCurrentState(), reloadAudio: true });
                     return { success: true };
                 }
+                if (canAdvanceQueue()) return { success: await playQueued(songQueue[0]) };
                 await skipTrack();
                 return { success: !isPaused && !streamReclaimed };
             }
@@ -2542,7 +2544,13 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
     if (playbackBlocked()) return { success: false };
     switch (action) {
         case 'next':
-            if (value?.natural && isPaused) return getCurrentState();
+            if (value?.natural && isPaused) {
+                // The OS or player button can pause before Chromium delivers
+                // 'ended'. Stay paused, but let Play continue past this entry.
+                if (!stationLoading && !streamReclaimed && !catalogSession?.finished && !pendingTrackEnd() &&
+                    value.trackToken && matchesCurrentTrack(value)) pauseAtTrackEnd(value);
+                return getCurrentState();
+            }
             // Tuning bumps the generation before the renderer learns of it.
             // Keep the old element's end only while that exact entry remains.
             if (value?.natural && tuningSource?.index === currentTrackIndex &&

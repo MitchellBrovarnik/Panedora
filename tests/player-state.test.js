@@ -859,6 +859,42 @@ test('Pause at a natural mix ending cancels delayed radio creation, station refr
     }
 });
 
+test('Pause just before the end event holds the finished song until Play advances once', async () => {
+    for (const source of ['mix', 'fast mix', 'queue', 'fast queue', 'album']) {
+        const s = catalogPlayer({
+            getLocalMix: () => ({ mode: 'custom', ids: ['station-1', 'station-2'], smart: { preload: true } })
+        });
+        if (source === 'album') await s.select('album:AL:1');
+        else await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        if (source.endsWith('queue')) editQueue(s, 'add', 'TR:33');
+        const before = s.getCurrentState();
+        const ending = { ...s.position(180), trackIndex: before.trackIndex, natural: true };
+        await s.command('pause', s.position(180));
+        await s.command('next', { ...ending, playbackGeneration: before.playbackGeneration - 1 });
+        assert.equal(s.getCurrentState().trackEnded, false, 'ignore the late event from a previous source');
+        const approval = Promise.withResolvers();
+        s.api.playbackResumed = () => approval.promise;
+        const earlyPlay = source.startsWith('fast') && s.command('play');
+        await s.command('next', ending);
+        await s.command('next', ending);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().trackEnded, true);
+        assert.equal(s.getCurrentState().trackToken, before.trackToken);
+        approval.resolve({ success: true });
+        await (earlyPlay || s.command('play'));
+        const after = s.getCurrentState();
+        assert.equal(after.isPlaying, true, source);
+        if (source.endsWith('queue')) assert.equal(after.trackToken, 'TR:33');
+        else if (source === 'album') {
+            assert.equal(after.trackToken, 'TR:22');
+            assert.deepEqual(s.calls.filter(([event]) => event === 'ended'), [['ended', 'TR:21', 180]]);
+        } else {
+            assert.notEqual(after.stationId, before.stationId);
+            assert.equal(s.started.length, 2);
+        }
+    }
+});
+
 test('a cancelled station lookup cannot hold up the next natural ending after Pause and Play', async () => {
     const s = catalogPlayer();
     s.seed([track(0, 'one'), track(0, 'two')]);
