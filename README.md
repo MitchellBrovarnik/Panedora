@@ -68,6 +68,10 @@ On New Home, **Jump back in** shows up to eight of your newest pins (six in smal
 
 On the Shuffle Stations card, choose **Edit mix** to save named mixes on this computer. Pick the stations and a listening mode for each mix. If a station doesn’t offer that mode, it plays in My Station until the mode returns. **Pandora Shuffle** still uses the selection saved with Pandora.
 
+Each saved mix remembers its own shuffled order on this computer. Switch mixes or quit halfway through a song and you’ll return to the unfinished station. Pandora may play a different song. Finishing a song, skipping it or giving it a thumbs-down advances the round. Preloading a station leaves its turn available. After every station has had a turn, Panedora shuffles again.
+
+Open **Edit mix → Round progress** to see how many stations you’ve finished. To start over, choose **Restart round**, confirm, then **Save and play**. **Save** alone leaves playback running and restarts the round the next time you open that mix. Turn off **Remember progress** and save to shuffle from scratch each time.
+
 **Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. Experimental preloading can speed up transitions, but it may use extra data and isn’t required for either preference. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
 
 On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available for the first 10 seconds if Pandora allows the preceding song to be replayed. It then switches to **Replay**. To go back later, restart the current song with **Replay**, wait 1.5 seconds, then select **Previous track**.

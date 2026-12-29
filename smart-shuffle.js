@@ -123,4 +123,55 @@ class RecentSongs {
     }
 }
 
-module.exports = { validOptions, options, isSong, recordingId, RecentSongs };
+// Only station IDs belong in a saved round. The first remaining turn is the
+// unfinished station, even if audio for the following station is already ready.
+// Keep the live player's stacks independent from the stored copy.
+function captureRound(mix, members, finished = false) {
+    const remaining = mix.bag.filter(id => members.has(id)).reverse();
+    if (!finished && members.has(mix.currentId)) remaining.unshift(mix.currentId);
+    const pending = new Set(remaining);
+    return {
+        name: mix.name,
+        completed: [...members].filter(id => !pending.has(id)),
+        remaining,
+        recent: mix.recentIds.slice(finished ? 0 : 1).filter(id => members.has(id)),
+        ...(mix.nextBag && { next: mix.nextBag.slice() })
+    };
+}
+
+// Existing members keep their relative order. Drop removed stations and
+// insert new ones randomly after the unfinished station. Never trust a
+// saved preview after a membership change.
+function reconcileRound(round, ids) {
+    if (!round || !Array.isArray(round.completed) || !Array.isArray(round.remaining) ||
+        !Array.isArray(round.recent)) return null;
+    const known = new Set([...round.completed, ...round.remaining]);
+    if (!known.size || known.size !== round.completed.length + round.remaining.length ||
+        round.recent.some(id => !known.has(id))) return null;
+    const members = new Set(ids);
+    const completed = round.completed.filter(id => members.has(id));
+    const remaining = round.remaining.filter(id => members.has(id));
+    if (!completed.length && !remaining.length) return null;
+    const first = members.has(round.remaining[0]) ? 1 : 0;
+    for (const id of members) {
+        if (!known.has(id)) {
+            const index = first + Math.floor(Math.random() * (remaining.length + 1 - first));
+            remaining.splice(index, 0, id);
+        }
+    }
+    const gap = Math.floor(members.size / 2);
+    const recent = round.recent.filter(id => members.has(id)).slice(0, gap);
+    // As in syncMixRounds, a missing first draw of a new round never
+    // separated the following station from the last station we played.
+    if (!first && remaining.length > 1 && remaining[0] === recent[0]) {
+        const repeat = remaining.shift();
+        remaining.splice(gap, 0, repeat);
+    }
+    const next = round.next;
+    const keepPreview = Array.isArray(next) && known.size === members.size &&
+        next.length === members.size && new Set(next).size === members.size &&
+        next.every(id => members.has(id) && known.has(id));
+    return { name: round.name, completed, remaining, recent, ...(keepPreview && { next }) };
+}
+
+module.exports = { validOptions, options, isSong, recordingId, RecentSongs, captureRound, reconcileRound };

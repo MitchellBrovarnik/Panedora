@@ -1693,7 +1693,16 @@ async function editLocalMix(fresh = false) {
           <button type="button" id="mix-import">Copy sample mix</button></div>
           <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
           <div class="mix-options"></div>
-          <details class="mix-smart">
+          <details class="mix-round" name="mix-tools">
+            <summary>Round progress <span><progress aria-hidden="true" hidden></progress><span id="mix-round-count"></span></span></summary>
+            <div class="mix-round-controls">
+              <label><input type="checkbox" id="mix-remember" aria-describedby="mix-round-help">Remember progress</label>
+              <button type="button" id="mix-keep" hidden>Keep round</button>
+              <button type="button" id="mix-restart" hidden>Restart round</button>
+            </div>
+            <div id="mix-round-help" aria-live="polite"></div>
+          </details>
+          <details class="mix-smart" name="mix-tools">
             <summary>Smarter Shuffle <span></span></summary>
             ${smartChoice('mix-recent', 'Avoid recent repeats', historyScope,
                 'Prioritizes songs you haven’t heard in the last 12 hours.')}
@@ -1798,6 +1807,53 @@ async function editLocalMix(fresh = false) {
     const editable = new Set(editableIds);
     const checkedIds = () => boxes.filter(box => box.checked).map(box => box.value);
     const picker = find('.mix-presets select'), name = find('.mix-presets input');
+    const round = find('.mix-round'), remember = find('#mix-remember');
+    const restart = find('#mix-restart'), keep = find('#mix-keep');
+    round.hidden = smart.hidden;
+    let progress, restartChoice;
+    function showRound() {
+        if (round.hidden) return;
+        const confirming = restartChoice === 'confirm';
+        const reset = restartChoice === 'reset';
+        const station = progress && AppState.stations.find(item => item.stationId === progress.stationId);
+        const meter = round.querySelector('progress');
+        meter.hidden = !progress || reset;
+        if (!meter.hidden) {
+            meter.max = progress.total;
+            meter.value = progress.completed;
+        }
+        find('#mix-round-count').textContent = reset ? 'Restart on save' :
+            progress ? progress.completed + ' of ' + progress.total + ' completed' : remember.checked ? 'New round' : 'Off';
+        keep.hidden = !confirming;
+        restart.hidden = !progress || !remember.checked;
+        restart.textContent = reset ? 'Undo restart' : confirming ? 'Confirm restart' : 'Restart round';
+        find('#mix-round-help').textContent = !remember.checked
+            ? 'Each start shuffles the stations again. Saving clears any saved progress.'
+            : confirming ? 'Start a new round next time you play this mix?'
+            : reset ? 'Save to restart next time, or choose Save and play to restart now.'
+            : station ? 'Current station · ' + station.name + '. The song may change when you resume.'
+            : 'Keep your place in this mix when you switch mixes or close Panedora.';
+    }
+    function selectRound(preset) {
+        progress = preset?.progress;
+        remember.checked = !round.hidden && preset?.rememberProgress !== false;
+        restartChoice = null;
+        showRound();
+    }
+    remember.onchange = () => {
+        restartChoice = null;
+        showRound();
+        updateActions();
+    };
+    restart.onclick = () => {
+        restartChoice = restartChoice === 'reset' ? null : restartChoice === 'confirm' ? 'reset' : 'confirm';
+        showRound();
+    };
+    keep.onclick = () => {
+        restartChoice = null;
+        showRound();
+        restart.focus();
+    };
     const listPresets = () => {
         picker.length = 1;
         for (const preset of presets) picker.add(new Option(preset.name, preset.name));
@@ -1809,11 +1865,13 @@ async function editLocalMix(fresh = false) {
     const initial = presets.find(item => item.name === picker.value) || settings;
     selectTune(initial.tuneMode);
     selectSmart(initial.smart);
+    selectRound(initial);
     picker.onchange = () => {
         const preset = presets.find(item => item.name === picker.value);
         name.value = preset?.name || '';
         selectTune(preset?.tuneMode);
         selectSmart(preset?.smart);
+        selectRound(preset);
         for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
         update();
     };
@@ -1848,6 +1906,7 @@ async function editLocalMix(fresh = false) {
         const members = new Set(ids);
         for (const id of original?.ids || []) if (!editable.has(id)) members.add(id);
         const matches = item => (item.tuneMode || '') === tune.value &&
+            (round.hidden || (item.rememberProgress !== false) === remember.checked) &&
             Object.entries(choices).every(([key, box]) => !!item.smart?.[key] === box.checked) &&
             item.ids.length === members.size && item.ids.every(id => members.has(id));
         // Existing duplicates from older versions must still be playable and removable.
@@ -1932,7 +1991,7 @@ async function editLocalMix(fresh = false) {
     dialog.oncancel = event => { if (saving) event.preventDefault(); };
     function setSaving(value) {
         saving = value;
-        for (const control of dialog.querySelectorAll('input, select, .mix-selection-actions button')) {
+        for (const control of dialog.querySelectorAll('input, select, .mix-selection-actions button, .mix-round button')) {
             control.disabled = value;
         }
         update();
@@ -1943,11 +2002,15 @@ async function editLocalMix(fresh = false) {
         const activePreset = select.value === 'custom' ? name.value.trim() : null;
         const renamedFrom = activePreset && picker.value && picker.value !== activePreset ? picker.value : undefined;
         setSaving(true);
-        const saved = presets.filter(item => item.name !== (renamedFrom || activePreset));
+        // Round snapshots can already be stale. Save preferences and explicit resets only.
+        const saved = presets.filter(item => item.name !== (renamedFrom || activePreset))
+            .map(({ progress, resetRound, ...item }) => item);
         // A station can return to the collection while the editor is open.
         const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
         const options = select.value === 'custom' ? smartOptions() : {};
-        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds });
+        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds,
+            ...(!round.hidden && !remember.checked ? { rememberProgress: false } : {}),
+            ...(restartChoice === 'reset' ? { resetRound: true } : {}) });
         const draft = { mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset, renamedFrom,
             removedPresets: [...removedPresets] };
         const playingName = AppState.playerState.shuffleMix?.name;

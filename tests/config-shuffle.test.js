@@ -5,17 +5,70 @@ const os = require('node:os');
 const path = require('node:path');
 const { loadModule } = require('./test-helpers');
 
-function setup(t) {
+function setup(t, files = fs) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-shuffle-config-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     const electron = {
         app: { getPath: () => directory },
         safeStorage: { isAsyncEncryptionAvailable: async () => false }
     };
-    const reopen = () => loadModule(path.join(__dirname, '..', 'config.js'), { electron });
+    const reopen = () => loadModule(path.join(__dirname, '..', 'config.js'), { electron, fs: files });
     reopen.file = path.join(directory, 'panedora-config.json');
     return reopen;
 }
+
+function roundProfile(completed) {
+    const ids = ['C', 'A', 'B'];
+    return { mode: 'custom', ids, activePreset: 'Travel', presets: [{ name: 'Travel', ids }],
+        rounds: [{ name: 'Travel', completed: ids.slice(0, completed), remaining: ids.slice(completed),
+            recent: ids.slice(0, completed).reverse().slice(0, 1), next: ['A', 'B', 'C'] }] };
+}
+
+test('round writes stay off the handoff, coalesce and flush on quit or account change', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const reopen = setup(t);
+    const cfg = reopen();
+    await cfg.setCredentials('one@example.invalid', 'fixture');
+    assert.equal(cfg.setLocalMix(roundProfile(0), assert.fail), true);
+    cfg.setLocalMix(roundProfile(1), assert.fail);
+    assert.deepEqual(structuredClone(cfg.getLocalMix()), roundProfile(1));
+    assert.equal(reopen().getLocalMix().rounds, undefined);
+    assert.equal(cfg.hasUnsavedProfile(), false);
+    t.mock.timers.tick(150);
+    assert.deepEqual(structuredClone(reopen().getLocalMix()), roundProfile(1));
+    cfg.setLocalMix(roundProfile(2), assert.fail);
+    assert.equal(cfg.flushProfile(), true);
+    assert.deepEqual(structuredClone(reopen().getLocalMix()), roundProfile(2));
+    cfg.setLocalMix(roundProfile(0), assert.fail);
+    cfg.clearAll();
+    await cfg.setCredentials('two@example.invalid', 'fixture');
+    t.mock.timers.tick(150);
+    assert.equal(reopen().getLocalMix().rounds, undefined);
+    await cfg.setCredentials('one@example.invalid', 'fixture');
+    assert.deepEqual(structuredClone(reopen().getLocalMix()), roundProfile(0));
+});
+
+test('a failed round write reports once, keeps progress in memory and retries the latest state', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const files = Object.create(fs);
+    const reopen = setup(t, files);
+    const cfg = reopen();
+    await cfg.setCredentials('one@example.invalid', 'fixture');
+    cfg.setLocalMix(roundProfile(0));
+    let failures = 0;
+    files.renameSync = () => { throw new Error('locked'); };
+    cfg.setLocalMix(roundProfile(1), () => failures++);
+    t.mock.timers.tick(150);
+    assert.equal(failures, 1);
+    assert.equal(cfg.hasUnsavedProfile(), true);
+    assert.deepEqual(structuredClone(cfg.getLocalMix()), roundProfile(1));
+    assert.deepEqual(structuredClone(reopen().getLocalMix()), roundProfile(0));
+    cfg.setLocalMix(roundProfile(2), assert.fail);
+    delete files.renameSync;
+    assert.equal(cfg.flushProfile(), true);
+    assert.equal(cfg.hasUnsavedProfile(), false);
+    assert.deepEqual(structuredClone(reopen().getLocalMix()), roundProfile(2));
+});
 
 test('the installed version survives restart and sign-out without marking an empty profile as an upgrade', async t => {
     const reopen = setup(t);
