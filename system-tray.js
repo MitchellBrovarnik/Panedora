@@ -134,23 +134,37 @@ class SystemTray {
     renderMenu() {
         const state = this.state;
         const label = [state.track, state.artist].filter(Boolean).join(' — ').slice(0,120) || 'Panedora';
-        const enabled = !!state.trackToken && !state.stationLoading && !state.streamBlocked;
+        const available = !state.stationLoading && !state.streamBlocked;
+        const enabled = !!state.trackToken && available;
+        // An empty playlist leaves the station selected so Play can retry it.
+        const canToggle = enabled || (available && !!state.stationId && !state.isPlaying);
+        const canSkip = enabled && (!state.onDemand || !!state.catalogCanSkip);
         const previous = state.albumPlayback
             ? !!(state.catalogCanPrevious && (!state.catalogCanSeek || this.previous))
             : !!(!state.onDemand && state.stationCanPrevious && this.previous);
         const canGoBack = enabled && (previous || (state.canRestart !== false && (!state.onDemand || state.catalogCanSeek)));
-        const key = JSON.stringify([label,state.isPlaying,state.trackToken,state.playbackGeneration,enabled,previous,canGoBack,
-            state.onDemand,state.catalogCanSkip]);
+        const key = JSON.stringify([label,state.isPlaying,state.trackToken,state.playbackGeneration,state.trackIndex,
+            state.stationId,canToggle,canSkip,previous,canGoBack]);
         if (key === this.key) return;
+        // An open native menu can outlive its song. Changing the back button
+        // at ten seconds alone should leave Pause and Next usable.
+        const sameEntry = () => this.tray && !this.state.stationLoading && !this.state.streamBlocked &&
+            this.state.isPlaying === state.isPlaying &&
+            this.state.playbackGeneration === state.playbackGeneration && this.state.stationId === state.stationId &&
+            this.state.trackToken === state.trackToken && this.state.trackIndex === state.trackIndex;
         const menu = this.electron.Menu.buildFromTemplate([
             { label:label.replace(/&/g, '&&'), enabled:false },
             { type:'separator' },
-            { label:state.isPlaying ? 'Pause' : 'Play', enabled, click:() => this.execute('toggle') },
+            { label:state.isPlaying ? 'Pause' : 'Play', enabled:canToggle, click:() => {
+                if (canToggle && sameEntry()) this.execute('toggle');
+            } },
             { label:previous ? 'Previous track' : 'Replay current song', enabled:canGoBack, click:() => {
                 // A native menu may remain open across a track change or the ten-second boundary.
                 if (this.key === key && canGoBack) this.execute('prev');
             } },
-            { label:'Next', enabled:enabled && (!state.onDemand || state.catalogCanSkip), click:() => this.execute('next') },
+            { label:'Next', enabled:canSkip, click:() => {
+                if (canSkip && sameEntry() && (!this.state.onDemand || this.state.catalogCanSkip)) this.execute('next');
+            } },
             { type:'separator' },
             { label:'Show Panedora', click:() => this.show() },
             { label:'Open mini player', enabled:!!state.trackToken, click:() => { this.show(); this.toggleMini(); } },

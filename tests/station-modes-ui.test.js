@@ -3005,6 +3005,25 @@ test('tray switches wait for Windows, show the failed setting and keep local opt
     assert.match(login.parentElement.textContent, /unavailable/);
 });
 
+test('General reset refreshes Start with Windows and reports an unconfirmed reset', async t => {
+    for (const unavailable of [false, true]) {
+        let options = { loginSupported: true, login: false };
+        const { choose, reset, node } = settingsPage(t, { tray: {
+            get: async () => options,
+            set: async (key, value) => (options = { ...options, [key]: value })
+        } });
+        await tick();
+        // The OS can change startup settings while the General tab is open.
+        options = { loginSupported: true, login: !unavailable, loginUnavailable: unavailable };
+        await reset('general');
+        const login = node('tray-options').querySelectorAll('input')[3];
+        assert.equal(options.login, false);
+        assert.equal(login.disabled, unavailable);
+        if (unavailable) assert.match(choose('.error-toast').textContent, /Start with Windows/);
+        else assert.equal(choose('.error-toast'), null);
+    }
+});
+
 test('Settings filters live controls across categories, clears with Escape and supports keyboard navigation', async t => {
     const { window, node, visible, category, type, choose } = settingsPage(t);
     await tick();

@@ -138,6 +138,48 @@ test('custom and native minimize can hide to the tray and the menu restores the 
     assert.equal(tray.tray, null, 'Close to tray has no effect on minimize');
 });
 
+test('tray Play can retry an empty station response without enabling unavailable actions', () => {
+    const { tray, calls } = create({ options: { minimize: true } });
+    const empty = { stationId: 'radio', trackToken: null, playbackGeneration: 7, isPlaying: false };
+    tray.minimize();
+    const play = () => tray.tray.items.find(item => item.label === 'Play');
+    assert.equal(play().enabled, false);
+    for (const disabled of [{ stationLoading: true }, { streamBlocked: true }]) {
+        tray.update({ ...empty, ...disabled });
+        assert.equal(play().enabled, false);
+    }
+    tray.update(empty);
+    assert.equal(play().enabled, true);
+    play().click();
+    assert.deepEqual(calls, ['toggle']);
+    for (const label of ['Next', 'Replay current song', 'Open mini player']) {
+        assert.equal(tray.tray.items.find(item => item.label === label).enabled, false);
+    }
+});
+
+test('a stale tray menu cannot pause a resumed song or skip the next playlist entry', () => {
+    const { tray, calls } = create({ options: { minimize: true } });
+    const state = { stationId: 'radio', playbackGeneration: 2, trackIndex: 0, trackToken: 'same-token',
+        isPlaying: false, stationCanPrevious: true };
+    tray.update(state);
+    tray.minimize();
+    const item = label => tray.tray.items.find(row => row.label === label);
+    const play = item('Play');
+    tray.update({ ...state, isPlaying: true });
+    play.click();
+    assert.deepEqual(calls, [], 'a delayed Play must not become Pause');
+    const next = item('Next'), pause = item('Pause');
+    tray.update({ ...state, isPlaying: true, trackIndex: 1 });
+    next.click();
+    pause.click();
+    assert.deepEqual(calls, [], 'a repeated track token can describe a different playlist entry');
+    const activeNext = item('Next'), activePause = item('Pause');
+    tray.setPrevious(false);
+    activeNext.click();
+    activePause.click();
+    assert.deepEqual(calls, ['next', 'toggle']);
+});
+
 test('tray follows the radio and album Replay/Previous actions and their restrictions', () => {
     const { tray, calls } = create({ options: { minimize: true } });
     const radio = { trackToken: 'station', canRestart: true };

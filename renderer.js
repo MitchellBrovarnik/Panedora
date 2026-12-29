@@ -1981,7 +1981,7 @@ async function bindTrayOptions() {
     if (!container.isConnected) return;
     if (!options) {
         container.textContent = 'Could not load system tray and startup options.';
-        return;
+        return () => showErrorToast('Could not reset system tray and startup options. Reopen Settings and try again.');
     }
     const toggles = new Map();
     const loginHelp = 'Windows startup settings are unavailable. Check Settings → Apps → Startup in Windows.';
@@ -2023,7 +2023,15 @@ async function bindTrayOptions() {
         container.append(row);
     }
     return async () => {
+        // Windows can change its startup switch while Settings remains open.
+        // Refresh it before deciding which options still need to be disabled.
+        const current = await window.api.tray.get().catch(() => null);
+        if (!container.isConnected) return;
+        if (!current) return showErrorToast('Could not reset system tray and startup options. Reopen Settings and try again.');
+        options = current;
+        for (const sync of toggles.values()) sync();
         for (const toggle of toggles.keys()) await turnOffSetting(toggle);
+        if (options.loginUnavailable) showErrorToast('Could not confirm Start with Windows is off. Check Settings → Apps → Startup in Windows.');
     };
 }
 
