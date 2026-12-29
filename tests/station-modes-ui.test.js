@@ -123,6 +123,27 @@ test('a failed sign-out shows a persistent warning and lets the listener retry f
     assert.ok(node('login-form'));
 });
 
+test('unsaved setting changes offer Retry Save without replacing a more urgent login warning', async t => {
+    const { events, node, window, ui } = setup(t);
+    const warning = node('profile-warning');
+    const initial = warning.querySelector('p').textContent;
+    const pending = { preferenceUnsaved: true, message: 'Could not save the volume.' };
+    events.Error(pending);
+    ui.render('settings');
+    assert.equal(warning.hidden, false);
+    assert.match(warning.querySelector('p').textContent, /settings/);
+    window.api.auth = { retrySave: async () => true };
+    node('retry-profile-save').click();
+    await tick();
+    assert.equal(warning.hidden, true);
+    events.LoginStatus({ isLoggedIn: true, profileUnsaved: true });
+    events.Error(pending);
+    assert.equal(warning.querySelector('p').textContent, initial);
+    events.LoginStatus({ isLoggedIn: false });
+    events.Error(pending);
+    assert.equal(warning.hidden, true);
+});
+
 test('profile recovery is explained before login and unsaved sign-ins offer a persistent retry', async t => {
     const { events, node, window, ui } = setup(t);
     events.LoginStatus({ isLoggedIn: false, profileDamaged: true });
@@ -2813,6 +2834,20 @@ test('mix titles stay distinct from the selected preset and render literally in 
         ui.update({ isShuffle: false });
         assert.equal(node('np-source').hidden, layout === 'classic');
     }
+});
+
+test('an import containing only stations added after opening the editor leaves the draft alone', async t => {
+    const { window, choose, node, events } = radioHome(t);
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: ['station-1'] });
+    window.api.content.importMix = async () => ['later'];
+    choose('.radio-edit').click();
+    await tick();
+    events.Collection([{ id: 'station-1', stationId: 'station-1', name: 'First' },
+        { id: 'later', stationId: 'later', name: 'Later' }]);
+    node('mix-import').click();
+    await tick();
+    assert.equal(choose('.mix-options input:checked')?.value, 'station-1');
+    assert.match(choose('#mix-editor [role=status]').textContent, /unchanged/);
 });
 
 test('manual edits cancel pending imports and Save and play submits once', async t => {

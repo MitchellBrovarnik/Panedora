@@ -402,6 +402,29 @@ test('a failed old song cannot auto-skip a new song or apply its late play compl
     assert.equal(s.nextRequests.length, 0);
 });
 
+test('a rejected play without a media error offers Play again only for the same active request', async () => {
+    for (const action of ['rejected', 'new track', 'media error', 'pause']) {
+        const s = setup({ deferPlay: true });
+        s.state({ isPlaying: true });
+        s.audio.paused = true;
+        if (action === 'new track') s.state({ isPlaying: true, trackToken: 'next', playbackGeneration: 2 });
+        if (action === 'media error') {
+            s.audio.error = { code: 2 };
+            s.audio.dispatch('error');
+        }
+        if (action === 'pause') s.state({ isPlaying: false, pausePlayback: true });
+        s.playRequests[0].reject(Object.assign(new Error('Play refused'), { name: 'NotAllowedError' }));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(s.pauseRequests, action === 'rejected' ? 1 : 0, action);
+        assert.equal(s.toasts.length, action === 'rejected' ? 1 : 0, action);
+        if (action === 'rejected') {
+            assert.equal(s.node('play-pause-btn').getAttribute('aria-label'), 'Play');
+            s.state({ isPlaying: true, resumePlayback: true });
+            assert.equal(s.playRequests.length, 2);
+        }
+    }
+});
+
 test('current-song recovery carries its identity and is cancelled by pause or stream loss', () => {
     for (const action of ['recover', 'pause', 'blocked']) {
         const s = setup({ deferPlay: true });
@@ -903,6 +926,34 @@ test('a live shuffle mode change releases the old preload and retries without in
     assert.equal(s.pauseRequests, 0);
 });
 
+test('a collection change replaces the removed station’s preload without restarting the current song', async () => {
+    let attempts = 0;
+    const s = setup({ prepareMix: async () => ({
+        id: ++attempts, audioURL: 'https://fixture.invalid/next-' + attempts, expires: Date.now() + 240000
+    }), mixBuffer() {} });
+    const mix = { smart: { preload: true }, canPreload: true, stationOrder: ['a', 'b', 'c'] };
+    s.state({ isPlaying: true, isShuffle: true, shuffleMix: mix, duration: 180 });
+    const playing = s.audio;
+    const advance = async () => {
+        playing.currentTime += 5;
+        playing.dispatch('timeupdate');
+        await new Promise(resolve => setImmediate(resolve));
+    };
+    await advance();
+    const removed = s.audio;
+    removed.dispatch('loadeddata');
+    s.onState({ shuffleMix: mix });
+    await advance();
+    assert.equal(attempts, 1);
+    s.onState({ shuffleMix: { ...mix, stationOrder: ['a', 'c'] }, resetMixPreload: true });
+    await advance();
+    assert.equal(removed.src, '');
+    assert.match(s.audio.src, /next-2$/);
+    assert.equal(playing.paused, false);
+    assert.equal(playing.currentTime, 15);
+    assert.equal(s.pauseRequests, 0);
+});
+
 test('a failed automatic queue advance refreshes the broken radio source once and honors cancellation', async () => {
     for (const action of ['fail', 'reject', 'pause', 'switch']) {
         const pending = Promise.withResolvers();
@@ -1071,6 +1122,7 @@ test('natural Shuffle endings reuse healthy audio and replace a failed, stalled 
             }
             if (fault === 'second failure') warmed.dispatch('error');
             else warmed.dispatch('loadeddata');
+            await Promise.resolve();
             assert.equal(first.src, '');
         }
         await advance(234);
@@ -1095,6 +1147,87 @@ test('natural Shuffle endings reuse healthy audio and replace a failed, stalled 
         s.onState({ ...next, preparedId: next.id, isPlaying: true, playbackGeneration: 2, stationLoading: false });
         assert.equal(warmed.plays, 1, fault);
         assert.equal(playing.removed, true);
+    }
+});
+
+test('Skip during a refresh adopts the buffer chosen by main even when the acknowledgement is delayed', async () => {
+    for (const chosen of [1, 2]) {
+        let now = 0;
+        const candidates = [];
+        const ack = Promise.withResolvers();
+        const s = setup({ now: () => now, mixBuffer: id => id === 2 ? ack.promise : true,
+            prepareMix: async () => {
+                const id = candidates.length + 1;
+                const candidate = { id, stationId: 'next', trackToken: 'track-' + id,
+                    audioURL: 'https://fixture.invalid/' + id, expires: now + 600000 };
+                candidates.push(candidate);
+                return candidate;
+            } });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 600 });
+        const playing = s.audio;
+        const buffers = [];
+        for (const t of [1, 580]) {
+            now = t * 1000;
+            playing.currentTime = t;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+            buffers.push(s.audio);
+            if (t === 580 && chosen === 1) s.node('next-btn').click();
+            s.audio.dispatch('loadeddata');
+        }
+        if (chosen === 2) s.node('next-btn').click();
+        assert.equal(s.nextRequests.length, 1);
+        s.onState({ playbackGeneration: 2, stationLoading: true, preparingId: chosen, isPlaying: false });
+        s.onState({ ...candidates[chosen - 1], preparedId: chosen, isPlaying: true, playbackGeneration: 2, stationLoading: false });
+        ack.resolve(chosen === 2);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(buffers[chosen - 1].plays, 1);
+        assert.equal(buffers[2 - chosen].src, '');
+        assert.equal(playing.plays, 1);
+    }
+});
+
+test('one final recovery after a ready late buffer is lost to replay, sleep, or media eviction', async () => {
+    for (const reason of ['replay', 'sleep', 'error', 'eviction']) {
+        let now = 0;
+        const requests = [];
+        const s = setup({ now: () => now, mixBuffer: () => true,
+            prepareMix: async request => {
+                requests.push(request.remaining);
+                const id = requests.length;
+                return { id, stationId: 'next', audioURL: 'https://fixture.invalid/' + id,
+                    trackToken: 'track-' + id, expires: now + Math.min(600000, request.remaining * 1000 + 30000) };
+            } });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 600 });
+        const playing = s.audio;
+        const advance = async (time, clock = time) => {
+            now = clock * 1000;
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await advance(1);
+        s.audio.dispatch('loadeddata');
+        await advance(580);
+        s.audio.dispatch('loadeddata');
+        await advance(581);
+        assert.equal(requests.length, 2);
+        let delay = 0;
+        if (reason === 'replay') {
+            playing.currentTime = 0;
+            playing.dispatch('seeked');
+            delay = 581;
+            await advance(2, delay + 2);
+        }
+        if (reason === 'sleep') delay = 100;
+        if (reason === 'error') s.audio.dispatch('error');
+        if (reason === 'eviction') s.audio.readyState = 1;
+        await advance(590, 590 + delay);
+        assert.deepEqual(requests, [599, 20, 10], reason);
+        s.audio.dispatch('loadeddata');
+        s.audio.dispatch('error');
+        await advance(595, 595 + delay);
+        assert.equal(requests.length, 3, 'no polling after another failure');
     }
 });
 

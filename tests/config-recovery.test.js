@@ -24,6 +24,39 @@ function profile(t) {
 const email = 'demo@example.invalid';
 const mix = { mode: 'custom', ids: ['A', 'B'], activePreset: 'Daily', presets: [{ name: 'Daily', ids: ['A', 'B'] }] };
 
+test('failed preference writes keep pending changes retryable without enabling Discord', t => {
+    const { open, file } = profile(t);
+    let locked = false;
+    const config = open({
+        renameSync(source, target) {
+            if (locked && target === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+            fs.renameSync(source, target);
+        }
+    });
+    config.setVolume(27);
+    locked = true;
+    assert.equal(config.setDiscordEnabled(true), false);
+    assert.equal(config.getDiscordEnabled(), false);
+    assert.equal(config.setLegacyMiniplayer(true), false);
+    assert.equal(config.setVolume(38), false);
+    assert.equal(config.getLegacyMiniplayer(), true);
+    assert.equal(open().getLegacyMiniplayer(), false);
+    assert.equal(open().getVolumeSettings().volume, 27);
+    locked = false;
+    assert.equal(config.flushProfile(), true);
+    assert.equal(open().getLegacyMiniplayer(), true);
+    assert.equal(open().getVolumeSettings().volume, 38);
+    assert.equal(open().getDiscordEnabled(), false);
+    assert.equal(config.setDiscordEnabled(true), true);
+    locked = true;
+    assert.equal(config.setDiscordEnabled(false), false);
+    assert.equal(config.getDiscordEnabled(), false, 'stop sharing immediately');
+    assert.equal(config.hasUnsavedProfile(), true);
+    locked = false;
+    assert.equal(config.flushProfile(), true);
+    assert.equal(open().getDiscordEnabled(), false);
+});
+
 test('tray settings recover from a failed startup read even when a toggle is the first successful access', t => {
     const { open, file } = profile(t);
     const saved = { close: true, minimize: false, startHidden: true };

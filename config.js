@@ -211,7 +211,7 @@ function updateConfig(changes) {
 }
 
 function setConfig(key, value) {
-    updateConfig({ [key]: value });
+    return updateConfig({ [key]: value });
 }
 
 function playbackPreferences() {
@@ -413,7 +413,15 @@ module.exports = {
 
     // Optional sharing preference belongs to this installation; default is off.
     getDiscordEnabled: () => getConfig().discordEnabled === true,
-    setDiscordEnabled: enabled => setConfig('discordEnabled', enabled === true),
+    setDiscordEnabled: enabled => {
+        // A failed opt-in must not start sharing or be silently enabled later.
+        // Opting out takes effect immediately even if the profile is locked.
+        if (enabled !== true) return setConfig('discordEnabled', false);
+        const next = { ...getConfig(), discordEnabled: true };
+        if (!writeConfig(next)) return false;
+        configCache = next;
+        return true;
+    },
 
     // Optional native song notifications; only a successful write updates the cache.
     getSongNotificationsEnabled: () => getConfig().songNotificationsEnabled === true,
@@ -443,7 +451,7 @@ module.exports = {
     getVolumeSettings: () => ({ volume: restoredVolume(getConfig().volume) }),
     setVolume: volume => {
         const value = clampVolume(volume);
-        if (value !== null) setConfig('volume', value);
+        return value !== null && setConfig('volume', value);
     },
 
     getKeyboardShortcuts: () => getConfig().keyboardShortcuts,

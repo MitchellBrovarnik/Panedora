@@ -1879,6 +1879,29 @@ test('volume settings IPC only answers the app window and validates its inputs',
     assert.deepEqual(saved, [['volume', 61], ['volume', 0]]);
 });
 
+test('a profile lock reports unsaved settings, blocks new sharing and still stops Discord immediately', () => {
+    const s = setup({
+        setLegacyMiniplayer: () => false, getLegacyMiniplayer: () => true,
+        setVolume: () => false, setDiscordEnabled: () => false
+    });
+    const applied = [];
+    s.seedDiscord({ configured: true, setPlayerState() {}, setEnabled(enabled) {
+        applied.push(enabled);
+        return { enabled };
+    } });
+    const call = (name, value) => s.handlers.get(name)({ sender: s.window.webContents }, value);
+    assert.equal(call('DISCORD:SET_ENABLED', true), null);
+    assert.equal(call('DISCORD:SET_ENABLED', false).enabled, false);
+    assert.deepEqual(applied, [false]);
+    assert.equal(call('SETTINGS:SET_LEGACY_MINIPLAYER', true), true);
+    assert.equal(call('SETTINGS:SAVE_VOLUME', 30), false);
+    const warnings = s.messages.filter(m => m.name === 'UI:ERROR' && m.data.preferenceUnsaved);
+    assert.equal(warnings.length, 3);
+    assert.match(warnings[0].data.message, /Discord/);
+    assert.match(warnings[1].data.message, /miniplayer/);
+    assert.match(warnings[2].data.message, /volume/);
+});
+
 test('legacy miniplayer IPC only answers the app window and accepts only booleans', async () => {
     let stored = false;
     const s = setup({
@@ -2558,6 +2581,110 @@ test('a collection refresh replaces the removed station in the cover preview and
     assert.deepEqual([...s.getCurrentState().shuffleMix.stationOrder], [current, remaining]);
     await s.skipTrack();
     assert.equal(s.getCurrentState().stationId, remaining);
+});
+
+test('a confirmed removal retires a Shuffle preload before a slow, failed or stale collection refresh', async () => {
+    for (const stale of [false, true]) {
+        const ids = ['a', 'b', 'c'];
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids, smart: { preload: true } }), getRememberedShuffle: () => null });
+        const event = { sender: s.window.webContents };
+        const stations = ids.map(stationId => ({ stationId }));
+        s.api.getStations = async () => stations;
+        await s.loadStations();
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const { trackToken, playbackGeneration, shuffleMix } = s.getCurrentState();
+        const [, removed, remaining] = shuffleMix.stationOrder;
+        const prepare = () => s.handlers.get('PLAYER:PREPARE_MIX')(event, { trackToken, playbackGeneration, remaining: 60 });
+        const candidate = await prepare();
+        assert.equal(candidate.stationId, removed);
+        s.handlers.get('PLAYER:MIX_BUFFER')(event, candidate.id, true);
+        await s.loadStations();
+        assert.ok(!s.messages.at(-1).data.resetMixPreload, 'an unchanged refresh keeps the buffer');
+        const refresh = Promise.withResolvers();
+        s.api.removeStation = async () => true;
+        s.api.getStations = () => refresh.promise;
+        const deleting = s.handlers.get('CONTENT:REMOVE_STATION')(event, removed);
+        await tick();
+        assert.equal(s.getCurrentState().shuffleMix.stationOrder[1], remaining);
+        assert.equal(s.messages.at(-1).data.resetMixPreload, true);
+        const next = await prepare();
+        assert.equal(next.stationId, remaining);
+        s.handlers.get('PLAYER:MIX_BUFFER')(event, next.id, true);
+        refresh.resolve(stale ? stations : null);
+        assert.equal(await deleting, true);
+        const collection = s.messages.findLast(m => m.name === 'UI:COLLECTION_DATA').data;
+        assert.equal(collection.some(item => item.id === removed), false);
+        await s.skipTrack();
+        assert.equal(s.messages.at(-1).data.preparedId, next.id);
+        assert.equal(s.getCurrentState().stationId, remaining);
+    }
+});
+
+test('a collection request from before removal cannot restore the last member of an empty mix', async () => {
+    for (const natural of [true, false]) {
+        const s = setup({ getRememberedShuffle: () => null, getLocalMix: () => ({
+            mode: 'custom', ids: ['station-1'], smart: { preload: true }
+        }) });
+        const event = { sender: s.window.webContents };
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const old = Promise.withResolvers();
+        s.api.getStations = () => old.promise;
+        const pending = s.loadStations();
+        s.api.removeStation = async () => true;
+        s.api.getStations = async () => null;
+        assert.equal(await s.handlers.get('CONTENT:REMOVE_STATION')(event, 'station-1'), true);
+        old.resolve([{ stationId: 'station-1' }, { stationId: 'station-2' }]);
+        await pending;
+        const stations = s.messages.findLast(m => m.name === 'UI:COLLECTION_DATA').data;
+        assert.deepEqual(Array.from(stations, station => station.id), ['station-2']);
+        assert.equal(s.getCurrentState().isPlaying, true, 'removal leaves the current song alone');
+        await s.handlers.get('PLAYER:CMD')(event, { action: 'next', value: { ...s.getCurrentState(), natural } });
+        const state = s.messages.findLast(m => m.name === 'UI:PLAYER_STATE').data;
+        assert.equal(state.pausePlayback, true);
+        assert.equal(state.isPlaying, false);
+        assert.equal(s.started.length, 1);
+        assert.match(s.messages.findLast(m => m.name === 'UI:ERROR').data.message, /No stations left/);
+    }
+});
+
+test('changing the following station leaves the current handoff alone', async () => {
+    const ids = ['a', 'b', 'c'];
+    const s = setup({ getLocalMix: () => ({ mode: 'custom', ids, smart: { preload: true } }), getRememberedShuffle: () => null });
+    const event = { sender: s.window.webContents };
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+    await s.loadStations();
+    s.api.getPlaylist = async id => ({ tracks: [track(0, id)] });
+    await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+    const { trackToken, playbackGeneration, shuffleMix } = s.getCurrentState();
+    const candidate = await s.handlers.get('PLAYER:PREPARE_MIX')(event, { trackToken, playbackGeneration, remaining: 30 });
+    s.handlers.get('PLAYER:MIX_BUFFER')(event, candidate.id, true);
+    const pause = Promise.withResolvers();
+    s.api.playbackPaused = () => pause.promise;
+    const skipping = s.skipTrack();
+    ids.splice(ids.indexOf(shuffleMix.stationOrder[2]), 1);
+    await s.loadStations();
+    assert.ok(!s.messages.at(-1).data.resetMixPreload);
+    pause.resolve();
+    await skipping;
+    assert.equal(s.messages.at(-1).data.preparedId, candidate.id);
+});
+
+test('a late station removal cannot clear another account’s recently played list or refresh it', async () => {
+    const forgotten = [];
+    const s = setup({ getRememberedShuffle: () => null, forgetStationRecency: id => forgotten.push(id) });
+    const removal = Promise.withResolvers();
+    s.api.removeStation = () => removal.promise;
+    const pending = s.handlers.get('CONTENT:REMOVE_STATION')({ sender: s.window.webContents }, 'station-1');
+    await s.handlers.get('AUTH:LOGOUT')();
+    let reads = 0;
+    s.api.login = async () => ({ success: true });
+    s.api.getStations = async () => { reads++; return [{ stationId: 'station-1' }]; };
+    await s.handlers.get('AUTH:LOGIN')({}, { username: 'another' });
+    removal.resolve(true);
+    await pending;
+    assert.deepEqual(forgotten, []);
+    assert.equal(reads, 1);
 });
 
 test('mix tuning uses each station’s offer and leaves the original mode intact when opened directly', async () => {
@@ -3806,6 +3933,82 @@ test('clearing a failed queue after the final song follows the after-playback pr
             assert.equal(s.getCurrentState().isPlaying, mode !== 'stop');
             assert.deepEqual(s.calls.filter(([action]) => action === 'ended'), [['ended', 'TR:21', 180]]);
         }
+    }
+});
+
+test('a successful Play now or Search lookup reports a natural ending during selection exactly once', async () => {
+    for (const queued of [true, false]) {
+        const s = catalogPlayer();
+        await s.select('album:AL:1');
+        editQueue(s, 'add', 'TR:33');
+        editQueue(s, 'add', 'TR:44');
+        const lookup = Promise.withResolvers();
+        const { selection } = s.api.catalog;
+        s.api.catalog.selection = () => lookup.promise;
+        const choice = queued ? editQueue(s, 'play', 'TR:44') : s.select('catalog-track:TR:44');
+        const end = s.command('next', { ...s.position(180), natural: true });
+        lookup.resolve(await selection('TR:44'));
+        await Promise.all([choice, end]);
+        assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+        assert.equal(s.getCurrentState().trackToken, 'TR:44');
+        assert.deepEqual(Array.from(s.getCurrentState().queue, row => row.id), ['TR:33']);
+    }
+});
+
+test('Pause and Play during a queue lookup at natural end must not resume the ended source', async () => {
+    for (const radio of [true, false]) {
+        for (const manual of [true, false]) {
+            const s = catalogPlayer();
+            if (radio) s.seed([track(0, 'radio')]);
+            else await s.select('album:AL:1');
+            editQueue(s, 'add', 'TR:33');
+            const lookup = Promise.withResolvers();
+            const { selection } = s.api.catalog;
+            s.api.catalog.selection = () => lookup.promise;
+            const choice = manual && editQueue(s, 'play', 'TR:33');
+            const end = s.command('next', { ...s.position(180), natural: true });
+            await s.command('pause', s.position(180));
+            assert.equal(s.getCurrentState().trackEnded, true);
+            s.api.catalog.selection = selection;
+            await s.command('play');
+            assert.equal(s.getCurrentState().trackToken, 'TR:33');
+            lookup.resolve(await selection('TR:33'));
+            await Promise.all([end, choice]);
+            assert.equal(s.getCurrentState().trackToken, 'TR:33');
+            assert.equal(s.getCurrentState().isPlaying, true);
+            assert.equal(s.getCurrentState().queue.length, 0);
+            if (!radio) assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+        }
+    }
+});
+
+test('a failed choice cannot strand an acknowledged manual album or queued skip', async () => {
+    for (const transport of ['next', 'prev', 'queue']) {
+        const s = catalogPlayer();
+        await s.select('album:AL:1');
+        if (transport === 'prev') await s.command('next', s.position(40));
+        if (transport === 'queue') editQueue(s, 'add', 'TR:33');
+        const response = Promise.withResolvers();
+        const { selection, start, event } = s.api.catalog;
+        s.api.catalog.selection = async id => {
+            if (id === 'TR:66') throw new Error('Unavailable');
+            return selection(id);
+        };
+        const op = transport === 'queue' ? 'start' : 'event';
+        s.api.catalog[op] = async (...args) => {
+            const song = await (op === 'start' ? start : event)(...args);
+            await response.promise;
+            if (!args[op === 'start' ? 2 : 4]()) throw new Error('Superseded');
+            return song;
+        };
+        const skip = s.command(transport === 'prev' ? 'prev' : 'next', s.position(3));
+        await tick();
+        await s.select('catalog-track:TR:66');
+        response.resolve();
+        await skip;
+        assert.equal(s.getCurrentState().trackToken, { next: 'TR:22', prev: 'TR:21', queue: 'TR:33' }[transport]);
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
     }
 });
 
