@@ -778,7 +778,8 @@ async function resumePlayer({ replayStation = false } = {}) {
         await showStreamConflict(currentStation.stationId);
         return { success: !streamReclaimed && !isPaused };
     }
-    if (ended && !replayStation && activeMix && !mixCandidates(activeMix.all ? null : activeMix.ids).length) {
+    const deferred = deferredStationStarts.has(currentPlaylist[currentTrackIndex]);
+    if (activeMix && (deferred || (ended && !replayStation)) && !mixCandidates(activeMix.all ? null : activeMix.ids).length) {
         sendToUI('UI:ERROR', { message:'No stations left in your local mix. Edit Shuffle Stations.' });
         return { success: false };
     }
@@ -851,9 +852,14 @@ async function resumePlayer({ replayStation = false } = {}) {
                 await skipTrack(false, pendingEnd);
                 return { success: !isPaused && !streamReclaimed };
             }
+            // Pause can leave the next station loaded but never started.
+            // A removal during Pause or resume approval retires that turn.
+            if (deferred && activeMix && !eligibleMixStation(activeMix, currentStation.stationId)) {
+                await skipTrack();
+                return { success: !isPaused && !streamReclaimed };
+            }
             isPaused = false;
-            const track = currentPlaylist[currentTrackIndex];
-            if (deferredStationStarts.has(track)) reportStationStart(track);
+            if (deferred) reportStationStart(currentPlaylist[currentTrackIndex]);
             sendPlayerState({ ...getCurrentState(), resumePlayback: true });
             return { success: true };
         } finally {
@@ -1170,11 +1176,11 @@ async function playQueued(item, position = {}, { skipDisliked = false, retryAfte
                 await pendingSelection.promise;
                 if (!sameSource()) return false;
             }
-            // Only repeat a cancelled metadata lookup. Playback commands can
-            // change Pandora's cursor even when the response never arrives.
-            if (!advance.committed && retryAfterChoice && pause === pauseRevision &&
-                songQueue[0] === item && canAdvanceQueue()) {
-                return await playQueued(item, advance.position, { retryAfterChoice: false });
+            // A newer choice unlocks queue edits. Retry the current head once
+            // if only metadata was requested. A playback command could have
+            // moved Pandora's cursor even if the response never arrived.
+            if (!advance.committed && retryAfterChoice && pause === pauseRevision && canAdvanceQueue()) {
+                return await playQueued(songQueue[0], advance.position, { retryAfterChoice: false });
             }
         }
         if (advance.position.natural) {

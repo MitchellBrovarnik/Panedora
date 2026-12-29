@@ -547,6 +547,33 @@ test('automatic Shuffle switches retain the error limit when only the first fram
     assert.equal(s.toasts.length, 1);
 });
 
+test('failed tuning cannot strand a radio error from the previous playback generation', () => {
+    for (const outcome of ['slow', 'fast', 'paused', 'changed', 'during']) {
+        const s = setup();
+        s.state({ isPlaying: true, trackIndex: 1 });
+        const fail = () => {
+            s.audio.error = { code: 2 };
+            s.audio.paused = true;
+            s.audio.dispatch('error');
+        };
+        if (outcome !== 'during') fail();
+        const tuning = { isPlaying: true, trackIndex: 1, playbackGeneration: 2 };
+        s.state({ ...tuning, stationModes: { changing: true } });
+        if (outcome === 'during') fail();
+        if (outcome === 'slow') s.fireTimers();
+        s.state({ ...tuning, stationModes: { changing: false }, isPlaying: outcome !== 'paused',
+            reloadAudio: outcome === 'changed' });
+        s.fireTimers();
+        s.fireTimers();
+        const recover = !['paused', 'changed'].includes(outcome);
+        assert.equal(s.nextRequests.length, Number(recover), outcome);
+        if (recover) {
+            assert.equal(s.nextRequests[0].playbackGeneration, 2);
+            assert.equal(s.nextRequests[0].audioRecovery, true);
+        }
+    }
+});
+
 test('failed cached songs get one fresh playlist, then stop if fresh audio also fails', () => {
     const s = setup({ deferPlay: true });
     for (let i = 1; i <= 6; i++) {
@@ -1170,6 +1197,43 @@ test('a stalled Shuffle start retries the same audio once and never advances ano
     }
 });
 
+test('a late Shuffle start can still stall after the initial timeout', async () => {
+    for (const outcome of ['waiting', 'stalled', 'recovered', 'pause', 'switch', 'seeked']) {
+        const s = setup();
+        s.state({ isPlaying: true, preloadTransition: true });
+        const audio = s.audio;
+        const lateStart = async () => {
+            await Promise.resolve();
+            audio.readyState = 3;
+            audio.currentTime = 0.25;
+            audio.dispatch('playing');
+            s.fireTimers();
+            assert.equal(audio.paused, false, 'allow a healthy late start');
+            audio.readyState = 2;
+            const event = ['stalled', 'seeked'].includes(outcome) ? outcome : 'waiting';
+            audio.dispatch(event);
+            audio.dispatch(event);
+        };
+        await lateStart();
+        assert.equal(audio.plays, 1);
+        if (outcome === 'pause') audio.pause();
+        if (outcome === 'switch') s.state({ isPlaying: true, trackToken: 'other', playbackGeneration: 2 });
+        if (outcome === 'recovered') {
+            audio.currentTime = 1;
+            audio.dispatch('timeupdate');
+        }
+        s.fireTimers();
+        const retry = ['waiting', 'stalled', 'seeked'].includes(outcome);
+        assert.equal(audio.plays, 1 + Number(retry || outcome === 'switch'), outcome);
+        if (retry) await lateStart();
+        s.fireTimers();
+        assert.equal(audio.plays, 1 + Number(retry || outcome === 'switch'));
+        assert.equal(audio.paused, retry || outcome === 'pause');
+        assert.equal(s.pauseRequests, Number(audio.paused));
+        assert.equal(s.nextRequests.length, 0);
+    }
+});
+
 test('natural Shuffle endings keep playable audio when a late replacement request fails', async () => {
     for (const [duration, stall] of [[240, 11], [240, 14], [597, 0]]) {
         let now = 0;
@@ -1495,6 +1559,51 @@ test('a failed refresh can recover once if the original preload is lost before t
         assert.equal(requests.length, 3);
         assert.equal(playing.paused, false);
         assert.equal(s.nextRequests.length, 0);
+    }
+});
+
+test('rewinding past the refresh window lets an aging original buffer be replaced at the new ending', async () => {
+    for (const failure of ['response', 'audio', 'pending', 'stalled']) {
+        let now = 0;
+        const requests = [];
+        const delayed = Promise.withResolvers();
+        const s = setup({ now: () => now, mixBuffer: () => true, prepareMix: async request => {
+            const id = requests.push(request);
+            if (id === 2 && failure === 'pending') return delayed.promise;
+            if (id === 2 && failure === 'response') return null;
+            return { id, stationId: 'next', trackToken: 'track-' + id, audioURL: 'https://fixture.invalid/' + id,
+                expires: now + request.remaining * 1000 + 45000 };
+        } });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 240 });
+        const playing = s.audio;
+        const step = async (time, clock) => {
+            now = clock * 1000;
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await step(1, 1);
+        const original = s.audio;
+        original.dispatch('loadeddata');
+        await step(220, 235);
+        if (failure === 'audio') s.audio.dispatch('error');
+        if (failure === 'stalled') s.audio.readyState = 0;
+        await step(223, 238);
+        assert.equal(requests.length, 2);
+        // After a 30-second rewind the original expires exactly at the new end.
+        playing.currentTime = 193;
+        playing.dispatch('seeked');
+        await step(220, 265);
+        if (failure === 'pending') assert.equal(requests.length, 2, 'wait for the earlier refresh');
+        delayed.resolve(null);
+        await new Promise(resolve => setImmediate(resolve));
+        await step(221, 266);
+        assert.deepEqual(requests.map(request => request.refreshId), [undefined, 1, 1], failure);
+        assert.ok(original.src, 'keep the original until the replacement is ready');
+        s.audio.dispatch('loadeddata');
+        await step(239, 284);
+        assert.equal(requests.length, 3);
+        assert.equal(original.src, '');
     }
 });
 
