@@ -1100,6 +1100,42 @@ async function editLocalMix(fresh = false) {
     dialog.showModal();
 }
 
+function mountLibrary() {
+    DOM.pageContent.innerHTML = `
+    <div class="fade-in">
+      <div class="library-header">
+        <h2 class="section-title">Your Collection</h2>
+        <span class="library-count"></span>
+      </div>
+      <div class="library-filter-container">
+        <svg class="library-filter-icon" viewBox="0 0 24 24" fill="currentColor">
+          <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
+        </svg>
+        <input type="text" class="library-filter-input" id="library-filter"
+          placeholder="Filter your stations...">
+      </div>
+      <div class="card-grid" id="library-cards"></div>
+    </div>`;
+
+    const filterInput = document.getElementById('library-filter');
+    const refresh = debounce(() => {
+        if (filterInput.isConnected && AppState.currentPage === 'library') renderLibraryPage();
+    }, 150);
+    filterInput.addEventListener('input', () => {
+        AppState.libraryFilter = filterInput.value;
+        refresh();
+    });
+
+    // Activate only the focused card itself. Buttons inside it and modified
+    // keys retain their native behavior and configured shortcuts.
+    document.getElementById('library-cards').addEventListener('keydown', event => {
+        if (!event.target.classList.contains('card') || !['Enter', ' '].includes(event.key) ||
+            event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        event.preventDefault();
+        if (!event.repeat) event.target.click();
+    });
+}
+
 function renderLibraryPage() {
     const filterQuery = AppState.libraryFilter || '';
     const query = filterQuery.trim().toLowerCase();
@@ -1146,53 +1182,16 @@ function renderLibraryPage() {
         : `${stations.length} Stations`;
     const countLabel = !showShuffle ? stationCount : regular.length ? stationCount + ' + Shuffle' : 'Shuffle Stations';
 
-    DOM.pageContent.innerHTML = `
-    <div class="fade-in">
-      <div class="library-header">
-        <h2 class="section-title">Your Collection</h2>
-        <span class="library-count">${countLabel}</span>
-      </div>
-      <div class="library-filter-container">
-        <svg class="library-filter-icon" viewBox="0 0 24 24" fill="currentColor">
-          <path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z" />
-        </svg>
-        <input type="text" class="library-filter-input" id="library-filter"
-          placeholder="Filter your stations..." value="${escapeAttribute(filterQuery)}">
-      </div>
-      <div class="card-grid" id="library-cards">
-        ${cardsHtml || createEmptyState('No matches', `No stations matching "${filterQuery}"`)}
-      </div>
-    </div>`;
-
-    // Attach filter handler
+    // Keep the actual input alive through typing and passive collection
+    // refreshes so composition, the caret and undo history all survive.
+    if (!document.getElementById('library-cards')) mountLibrary();
     const filterInput = document.getElementById('library-filter');
-    if (filterInput) {
-        const refresh = debounce(() => {
-            // A collection update or navigation may have replaced this input.
-            if (!filterInput.isConnected || AppState.currentPage !== 'library') return;
-            const focused = document.activeElement === filterInput;
-            const { selectionStart, selectionEnd, selectionDirection } = filterInput;
-            renderLibraryPage();
-            if (focused) {
-                const next = document.getElementById('library-filter');
-                next.focus({ preventScroll: true });
-                next.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
-            }
-        }, 150);
-        filterInput.addEventListener('input', () => {
-            AppState.libraryFilter = filterInput.value;
-            refresh();
-        });
-    }
-
-    // Activate only the focused card itself. Buttons inside it and modified
-    // keys retain their native behavior and configured shortcuts.
-    document.getElementById('library-cards').addEventListener('keydown', event => {
-        if (!event.target.classList.contains('card') || !['Enter', ' '].includes(event.key) ||
-            event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
-        event.preventDefault();
-        if (!event.repeat) event.target.click();
-    });
+    if (filterInput.value !== filterQuery) filterInput.value = filterQuery;
+    DOM.pageContent.querySelector('.library-count').textContent = countLabel;
+    const grid = document.getElementById('library-cards');
+    const focused = document.activeElement;
+    const focusedCard = grid.contains(focused) && focused.closest('.card');
+    grid.innerHTML = cardsHtml || createEmptyState('No matches', `No stations matching "${filterQuery}"`);
 
     // Attach click handlers
     const shuffleCard = document.getElementById('library-shuffle-card');
@@ -1234,6 +1233,13 @@ function renderLibraryPage() {
             if (station) openStationRemoval(station);
         });
     });
+
+    if (focusedCard) {
+        const card = Array.from(grid.children).find(item =>
+            item.classList.contains('card') && item.dataset.id === focusedCard.dataset.id);
+        const target = focused === focusedCard ? card : card?.getElementsByClassName(focused.className)[0];
+        (target || card || filterInput).focus({ preventScroll: true });
+    }
 }
 
 // ============================================================================
@@ -1407,7 +1413,27 @@ const BG_EFFECTS = {
     static: { name: 'Static', desc: 'Clean gradient only' }
 };
 
-function applyTheme(themeId) {
+// A full or temporarily unavailable web storage area must not block startup
+// or navigation. Keep failed appearance changes for the current window only.
+const sessionAppearance = new Map();
+function readAppearanceSetting(key) {
+    if (sessionAppearance.has(key)) return sessionAppearance.get(key);
+    try { return localStorage.getItem(key); }
+    catch { return undefined; } // A missing preference returns null.
+}
+
+function saveAppearanceSetting(key, value) {
+    try {
+        if (value === null) localStorage.removeItem(key);
+        else localStorage.setItem(key, value);
+        sessionAppearance.delete(key);
+    } catch {
+        if (!sessionAppearance.size) showErrorToast('Appearance changes will only apply in this session.');
+        sessionAppearance.set(key, value === null ? null : String(value));
+    }
+}
+
+function applyTheme(themeId, save = true) {
     const theme = THEMES[themeId];
     if (!theme) return;
 
@@ -1416,7 +1442,7 @@ function applyTheme(themeId) {
         root.style.setProperty(prop, value);
     });
 
-    localStorage.setItem('panedora-theme', themeId);
+    if (save) saveAppearanceSetting('panedora-theme', themeId);
     AppState.currentTheme = themeId;
 
     root.classList.toggle('adaptive-plus', themeId === 'adaptivePlus');
@@ -1435,38 +1461,40 @@ const COLORBLIND_MODES = Object.freeze({
 });
 const COLORBLIND_STORAGE_KEY = 'panedora-colorblind-mode';
 
-function applyColorblindMode(mode) {
+function applyColorblindMode(mode, save = true) {
     const selected = Object.hasOwn(COLORBLIND_MODES, mode) ? mode : 'none';
     document.documentElement.dataset.colorblindMode = selected;
     AppState.colorblindMode = selected;
-    localStorage.setItem(COLORBLIND_STORAGE_KEY, selected);
+    if (save) saveAppearanceSetting(COLORBLIND_STORAGE_KEY, selected);
 }
 
 function loadSavedColorblindMode() {
-    applyColorblindMode(localStorage.getItem(COLORBLIND_STORAGE_KEY));
+    applyColorblindMode(readAppearanceSetting(COLORBLIND_STORAGE_KEY), false);
 }
 
 function loadSavedTheme() {
-    const savedTheme = localStorage.getItem('panedora-theme');
+    const savedTheme = readAppearanceSetting('panedora-theme');
     if (savedTheme && Object.hasOwn(THEMES, savedTheme)) {
-        applyTheme(savedTheme);
+        applyTheme(savedTheme, false);
         return 'saved';
     }
-    applyTheme('midnight');
+    applyTheme('midnight', false);
+    if (savedTheme === undefined) return 'unavailable';
     return savedTheme === null ? 'missing' : 'invalid';
 }
 function loadSavedEffect() {
-    const savedEffect = localStorage.getItem('panedora-effect');
+    const savedEffect = readAppearanceSetting('panedora-effect');
     const valid = savedEffect && Object.hasOwn(BG_EFFECTS, savedEffect);
-    applyBgEffect(valid ? savedEffect : 'waves');
+    applyBgEffect(valid ? savedEffect : 'waves', false);
     // Apply saved speed
-    const savedSpeed = parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
-    applyEffectSpeed(savedSpeed);
+    const savedSpeed = parseFloat(readAppearanceSetting('panedora-effect-speed')) || 1;
+    applyEffectSpeed(savedSpeed, false);
+    if (savedEffect === undefined) return 'unavailable';
     return valid ? 'saved' : savedEffect === null ? 'missing' : 'invalid';
 }
 
-function applyEffectSpeed(speed) {
-    localStorage.setItem('panedora-effect-speed', speed);
+function applyEffectSpeed(speed, save = true) {
+    if (save) saveAppearanceSetting('panedora-effect-speed', speed);
     AppState.effectSpeed = speed;
 
     // Skip reactive effects and static — only scale non-reactive CSS animations
@@ -1489,11 +1517,11 @@ const LYRICS_STYLES = {
     bar: { name: 'Full Line', desc: 'Highlight spans the entire width of the screen' }
 };
 
-function applyLyricsStyle(styleId) {
+function applyLyricsStyle(styleId, save = true) {
     const style = LYRICS_STYLES[styleId];
     if (!style) return;
 
-    localStorage.setItem('panedora-lyrics-style', styleId);
+    if (save) saveAppearanceSetting('panedora-lyrics-style', styleId);
     AppState.currentLyricsStyle = styleId;
 
     const content = document.getElementById('lyrics-content');
@@ -1505,12 +1533,8 @@ function applyLyricsStyle(styleId) {
 }
 
 function loadSavedLyricsStyle() {
-    const savedStyle = localStorage.getItem('panedora-lyrics-style');
-    if (savedStyle && LYRICS_STYLES[savedStyle]) {
-        applyLyricsStyle(savedStyle);
-    } else {
-        applyLyricsStyle('glow'); // Default
-    }
+    const savedStyle = readAppearanceSetting('panedora-lyrics-style');
+    applyLyricsStyle(Object.hasOwn(LYRICS_STYLES, savedStyle) ? savedStyle : 'glow', false);
 }
 
 // Helper: Extract dominant color from image URL
@@ -1679,11 +1703,11 @@ function hslToRgb(h, s, l) {
     return [Math.round(r * 255), Math.round(g * 255), Math.round(b * 255)];
 }
 
-function applyBgEffect(effectId) {
+function applyBgEffect(effectId, save = true) {
     if (!BG_EFFECTS[effectId]) effectId = 'waves'; // fallback
 
     document.body.setAttribute('data-bg-effect', effectId);
-    localStorage.setItem('panedora-effect', effectId);
+    if (save) saveAppearanceSetting('panedora-effect', effectId);
     AppState.currentEffect = effectId;
 
     // Stop any physical rendering from the visualizer if we switch away from it
@@ -1753,7 +1777,7 @@ function applyBgEffect(effectId) {
     }
 
     // Apply saved speed via playbackRate on newly created elements
-    const speed = AppState.effectSpeed || parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
+    const speed = AppState.effectSpeed || parseFloat(readAppearanceSetting('panedora-effect-speed')) || 1;
     if (speed !== 1 && container && !effectId.startsWith('reactive-') && effectId !== 'static') {
         requestAnimationFrame(() => {
             container.querySelectorAll('*').forEach(el => {
@@ -2128,7 +2152,9 @@ async function bindAfterPlayback() {
     const preference = window.api.settings?.afterPlayback;
     if (!row || !preference) return;
     let choice = await preference().catch(() => null);
-    if (!choice || !row.isConnected) return;
+    // A missed read must not silently skip Stop when a Premium listener
+    // resets Playback. Keep the choice unknown until a save succeeds.
+    if (!row.isConnected || (!choice && !AppState.premium)) return;
 
     const picker = row.querySelector('.after-playback-picker');
     const trigger = picker.querySelector('.station-mode-select');
@@ -2142,7 +2168,8 @@ async function bindAfterPlayback() {
         setValue(choice);
         trigger.removeAttribute('aria-disabled');
     }
-    const setValue = bindThemedPicker(picker, choice, trackSettingSave('playback', save), positionSettingsMenus);
+    const setValue = bindThemedPicker(picker, choice, trackSettingSave('playback', save),
+        positionSettingsMenus, 'Could not load');
     row.hidden = false;
     return async () => {
         if (!row.isConnected || choice === 'stop') return;
@@ -2205,9 +2232,9 @@ function bindAppearanceSettings(onLayoutChange) {
     const speed = document.getElementById('effect-speed-slider');
     const output = document.getElementById('speed-label');
     function sync() {
-        const effect = AppState.currentEffect || localStorage.getItem('panedora-effect') || 'waves';
-        const theme = AppState.currentTheme || localStorage.getItem('panedora-theme') || 'midnight';
-        const lyrics = AppState.currentLyricsStyle || localStorage.getItem('panedora-lyrics-style') || 'glow';
+        const effect = AppState.currentEffect || readAppearanceSetting('panedora-effect') || 'waves';
+        const theme = AppState.currentTheme || readAppearanceSetting('panedora-theme') || 'midnight';
+        const lyrics = AppState.currentLyricsStyle || readAppearanceSetting('panedora-lyrics-style') || 'glow';
         for (const button of panel.querySelectorAll('.theme-swatch')) {
             const active = button.dataset.theme === theme || button.dataset.effect === effect || button.dataset.lyricsStyle === lyrics;
             button.classList.toggle('active', active);
@@ -2218,7 +2245,7 @@ function bindAppearanceSettings(onLayoutChange) {
             theme === 'adaptivePlus' ? 'Adaptive+ (Experimental) uses two colors from the cover.' : '';
         help.hidden = !help.textContent;
         speed.parentElement.hidden = effect.startsWith('reactive-') || effect === 'static';
-        speed.value = parseFloat(localStorage.getItem('panedora-effect-speed')) || 1;
+        speed.value = parseFloat(readAppearanceSetting('panedora-effect-speed')) || 1;
         output.textContent = speed.valueAsNumber.toFixed(1) + '×';
     }
     panel.addEventListener('click', event => {
@@ -2257,7 +2284,7 @@ function bindSettingsNavigation() {
     const results = page.querySelector('#settings-results');
     const scroll = document.getElementById('main-scroll');
     const categories = [...page.querySelectorAll('[data-category]')];
-    const lastCategory = localStorage.getItem('panedora-settings-category');
+    const lastCategory = readAppearanceSetting('panedora-settings-category');
     let current = categories.find(button => button.dataset.category === lastCategory) || categories[0];
     const normalize = value => value.toLowerCase().replace(/[’']/g, '').replace(/[-/]/g, ' ').replace(/\s+/g, ' ').trim();
     // Index labels and choices, so e.g. “EQ” won't match “frequency” in an effect tooltip.
@@ -2298,7 +2325,7 @@ function bindSettingsNavigation() {
     function select(button) {
         cancelRecording();
         current = button;
-        localStorage.setItem('panedora-settings-category', current.dataset.category);
+        saveAppearanceSetting('panedora-settings-category', current.dataset.category);
         search.value = '';
         filter();
         scroll.scrollTop = 0;
@@ -2859,11 +2886,11 @@ async function enterImmersive() {
         button.onclick = () => showImmersiveLayout(view.browsing === button.dataset.open ? '' : button.dataset.open);
     }
     bar.querySelector('[data-exit]').onclick = closeImmersive;
-    const savedLayout = localStorage.getItem('stage-layout');
+    const savedLayout = readAppearanceSetting('stage-layout');
     view.layout.value = ['studio', 'lyrics'].includes(savedLayout) ? 'studio' : 'cinema';
-    if (savedLayout && savedLayout !== view.layout.value) localStorage.setItem('stage-layout', view.layout.value);
+    if (savedLayout && savedLayout !== view.layout.value) saveAppearanceSetting('stage-layout', view.layout.value);
     view.layout.onchange = () => {
-        localStorage.setItem('stage-layout', view.layout.value);
+        saveAppearanceSetting('stage-layout', view.layout.value);
         showImmersiveLayout();
     };
     document.addEventListener('fullscreenchange', () => {
@@ -3187,7 +3214,7 @@ async function toggleLyricsLogic() {
         content.innerHTML = `<div class="lyrics-error">${escapeHtml(result?.error || 'Lyrics not found for this track.')}</div>`;
         return;
     }
-    applyLyricsStyle(AppState.currentLyricsStyle || 'glow');
+    applyLyricsStyle(AppState.currentLyricsStyle || 'glow', false);
     renderLyricsHTML(content, result.lyrics);
 }
 
@@ -4984,14 +5011,7 @@ function initAPIListeners() {
             if (document.querySelector('#home-recent, #radio-home')) updateHomeGrids();
             else renderHomePage();
         } else if (AppState.currentPage === 'library') {
-            const focused = document.activeElement;
-            renderPage('library');
-            // A collection update can arrive after a removal restores filter focus.
-            if (focused?.id === 'library-filter') {
-                const filter = document.getElementById('library-filter');
-                filter.focus({ preventScroll: true });
-                filter.setSelectionRange(focused.selectionStart, focused.selectionEnd, focused.selectionDirection);
-            }
+            renderLibraryPage();
         }
     });
 
@@ -5197,6 +5217,7 @@ async function init() {
     try {
         theme = loadSavedTheme();
         loadSavedColorblindMode();
+        loadSavedLyricsStyle();
         effect = loadSavedEffect();
     } finally {
         window.api.diagnostics?.reportAppearance({ theme, effect });

@@ -8,11 +8,11 @@ window.RadioHome = (() => {
     let defaultLayout = 'classic';
     let previewing = false;
     const savedLayout = () => {
-        const layout = localStorage.getItem(layoutKey);
+        const layout = readAppearanceSetting(layoutKey);
         return layout === 'classic' || layout === 'radio' ? layout : defaultLayout;
     };
     const enabled = () => previewing || savedLayout() === 'radio';
-    const showRecent = () => localStorage.getItem(recentKey) !== 'off';
+    const showRecent = () => readAppearanceSetting(recentKey) !== 'off';
     const idOf = station => String(station.stationId ?? station.id);
     const paths = {
         signal: 'M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4',
@@ -85,18 +85,18 @@ window.RadioHome = (() => {
         const layout = savedLayout();
         row.hidden = layout !== 'radio' || !premium;
         const setLayout = bindThemedPicker(picker, layout, value => {
-            localStorage.setItem(layoutKey, value);
+            saveAppearanceSetting(layoutKey, value);
             if (previewing && value === 'radio') acknowledgeWhatsNew();
             finishPreview();
             row.hidden = value !== 'radio' || !premium;
             onChange?.();
         }, positionSettingsMenus);
         const recent = row.querySelector('input');
-        recent.onchange = () => localStorage.setItem(recentKey, recent.checked ? 'on' : 'off');
+        recent.onchange = () => saveAppearanceSetting(recentKey, recent.checked ? 'on' : 'off');
         return () => {
             finishPreview();
-            localStorage.removeItem(layoutKey);
-            localStorage.removeItem(recentKey);
+            saveAppearanceSetting(layoutKey, null);
+            saveAppearanceSetting(recentKey, null);
             setLayout(defaultLayout);
             row.hidden = defaultLayout !== 'radio' || !premium;
             recent.checked = true;
@@ -125,8 +125,14 @@ window.RadioHome = (() => {
         }
         button.onclick = event => {
             event.stopPropagation();
-            pins = pins.includes(id) ? pins.filter(item => item !== id) : [id, ...pins];
-            localStorage.setItem(pinKey, JSON.stringify(pins));
+            const next = pins.includes(id) ? pins.filter(item => item !== id) : [id, ...pins];
+            try {
+                localStorage.setItem(pinKey, JSON.stringify(next));
+            } catch {
+                showErrorToast('Could not save your station pins. Try again.');
+                return;
+            }
+            pins = next;
             update();
             onChange(event);
         };
@@ -227,7 +233,7 @@ window.RadioHome = (() => {
         const home = document.getElementById('radio-home');
         const keep = home.querySelector('#use-new-home');
         if (keep) keep.onclick = () => {
-            localStorage.setItem(layoutKey, 'radio');
+            saveAppearanceSetting(layoutKey, 'radio');
             previewing = false;
             keep.closest('.home-preview-actions').remove();
             home.querySelector('.radio-all').focus({ preventScroll: true });

@@ -2574,6 +2574,26 @@ test('Library keeps every pin after Shuffle while Jump back in shows only the ei
     assert.deepEqual(library(), [10, 9, 8, 7, 6, 5, 4, 3, 2, 0, 1, 11]);
 });
 
+test('a failed station pin write leaves both Library and Home unchanged until retry', t => {
+    const { ui, choose, window } = radioHome(t);
+    ui.render('library');
+    const pin = () => choose('#library-cards [data-id="station-9"] .radio-pin');
+    const storage = window.Storage.prototype;
+    const write = storage.setItem;
+    storage.setItem = () => { throw new Error('Storage full'); };
+    try { pin().click(); }
+    finally { storage.setItem = write; }
+    assert.equal(pin().getAttribute('aria-pressed'), 'false');
+    assert.match(choose('.error-toast')?.textContent || '', /could not save.*pin/i);
+    ui.render('home');
+    assert.equal(choose('.radio-grid [data-id="station-9"]'), null);
+    ui.render('library');
+    assert.equal(pin().getAttribute('aria-pressed'), 'false');
+    pin().click();
+    assert.equal(pin().getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-pins-first')), ['station-9']);
+});
+
 test('Library respects filters, account-specific pins and the Classic alphabetical order', t => {
     const { ui, choose, events, node, window } = radioHome(t);
     const names = () => [...node('library-cards').querySelectorAll('.card[data-id] .card-title')].map(el => el.textContent);
@@ -2726,6 +2746,30 @@ test('switching to a saved mix ignores stations no longer in the collection', as
     await tick();
     assert.deepEqual(Array.from(saved.ids), ['station-1']);
     assert.equal(saved.activePreset, 'Focus');
+});
+
+test('Library keeps the active text input while filtering and preserves station focus across collection updates', async t => {
+    const { ui, window, choose, events, node, stations } = radioHome(t);
+    ui.render('library');
+    const input = node('library-filter');
+    input.focus();
+    input.value = 'Station 1';
+    input.setSelectionRange(3, 6, 'backward');
+    input.dispatchEvent(new window.Event('input'));
+    await new Promise(resolve => window.setTimeout(resolve, 200));
+    assert.equal(input === node('library-filter'), true, 'replacing the field interrupts text composition and undo');
+    assert.equal(window.document.activeElement, input);
+    assert.equal(input.selectionDirection, 'backward');
+    assert.equal(node('library-cards').children.length, 3);
+    const pin = () => choose('#library-cards [data-id="station-11"] .radio-pin');
+    pin().focus();
+    node('main-scroll').scrollTop = 360;
+    events.Collection(stations.slice(1));
+    assert.equal(node('main-scroll').scrollTop, 360);
+    assert.equal(window.document.activeElement === pin(), true);
+    events.Collection(stations.slice(0, 11));
+    assert.equal(window.document.activeElement === input, true);
+    assert.equal(node('library-cards').children.length, 2);
 });
 
 test('a pending Library filter never replaces another view or steals focus after a refresh', async t => {
@@ -3123,6 +3167,35 @@ test('Appearance changes in place and resets only its own controls after confirm
     assert.equal(choose('.effect-speed-control').hidden, false);
     assert.equal(storage.getItem('panedora-pins-local'), '["one"]');
     assert.equal(storage.getItem('panedora-equalizer'), 'unchanged');
+});
+
+test('a failed Premium playback preference read still allows a confirmed reset or a manual choice', async t => {
+    for (const action of ['reset', 'choose', 'failed']) {
+        let after = 'radio';
+        const { node, category, choose, reset } = settingsPage(t, {
+            afterPlayback: async value => {
+                if (value === undefined || action === 'failed') throw new Error('unavailable');
+                return after = value;
+            }
+        });
+        await tick();
+        category('playback').click();
+        assert.equal(node('after-playback-row').hidden, false);
+        assert.match(node('after-playback').textContent, /could not load/i);
+        if (action === 'choose') {
+            node('after-playback').click();
+            choose('#after-playback-menu [value=return]').click();
+            await tick();
+        } else await reset('playback');
+        if (action === 'failed') {
+            assert.match(choose('.error-toast').textContent, /could not save playback preference/i);
+            assert.match(node('after-playback').textContent, /could not load/i);
+            assert.equal(after, 'radio');
+        } else {
+            assert.equal(after, action === 'choose' ? 'return' : 'stop');
+            assert.equal(node('after-playback').value, after);
+        }
+    }
 });
 
 test('Playback reset waits for in-flight changes before restoring Stop and turning normalization off', async t => {

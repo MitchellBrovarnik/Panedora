@@ -13,6 +13,7 @@ function load(api) {
     const { window } = dom;
     if (api !== undefined) Object.defineProperty(window, 'api', { value: api, configurable: true });
     window.eval(fs.readFileSync(path.join(root, 'components.js'), 'utf8') + '\n' +
+        fs.readFileSync(path.join(root, 'radio-home.js'), 'utf8') + '\n' +
         fs.readFileSync(path.join(root, 'renderer.js'), 'utf8') + `
         document.removeEventListener('DOMContentLoaded', init);
         applyPlatformTitlebar();
@@ -21,6 +22,65 @@ function load(api) {
 }
 
 const isMac = window => window.document.body.classList.contains('platform-mac');
+
+function startupWindow(t) {
+    let login, player;
+    const window = load({
+        platform: 'win32', player: {},
+        content: { fetchLyrics: async () => ({ success: true, lyrics: '[00:01]Fixture' }) },
+        onState(callback) { player = callback; },
+        onLoginStatus(callback) { login = callback; },
+        onCollection() {}, onSearchResults() {}, onMiniMode() {}, onError() {},
+        async init() {
+            login({ isLoggedIn: true });
+            player({ track: 'Song', artist: 'Artist', trackToken: 'current' });
+        }
+    });
+    t.after(() => window.close());
+    window.Element.prototype.getAnimations = () => [];
+    return window;
+}
+
+test('the first lyrics display after restart keeps the saved highlight style', async t => {
+    const window = startupWindow(t);
+    window.localStorage.setItem('panedora-lyrics-style', 'bar');
+    await window.init();
+    window.document.getElementById('now-playing-art').click();
+    window.document.getElementById('lyrics-btn').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(window.localStorage.getItem('panedora-lyrics-style'), 'bar');
+    assert.ok(window.document.getElementById('lyrics-content').classList.contains('style-bar'));
+});
+
+test('unavailable appearance storage cannot block startup, settings navigation or a session layout change', async t => {
+    for (const readBlocked of [false, true]) {
+        const window = startupWindow(t);
+        const { document, Storage } = window;
+        let appearance;
+        window.api.diagnostics = {
+            takeStartupNotice: async () => false,
+            reportAppearance: report => { appearance = report; }
+        };
+        const unavailable = () => { throw new window.DOMException('Full', 'QuotaExceededError'); };
+        Storage.prototype.setItem = unavailable;
+        if (readBlocked) Storage.prototype.getItem = unavailable;
+        await window.init();
+        assert.equal(appearance.theme, readBlocked ? 'unavailable' : 'missing');
+        assert.equal(appearance.effect, readBlocked ? 'unavailable' : 'missing');
+        const choose = selector => document.querySelector(selector);
+        choose('[data-page="settings"]').click();
+        choose('[data-category="general"]').click();
+        assert.equal(choose('#settings-general').hidden, false);
+        choose('[data-category="appearance"]').click();
+        choose('#home-layout').click();
+        choose('#home-layout-menu [value=radio]').click();
+        choose('[data-theme=ocean]').click();
+        assert.equal(choose('[data-theme=ocean]').getAttribute('aria-pressed'), 'true');
+        assert.match(choose('.error-toast').textContent, /session/);
+        choose('[data-page="home"]').click();
+        assert.ok(choose('#radio-home'));
+    }
+});
 
 test('darwin gets the macOS title bar', t => {
     const window = load({ platform: 'darwin' });

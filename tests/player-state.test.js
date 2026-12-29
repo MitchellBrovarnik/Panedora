@@ -65,7 +65,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
         uiWindow = testWindow;
         currentStations = [{stationId:'station-1'}, {stationId:'station-2'}];
         module.exports = { loadStations, playStation, showStreamConflict, getCurrentState, thumbUp, thumbDown, pausePlayer, resumePlayer, loadStationModes, changeStationMode, skipTrack,
-            saveMiniBoundsNow, scheduleMiniBoundsSave, beginMiniPlayerMove, endMiniPlayerMove,
+            refreshStationAudio, saveMiniBoundsNow, scheduleMiniBoundsSave, beginMiniPlayerMove, endMiniPlayerMove,
             initRelease: () => { whatsNew = prepareWhatsNew(); return whatsNew; },
             seedUpdateChecker: checker => { updateChecker = checker; },
             seedTray: tray => { desktopTray = tray; },
@@ -911,6 +911,46 @@ test('confirmed tuning immediately plays the first fresh song and resumes previo
     }
 });
 
+test('a failed tuning change preserves a natural end before, during and after a stalled refill', async () => {
+    for (const timing of ['pending', 'failed', 'pause before tuning', 'pause during tuning', 'tuning first', 'new station']) {
+        const s = setup();
+        s.seed([track(0, 'last')]);
+        await s.loadStationModes('station-1');
+        const refill = Promise.withResolvers(), mode = Promise.withResolvers();
+        const end = () => s.handlers.get('PLAYER:CMD')({}, { action: 'next', value: { ...s.getCurrentState(), natural: true } });
+        let reads = 0;
+        s.api.getPlaylist = async id => {
+            if (id === 'station-2') return { tracks: [track(0, 'other')] };
+            return ++reads === 1 && timing !== 'tuning first' ? refill.promise : { tracks: [track(0, 'next')] };
+        };
+        s.api.setStationMode = () => mode.promise;
+        let ending;
+        if (timing !== 'tuning first') ending = end();
+        if (timing === 'failed') {
+            refill.resolve({ error: 'Offline' });
+            await ending;
+        }
+        if (timing === 'pause before tuning') await s.pausePlayer();
+        const changing = s.changeStationMode('station-1', 1091989);
+        if (timing === 'tuning first') ending = end();
+        if (timing === 'pause during tuning' || timing === 'tuning first') await s.pausePlayer();
+        if (timing === 'new station') await s.playStation('station-2');
+        mode.resolve({ success: false, modeRequestSent: false, error: 'Failed' });
+        refill.resolve({ tracks: [track(0, 'stale')] });
+        await Promise.all([ending, changing]);
+        if (!['pending', 'new station'].includes(timing)) {
+            assert.equal(s.getCurrentState().trackEnded, true, timing);
+            assert.equal(s.getCurrentState().isPlaying, false, timing);
+            await s.resumePlayer();
+        }
+        const token = timing === 'new station' ? 'other' : 'next';
+        assert.equal(s.getCurrentState().trackToken, token, timing);
+        assert.equal(s.getCurrentState().isPlaying, true, timing);
+        assert.equal(s.getCurrentState().trackEnded, false, timing);
+        assert.deepEqual(s.started.map(([, id]) => id), [token], timing);
+    }
+});
+
 test('a confirmed mode reusing the same track and URL reloads a paused or ended element once', async () => {
     for (const natural of [true, false]) {
         const s = setup();
@@ -1338,6 +1378,82 @@ test('queued songs play immediately while skips share a slow refill, then wait o
     await empty;
     assert.equal(s.getCurrentState().trackToken, 'fresh-1');
     assert.equal(s.getCurrentState().playlistLength, 5);
+});
+
+test('renewing station audio preserves the playing or paused source and shares an in-flight refill', async () => {
+    for (const state of ['playing', 'paused', 'ending']) {
+        const s = setup();
+        s.seed(state === 'ending' ? [track(0, 'current')] : [track(0, 'current'), track(0, 'old')]);
+        if (state === 'paused') await s.pausePlayer();
+        let requests = 0;
+        const response = Promise.withResolvers();
+        s.api.getPlaylist = () => { requests++; return response.promise; };
+        const end = state === 'ending' && s.handlers.get('PLAYER:CMD')({}, {
+            action: 'next', value: { ...s.getCurrentState(), natural: true }
+        });
+        s.refreshStationAudio();
+        assert.equal(requests, 1);
+        response.resolve({ tracks: [track(0, 'fresh'), track(0, 'later'), track(0, 'last'), track(0, 'final')] });
+        await tick();
+        if (!end) {
+            assert.equal(s.getCurrentState().trackToken, 'current');
+            assert.equal(s.getCurrentState().isPlaying, state === 'playing');
+            assert.equal(s.started.length, 0);
+            await s.skipTrack();
+        } else await end;
+        assert.equal(s.getCurrentState().trackToken, 'fresh');
+        assert.deepEqual(s.started, [['station-1', 'fresh']]);
+        assert.equal(requests, 1);
+    }
+});
+
+test('renewing a Shuffle playlist releases old audio and lets the same turn preload again', async () => {
+    const s = await smartMix({ preload: true });
+    const original = s.getCurrentState();
+    const old = await s.prepare();
+    s.invoke('PLAYER:MIX_BUFFER', old.id, true);
+    s.refreshStationAudio();
+    assert.equal(s.getCurrentState().trackToken, original.trackToken);
+    assert.equal(s.messages.at(-1).data.resetMixPreload, true);
+    assert.equal(s.reads.length, 2);
+    const fresh = await s.prepare();
+    assert.equal(fresh.stationId, old.stationId);
+    assert.notEqual(fresh.id, old.id);
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', old.id, true), false);
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', fresh.id, true), true);
+    await s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), natural: true } });
+    assert.equal(s.messages.at(-1).data.preparedId, fresh.id);
+    assert.equal(s.reads.length, 3);
+    assert.equal(s.started.length, 2);
+});
+
+test('Pause and Play while a natural radio refill is pending never resume the ended source', async () => {
+    for (const order of ['resume first', 'refill first', 'paused', 'denied']) {
+        const s = setup();
+        s.seed([track(0, 'old')]);
+        const refill = Promise.withResolvers(), approval = Promise.withResolvers();
+        s.api.getPlaylist = () => refill.promise;
+        s.api.playbackResumed = () => approval.promise;
+        const end = s.handlers.get('PLAYER:CMD')({}, { action: 'next', value: { ...s.getCurrentState(), natural: true } });
+        await s.pausePlayer();
+        const play = order !== 'paused' && s.resumePlayer();
+        const fill = () => refill.resolve({ tracks: [track(0, 'fresh'), track(0, 'later')] });
+        if (order === 'refill first') { fill(); await tick(); }
+        approval.resolve({ success: order !== 'denied' });
+        await tick();
+        fill();
+        await Promise.all([end, play]);
+        assert.ok(!s.messages.some(m => m.data.trackToken === 'old' && m.data.resumePlayback), order);
+        const approved = order === 'resume first' || order === 'refill first';
+        assert.equal(s.getCurrentState().isPlaying, approved, order);
+        assert.deepEqual(s.started.map(([, token]) => token), approved ? ['fresh'] : [], order);
+        if (!approved) {
+            s.api.playbackResumed = async () => ({ success: true });
+            await s.resumePlayer();
+        }
+        assert.equal(s.getCurrentState().trackToken, 'fresh');
+        assert.equal(s.getCurrentState().isPlaying, true);
+    }
 });
 
 test('Play retries a failed radio refill after a natural ending without restarting the finished song', async () => {
@@ -2750,6 +2866,32 @@ test('a collection request from before removal cannot restore the last member of
     }
 });
 
+test('Play after an empty Shuffle response never retries a station removed before the retry', async () => {
+    for (const size of [1, 2, 5]) {
+        const ids = Array.from({ length: size }, (_, i) => 'station-' + i);
+        const s = setup({ getRememberedShuffle: () => null,
+            getLocalMix: () => ({ mode: 'custom', ids, smart: { preload: true } }) });
+        const event = { sender: s.window.webContents };
+        s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+        await s.loadStations();
+        const reads = [];
+        s.api.getPlaylist = async id => {
+            reads.push(id);
+            return reads.length === 1 ? { tracks: [], error: 'Offline' } : { tracks: [track(0, id)] };
+        };
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const { stationId, shuffleMix } = s.getCurrentState();
+        const next = shuffleMix.stationOrder[1];
+        s.api.removeStation = async () => true;
+        assert.equal(await s.handlers.get('CONTENT:REMOVE_STATION')(event, stationId), true);
+        const result = await s.handlers.get('PLAYER:CMD')(event, { action: 'play' });
+        assert.equal(result.success, !!next);
+        assert.deepEqual(reads, next ? [stationId, next] : [stationId]);
+        assert.deepEqual(s.started, next ? [[next, next]] : []);
+        if (!next) assert.match(s.messages.findLast(m => m.name === 'UI:ERROR').data.message, /No stations left/);
+    }
+});
+
 test('changing the following station leaves the current handoff alone', async () => {
     const ids = ['a', 'b', 'c'];
     const s = setup({ getLocalMix: () => ({ mode: 'custom', ids, smart: { preload: true } }), getRememberedShuffle: () => null });
@@ -3621,6 +3763,32 @@ test('unchecking a station before it disappears keeps it out when the collection
     assert.equal(s.getCurrentState().stationId, 'first');
 });
 
+test('Copy from Pandora survives a natural queue transition but rejects a lost member or sign-out', async () => {
+    const s = catalogPlayer();
+    s.seed([track()]);
+    editQueue(s, 'add', 'TR:22');
+    const pending = () => {
+        const read = Promise.withResolvers();
+        s.api.getShuffleStation = () => read.promise;
+        const result = s.handlers.get('MIX:IMPORT')({ sender: s.window.webContents });
+        return (second = 'missing') => {
+            read.resolve({ shuffleStationIds: ['station-1', second] });
+            return result;
+        };
+    };
+    const duringEnd = pending();
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().trackToken, 'TR:22');
+    assert.deepEqual(structuredClone(await duringEnd()), ['station-1']);
+    const duringRemoval = pending();
+    s.api.getStations = async () => [{ stationId: 'station-1' }];
+    await s.loadStations();
+    assert.equal(await duringRemoval('station-2'), null, 'never replace a draft with a partial selection');
+    const duringLogout = pending();
+    await s.handlers.get('AUTH:LOGOUT')();
+    assert.equal(await duringLogout(), null);
+});
+
 test('mix editing rejects invalid station selections and imports only known ids', async () => {
     const saved = [];
     const s = setup({setLocalMix: settings => { saved.push(settings); return true; }});
@@ -4145,6 +4313,65 @@ test('a failed Search stream at a natural end lets Play continue radio, an album
     }
 });
 
+test('a failed selection during a radio refill keeps the ending for Play', async () => {
+    for (const queued of [false, true]) {
+        const s = catalogPlayer();
+        s.seed([track(0, 'old')]);
+        const refill = Promise.withResolvers();
+        s.api.getPlaylist = () => refill.promise;
+        const end = s.command('next', { ...s.position(180), natural: true });
+        const { start } = s.api.catalog;
+        s.api.catalog.start = async () => { throw new Error('Unavailable audio'); };
+        if (queued) {
+            editQueue(s, 'add', 'TR:33');
+            await editQueue(s, 'play', 'TR:33');
+        } else await s.select('catalog-track:TR:44');
+        refill.resolve({ tracks: [track(0, 'stale')] });
+        await end;
+        assert.equal(s.getCurrentState().trackEnded, true);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        s.api.catalog.start = start;
+        s.api.getPlaylist = async () => ({ tracks: [track(0, 'fresh')] });
+        await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, queued ? 'TR:33' : 'fresh');
+        assert.equal(s.getCurrentState().isPlaying, true);
+    }
+});
+
+test('a second Search choice failing during the handoff cannot lose the radio or album end', async () => {
+    for (const radio of [false, true]) for (const queued of [false, true]) for (const waiting of ['end', 'start']) {
+        const s = catalogPlayer();
+        if (radio) s.seed([track(0, 'first'), track(0, 'second')]);
+        else await s.select('album:AL:1');
+        const gate = Promise.withResolvers();
+        const { start, event } = s.api.catalog;
+        s.api.catalog.start = async (item, index) => {
+            if (item.ids[index] === 'TR:44') throw new Error('Unavailable');
+            if (waiting === 'start') await gate.promise;
+            return start(item, index);
+        };
+        if (waiting === 'end') {
+            s.api.playbackPaused = () => gate.promise;
+            s.api.catalog.event = async (...args) => { await gate.promise; return event(...args); };
+        }
+        if (queued) editQueue(s, 'add', 'TR:33');
+        const choice = !queued && s.select('catalog-track:TR:33');
+        const end = s.command('next', { ...s.position(180), natural: true });
+        await tick();
+        assert.equal(s.getCurrentState().stationLoading, true);
+        await s.select('catalog-track:TR:44');
+        gate.resolve();
+        await Promise.all([choice, end]);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().trackEnded, true);
+        await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, queued ? 'TR:33' : radio ? 'second' : 'TR:22');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.equal(s.getCurrentState().trackEnded, false);
+        if (!radio) assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+    }
+});
+
 test('Pause and Play during a queue lookup at natural end must not resume the ended source', async () => {
     for (const radio of [true, false]) {
         for (const manual of [true, false]) {
@@ -4533,6 +4760,44 @@ test('an explicit song selection supersedes the interrupted album, and a final a
     }
 });
 
+test('an unavailable next album stream preserves the natural end for Play, queue and Replay', async () => {
+    for (const retry of ['play', 'queue', 'replayCurrent', 'search']) {
+        const s = catalogPlayer();
+        await s.select('album:AL:1');
+        const { event, start } = s.api.catalog;
+        const response = Promise.withResolvers();
+        s.api.catalog.event = async (...args) => {
+            await event(...args);
+            // The end was acknowledged but loading the next recording failed.
+            return response.promise;
+        };
+        const end = () => s.command('next', { ...s.position(180), natural: true });
+        const pending = end();
+        if (retry === 'search') {
+            s.api.catalog.start = async () => { throw new Error('Search stream unavailable'); };
+            await s.select('catalog-track:TR:44');
+            s.api.catalog.start = start;
+        }
+        response.reject(new Error('Next recording unavailable'));
+        await pending;
+        assert.equal(s.getCurrentState().isPlaying, false);
+        assert.equal(s.getCurrentState().trackEnded, true);
+        s.api.catalog.event = event;
+        if (retry === 'queue') editQueue(s, 'add', 'TR:33');
+        if (retry === 'replayCurrent') await s.command('replayCurrent', s.position(0));
+        else await s.command('play');
+        assert.equal(s.getCurrentState().trackToken, retry === 'replayCurrent' ? 'TR:21' : retry === 'queue' ? 'TR:33' : 'TR:22');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.deepEqual(s.calls, [['ended', 'TR:21', 180]]);
+        if (retry === 'queue' || retry === 'replayCurrent') {
+            await end();
+            assert.equal(s.getCurrentState().trackToken, 'TR:22');
+        }
+        await end();
+        assert.equal(s.getCurrentState().isPlaying, false);
+    }
+});
+
 test('a failed album return can be retried without replaying the queue or reporting the same end twice', async () => {
     const s = catalogPlayer();
     await s.select('album:AL:1');
@@ -4820,6 +5085,8 @@ test('the final queued song can skip to a station or song radio and respects liv
     for (const mode of ['return', 'radio']) {
         let choice = 'stop';
         const s = catalogPlayer({ getRememberedShuffle: () => null, getAfterPlayback: () => choice, setAfterPlayback(value) { choice = value; return true; } });
+        const tray = [];
+        s.seedTray({ update: state => tray.push(state) });
         s.seed([track()]);
         s.api.createStation = async id => { assert.equal(id, 'TR:42'); return { stationId: 'radio' }; };
         s.api.getStations = async () => [{ stationId: 'radio' }];
@@ -4827,13 +5094,36 @@ test('the final queued song can skip to a station or song radio and respects liv
         await s.command('next', s.position(15));
         assert.equal(s.getCurrentState().catalogCanSkip, false);
         assert.equal((await s.command('next', s.position(17))).success, false);
-        s.handlers.get('SETTINGS:AFTER_PLAYBACK')({ sender: s.window.webContents }, mode);
-        assert.equal(s.messages.at(-1).data.catalogCanSkip, true);
+        for (const value of [mode, 'stop', mode]) {
+            s.handlers.get('SETTINGS:AFTER_PLAYBACK')({ sender: s.window.webContents }, value);
+            assert.equal(s.messages.at(-1).data.catalogCanSkip, value !== 'stop');
+            assert.equal(tray.at(-1).catalogCanSkip, value !== 'stop');
+            assert.equal(tray.at(-1).trackToken, 'TR:42');
+        }
         assert.equal((await s.command('next', s.position(20))).success, true);
         assert.equal(s.getCurrentState().stationId, mode === 'return' ? 'station-1' : 'radio');
         assert.equal(s.getCurrentState().isPlaying, true);
         assert.deepEqual(s.calls.filter(([event]) => event === 'next' || event === 'ended'), [['next', 'TR:42', 20]]);
     }
+});
+
+test('removing the return station updates Next in the tray and player while the last song keeps playing', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'return' });
+    const tray = [];
+    s.seedTray({ update: state => tray.push(state) });
+    s.seed([track()]);
+    await s.select('catalog-track:TR:21');
+    assert.equal(tray.at(-1).catalogCanSkip, true);
+    const state = () => s.messages.findLast(message => message.name === 'UI:PLAYER_STATE').data;
+    assert.equal(state().catalogCanSkip, true);
+    s.api.removeStation = async () => true;
+    s.api.getStations = async () => null;
+    await s.handlers.get('CONTENT:REMOVE_STATION')({ sender: s.window.webContents }, 'station-1');
+    assert.equal(state().catalogCanSkip, false);
+    assert.equal(tray.at(-1).catalogCanSkip, false);
+    assert.equal(tray.at(-1).trackToken, 'TR:21');
+    assert.equal(tray.at(-1).isPlaying, true);
+    assert.equal(Object.hasOwn(state(), 'audioURL'), false);
 });
 
 test('the final song requires both an available destination and permission to skip', async () => {
