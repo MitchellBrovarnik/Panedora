@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
+const { SystemTray } = require('../system-tray');
 const { loadModule } = require('./test-helpers');
 
 function profile(t) {
@@ -21,6 +23,30 @@ function profile(t) {
 
 const email = 'demo@example.invalid';
 const mix = { mode: 'custom', ids: ['A', 'B'], activePreset: 'Daily', presets: [{ name: 'Daily', ids: ['A', 'B'] }] };
+
+test('tray settings recover from a failed startup read even when a toggle is the first successful access', t => {
+    const { open, file } = profile(t);
+    const saved = { close: true, minimize: false, startHidden: true };
+    for (const readFirst of [true, false]) {
+        assert.equal(open().setTrayOptions(saved), true);
+        let locked = true;
+        const config = open({
+            readFileSync(name, ...args) {
+                if (locked && name === file) throw Object.assign(new Error('locked'), { code: 'EACCES' });
+                return fs.readFileSync(name, ...args);
+            }
+        });
+        const tray = new SystemTray({ window: new EventEmitter(), electron: { app: {} }, config });
+        assert.equal(tray.change('minimize', true), null);
+        locked = false;
+        if (readFirst) {
+            assert.equal(tray.status().close, true);
+            assert.equal(tray.status().startHidden, true);
+        }
+        assert.equal(tray.change('minimize', true).minimize, true);
+        assert.deepEqual({ ...open().getTrayOptions() }, { ...saved, minimize: true });
+    }
+});
 
 test('sign-out retries a failed profile write before an immediate restart', async t => {
     const { open, read } = profile(t);

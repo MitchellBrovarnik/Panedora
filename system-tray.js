@@ -13,7 +13,6 @@ class SystemTray {
         this.tray = null;
         this.state = {};
         this.loginSupported = platform === 'win32' && electron.app.isPackaged;
-        this.options = config.getTrayOptions();
         // The startup minimize may emit its native event after minimize() returns.
         let startedMinimized = this.options.startHidden;
         window.on('close', event => {
@@ -30,6 +29,12 @@ class SystemTray {
         window.on('query-session-end', () => { this.quitting = true; });
         window.on('closed', () => this.dispose());
         if (startedMinimized) window.minimize();
+    }
+
+    // The profile already caches successful reads. A second cache here would
+    // retain temporary defaults if the first read failed during startup.
+    get options() {
+        return this.config.getTrayOptions();
     }
 
     minimize() {
@@ -76,14 +81,13 @@ class SystemTray {
             return status;
         }
         if (!['close','minimize','startHidden'].includes(key)) return null;
-        const options = { ...this.options, [key]: value };
-        if (!this.config.setTrayOptions(options)) {
+        if (!this.config.setTrayOptions({ [key]: value })) {
             this.onFailure(key, 'profile');
             return null;
         }
-        this.options = options;
-        if (this.tray && !options.close && !options.minimize) this.show();
-        return this.status();
+        const status = this.status();
+        if (this.tray && !status.close && !status.minimize) this.show();
+        return status;
     }
 
     hideToTray() {

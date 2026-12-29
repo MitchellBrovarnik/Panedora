@@ -28,7 +28,11 @@ function create({ fail = false, options = {}, save = () => true, app = {}, onFai
         app:{ quit() { calls.push('quit'); }, ...app }
     };
     const tray = new SystemTray({ window, electron, onFailure, execute:name => calls.push(name),
-        config:{ getTrayOptions:() => options, setTrayOptions:save }, platform:'win32' });
+        config:{ getTrayOptions:() => options, setTrayOptions(changes) {
+            if (!save(changes)) return false;
+            options = { ...options, ...changes };
+            return true;
+        } }, platform:'win32' });
     return { window, tray, calls };
 }
 

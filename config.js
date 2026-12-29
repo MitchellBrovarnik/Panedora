@@ -484,8 +484,11 @@ module.exports = {
         const options = getConfig().tray || {};
         return { close:options.close === true, minimize:options.minimize === true, startHidden:options.startHidden === true };
     },
-    setTrayOptions: tray => {
-        const next = { ...getConfig(), tray };
+    setTrayOptions: changes => {
+        // A change can be the first successful read after a locked startup.
+        // Merge only the toggled option with the recovered profile.
+        const current = getConfig();
+        const next = { ...current, tray: { ...current.tray, ...changes } };
         if (!writeConfig(next)) return false;
         configCache = next;
         return true;

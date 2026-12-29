@@ -1539,6 +1539,11 @@ test('a pending mix save resists Cancel and Escape, then refreshes the picker af
     node('mix-save').click();
     assert.equal(saved.activePreset, 'Renamed');
     const editor = node('mix-editor');
+    for (const control of editor.querySelectorAll('input, select, .mix-selection-actions button')) {
+        assert.equal(control.disabled, true, control.id || control.getAttribute('aria-label'));
+    }
+    node('mix-preload').click();
+    assert.equal(node('mix-preload').checked, true);
     node('mix-cancel').click();
     assert.equal(editor.open, true);
     assert.equal(editor.dispatchEvent(new window.Event('cancel', { cancelable: true })), false);
@@ -1554,6 +1559,58 @@ test('a pending mix save resists Cancel and Escape, then refreshes the picker af
     assert.equal(saved.presets.find(preset => preset.name === 'Renamed').smart.preload, true);
 });
 
+test('a rename saved while switching to mini mode updates the active mix and its shortcuts without restarting', async t => {
+    const { window, choose, node, ui, events } = radioHome(t);
+    const presets = ['Daily', 'B', 'C', 'D', 'E'].map((name, i) => ({ name, ids: ['station-' + (i + 1)] }));
+    let saved = { mode: 'custom', ids: presets[0].ids, activePreset: 'Daily', presets };
+    const key = 'panedora-mix-shortcuts-first';
+    window.localStorage.setItem(key, JSON.stringify(['Daily', 'B']));
+    const pending = Promise.withResolvers();
+    let starts = 0;
+    window.api.content.getMix = async () => structuredClone(saved);
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return pending.promise; };
+    window.api.content.playShuffle = async () => { starts++; };
+    ui.update({ isShuffle: true, shuffleMix: presets[0] });
+    await window.RadioHome.refreshMix();
+    choose('.radio-edit').click();
+    await tick();
+    choose('.mix-presets input').value = 'Renamed';
+    node('mix-play').click();
+    events.MiniMode({ isMini: true });
+    assert.equal(node('mix-editor').open, false);
+    pending.resolve(true);
+    await tick();
+    events.MiniMode({ isMini: false });
+    assert.equal(starts, 0);
+    assert.equal(ui.state.playerState.shuffleMix.name, 'Renamed');
+    assert.equal(choose('.radio-feature h1').textContent, 'Renamed');
+    assert.equal(node('radio-mix').value, 'preset:Renamed');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(key)), ['Renamed', 'B']);
+});
+
+test('a late save cannot rename a different account’s active mix or shortcuts', async t => {
+    const { window, choose, node, ui, events, stations } = radioHome(t);
+    const daily = { name: 'Daily', ids: ['station-1'] };
+    const key = 'panedora-mix-shortcuts-second';
+    window.localStorage.setItem(key, JSON.stringify(['Daily']));
+    const pending = Promise.withResolvers();
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: daily.ids, activePreset: 'Daily', presets: [daily] });
+    window.api.content.saveMix = () => pending.promise;
+    ui.update({ isShuffle: true, shuffleMix: daily });
+    choose('.radio-edit').click();
+    await tick();
+    choose('.mix-presets input').value = 'Renamed';
+    node('mix-save').click();
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
+    events.Collection(stations);
+    ui.update({ isShuffle: true, shuffleMix: daily });
+    pending.resolve(true);
+    await tick();
+    assert.equal(ui.state.playerState.shuffleMix.name, 'Daily');
+    assert.deepEqual(JSON.parse(window.localStorage.getItem(key)), ['Daily']);
+});
+
 test('failed mix saves restore the option to cancel or retry', async t => {
     const { window, choose, node } = radioHome(t);
     window.api.content.saveMix = async () => false;
@@ -1563,6 +1620,8 @@ test('failed mix saves restore the option to cancel or retry', async t => {
     await tick();
     assert.match(choose('#mix-editor [role=status]').textContent, /Could not save/);
     assert.equal(node('mix-save').disabled, false);
+    assert.equal(node('mix-preload').disabled, false);
+    assert.equal(choose('.mix-presets input').disabled, false);
     node('mix-cancel').click();
     assert.equal(node('mix-editor').open, false);
 });
