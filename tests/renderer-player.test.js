@@ -539,7 +539,7 @@ test('automatic Shuffle switches retain the error limit across playlist generati
 test('failed cached songs get one fresh playlist, then stop if fresh audio also fails', () => {
     const s = setup({ deferPlay: true });
     for (let i = 1; i <= 6; i++) {
-        s.state({ isPlaying: true, trackToken: 'failed-' + i, audioURL: 'https://fixture.invalid/failed-' + i + '.wav',
+        s.state({ isPlaying: true, trackIndex: i - 1, trackToken: 'failed-' + i, audioURL: 'https://fixture.invalid/failed-' + i + '.wav',
             playbackGeneration: i > 3 ? 2 : 1, audioRecovery: i > 3 });
         s.audio.error = { code: 2 };
         s.audio.paused = true;
@@ -550,6 +550,7 @@ test('failed cached songs get one fresh playlist, then stop if fresh audio also 
         if (i === 3) {
             assert.equal(s.recoveryRequests.length, 1);
             assert.equal(s.recoveryRequests[0].trackToken, 'failed-3');
+            assert.equal(s.recoveryRequests[0].trackIndex, 2);
             assert.equal(s.recoveryRequests[0].playbackGeneration, 1);
             assert.equal(s.pauseRequests, 0);
             assert.equal(s.toasts.length, 0, 'Give fresh URLs a chance before reporting failure');
@@ -1172,7 +1173,7 @@ test('natural Shuffle endings reuse healthy audio and replace a failed, stalled 
             prepareMix: async ({ remaining }) => {
                 const id = candidates.length + 1;
                 const candidate = { id, audioURL: 'https://fixture.invalid/next-' + id, trackToken: 'next-' + id,
-                    stationId: 'next', expires: now + remaining * 1000 + 30000 };
+                    stationId: 'next', expires: now + remaining * 1000 + 45000 };
                 candidates.push(candidate);
                 return candidate;
             } });
@@ -1332,7 +1333,7 @@ test('one final recovery after a ready late buffer is lost to replay, sleep, or 
                 requests.push(request.remaining);
                 const id = requests.length;
                 return { id, stationId: 'next', audioURL: 'https://fixture.invalid/' + id,
-                    trackToken: 'track-' + id, expires: now + Math.min(600000, request.remaining * 1000 + 30000) };
+                    trackToken: 'track-' + id, expires: now + Math.min(600000, request.remaining * 1000 + 45000) };
             } });
         s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 600 });
         const playing = s.audio;

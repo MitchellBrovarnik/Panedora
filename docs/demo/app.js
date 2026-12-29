@@ -4536,9 +4536,10 @@ function updatePlayerUI(state) {
     const changedTrack = state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken;
     if (changedStation || changedTrack || state.stationLoading || state.streamBlocked) dismissMixToast();
     if (changedStation) stationModesRequest = null;
+    // A refill can deliberately restart a repeated token. Releasing a drag
+    // from the previous entry must not seek the replacement audio.
+    if (changedTrack || state.reloadAudio) activeProgressScrub?.cancel();
     if (changedTrack) {
-        // A drag would otherwise seek the new song to the old song's position.
-        activeProgressScrub?.cancel();
         AppState.playerState.coverArt = null;
         AppState.playerState.coverArtSources = [];
     }
@@ -4966,13 +4967,16 @@ function createVolumeControl(slider, popover, thumbPx = VOLUME_THUMB_PX) {
 
 let feedbackPending = false;
 async function handleThumb(isPositive) {
-    if (AppState.playerState.onDemand || feedbackPending || !AppState.playerState.trackToken || !rateLimitOk('thumb')) return;
+    const { onDemand, trackToken, feedback } = AppState.playerState;
+    if (onDemand || feedbackPending || !trackToken || !rateLimitOk('thumb')) return;
     feedbackPending = true;
     try {
+        // The player can advance before this click arrives. A late dislike
+        // should update the displayed song in History, never skip its successor.
         const wanted = isPositive ? 'thumbUp' : 'thumbDown';
-        const result = AppState.playerState.feedback === wanted
-            ? await window.api.player.undoFeedback(AppState.playerState.trackToken)
-            : await (isPositive ? window.api.player.thumbUp() : window.api.player.thumbDown());
+        const result = feedback === wanted
+            ? await window.api.player.undoFeedback(trackToken)
+            : await (isPositive ? window.api.player.thumbUp(trackToken) : window.api.player.thumbDown(trackToken));
         if (!result?.success) showErrorToast(result?.error || 'Could not update your thumb. Please try again.');
     } catch {
         showErrorToast('Could not update your thumb. Please try again.');
@@ -5368,7 +5372,7 @@ function initAPIListeners() {
                 const now = Date.now();
                 const usable = slot.ready && !slot.audio.error && slot.audio.readyState >= 2;
                 if (usable && slot.expires > now) {
-                    if (slot.id === preparation.refreshId || slot.expires > now + remaining * 1000 + 20000) return;
+                    if (slot.id === preparation.refreshId || slot.expires > now + remaining * 1000 + 35000) return;
                     refreshId = slot.id;
                 } else {
                     if (!slot.audio.error && now - slot.created < 3000 && slot.expires > now) return;
@@ -5589,6 +5593,7 @@ function initAPIListeners() {
         const revision = audioRevision;
         const expected = { trackToken: currentAudioToken, playbackGeneration: AppState.playerState.playbackGeneration };
         if (AppState.playerState.onDemand) expected.elapsed = currentAudio.currentTime;
+        else expected.trackIndex = AppState.playerState.trackIndex;
         window.api.player.recoverAudio(expected).catch(() => {
             if (revision === audioRevision && expected.playbackGeneration === AppState.playerState.playbackGeneration &&
                 AppState.isLoggedIn && AppState.playerState.isPlaying && !AppState.playerState.streamBlocked) stopRecovery();
