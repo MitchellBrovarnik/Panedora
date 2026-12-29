@@ -1034,6 +1034,51 @@ test('a transient early failure gets one retry in the last 20 seconds', async ()
     assert.deepEqual(requests, [239, 20]);
 });
 
+test('a first Shuffle preload in the last 20 seconds can recover once after Up next clears', async () => {
+    for (const fault of ['stalled', 'error', 'expired', 'offline', 'ineligible', 'healthy']) {
+        let now = 0;
+        const requests = [], reports = [];
+        const s = setup({ now: () => now, mixBuffer: (id, ready) => reports.push([id, ready]),
+            prepareMix: async request => {
+                const id = requests.push(request);
+                if (fault === 'offline') return { retry: true };
+                if (fault === 'ineligible') return null;
+                return { id, audioURL: 'https://fixture.invalid/next-' + id, stationId: 'next',
+                    trackToken: 'next-' + id, expires: now + 60000 };
+            } });
+        s.state({ isPlaying: true, duration: 240, queue: [{ id: 'TR:42' }],
+            shuffleMix: { smart: { preload: true }, canPreload: true } });
+        const playing = s.audio;
+        const advance = async time => {
+            now += (time - playing.currentTime) * 1000;
+            playing.currentTime = time;
+            playing.dispatch('timeupdate');
+            await new Promise(resolve => setImmediate(resolve));
+        };
+        await advance(220);
+        assert.equal(requests.length, 0);
+        s.onState({ queue: [] });
+        await advance(221);
+        const first = s.audio;
+        if (fault === 'healthy') first.dispatch('loadeddata');
+        if (fault === 'error') first.dispatch('error');
+        if (fault === 'stalled') first.readyState = 0;
+        if (fault === 'expired') now += 60000;
+        await advance(223);
+        if (fault === 'stalled') assert.equal(requests.length, 1, 'give the download time');
+        await advance(225);
+        const retry = !['healthy', 'ineligible'].includes(fault);
+        assert.equal(requests.length, retry ? 2 : 1, fault);
+        if (retry && fault !== 'offline') {
+            assert.deepEqual(reports, [[1, false]]);
+            assert.equal(first.src, '');
+            s.audio.dispatch('error');
+        }
+        for (const time of [226, 230, 239]) await advance(time);
+        assert.equal(requests.length, retry ? 2 : 1, 'never poll on repeated errors');
+    }
+});
+
 test('a stalled Shuffle start retries the same audio once and never advances another station', async () => {
     for (const outcome of ['stuck', 'recovered', 'progress', 'playing', 'pause', 'switch', 'error', 'fallback']) {
         const candidate = { id: 10, audioURL: 'https://fixture.invalid/warm', trackToken: 'warm',
@@ -1118,6 +1163,43 @@ test('natural Shuffle endings keep playable audio when a late replacement reques
         s.onState({ playbackGeneration: 2, stationLoading: true, preparingId: 1, isPlaying: false });
         s.onState({ ...candidate, preparedId: 1, isPlaying: true, playbackGeneration: 2, stationLoading: false });
         assert.equal(warmed.plays, 1);
+        assert.equal(playing.removed, true);
+    }
+});
+
+test('editing Up next during a committed Shuffle switch keeps the selected audio ready', async () => {
+    for (const edit of ['add', 'clear', 'before switch', 'different station']) {
+        const candidate = { id: 5, stationId: 'next', trackToken: 'next-song',
+            audioURL: 'https://fixture.invalid/next', expires: Date.now() + 260000 };
+        const s = setup({ prepareMix: async () => candidate, mixBuffer: () => true });
+        s.state({ isPlaying: true, shuffleMix: { smart: { preload: true }, canPreload: true }, duration: 200 });
+        const playing = s.audio;
+        playing.currentTime = 2;
+        playing.dispatch('timeupdate');
+        await new Promise(resolve => setImmediate(resolve));
+        const warm = s.audio;
+        warm.dispatch('loadeddata');
+        const queue = [{ id: 'TR:42' }];
+        if (edit === 'before switch') {
+            s.onState({ queue });
+            assert.equal(warm.src, '', 'Up next still cancels speculation');
+            continue;
+        }
+        playing.paused = playing.ended = true;
+        playing.dispatch('ended');
+        const loading = { stationLoading: true, playbackGeneration: 2, isPlaying: false, preparingId: candidate.id };
+        s.state({ ...loading, pausePlayback: true });
+        s.onState({ queue });
+        s.onState({ ...loading, audioURL: null, trackToken: null, queue });
+        if (edit === 'clear') s.onState({ queue: [] });
+        if (edit === 'different station') {
+            s.onState({ stationLoading: true, isPlaying: false, playbackGeneration: 3 });
+            assert.equal(warm.src, '');
+            continue;
+        }
+        s.onState({ ...candidate, preparedId: candidate.id, isPlaying: true, playbackGeneration: 2,
+            stationLoading: false, queue: edit === 'clear' ? [] : queue });
+        assert.equal(warm.plays, 1, edit);
         assert.equal(playing.removed, true);
     }
 });

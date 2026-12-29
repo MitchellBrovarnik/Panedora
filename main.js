@@ -745,6 +745,15 @@ function pauseAtTrackEnd(position) {
     sendPlayerState({ ...getCurrentState(), pausePlayback: true });
 }
 
+function replayEndedStationTrack() {
+    // Keep the refill for the next ending, but cancel its automatic advance.
+    if (pendingRefillEnd()) skipOperation = null;
+    unresolvedEnd = null;
+    isPaused = false;
+    sendPlayerState({ ...getCurrentState(), reloadAudio: true });
+    return { success: true };
+}
+
 async function resumePlayer({ replayStation = false } = {}) {
     if (stationLoading) return { success: false };
     if (stationModeChange?.generation === playbackGeneration) {
@@ -786,9 +795,14 @@ async function resumePlayer({ replayStation = false } = {}) {
     if (!isPaused) return { success: true };
     if (resumeOperation?.generation === playbackGeneration && resumeOperation.index === currentTrackIndex &&
         resumeOperation.pauseRevision === pauseRevision) {
+        // An explicit Replay can arrive either side of the same approval.
+        if (replayStation && resumeOperation.selectionRevision === selectionRevision) {
+            if (resumeOperation.waitingForRefill) return replayEndedStationTrack();
+            resumeOperation.replayStation = true;
+        }
         return resumeOperation.promise;
     }
-    const operation = { generation: playbackGeneration, index: currentTrackIndex, pauseRevision, selectionRevision };
+    const operation = { generation: playbackGeneration, index: currentTrackIndex, pauseRevision, selectionRevision, replayStation };
     resumeOperation = operation;
     operation.promise = (async () => {
         try {
@@ -823,14 +837,12 @@ async function resumePlayer({ replayStation = false } = {}) {
                 if ((ended && pendingEnd !== ended) || operation.selectionRevision !== selectionRevision) {
                     return { success: false };
                 }
-                if (replayStation) {
-                    unresolvedEnd = null;
-                    isPaused = false;
-                    sendPlayerState({ ...getCurrentState(), reloadAudio: true });
-                    return { success: true };
-                }
+                if (operation.replayStation) return replayEndedStationTrack();
                 if (canAdvanceQueue()) return { success: await playQueued(songQueue[0]) };
-                await skipTrack();
+                // A second Pause must still be able to cancel the advance
+                // while the finished entry waits for its station refill.
+                operation.waitingForRefill = true;
+                await skipTrack(false, pendingEnd);
                 return { success: !isPaused && !streamReclaimed };
             }
             isPaused = false;
@@ -1031,21 +1043,24 @@ async function continueAfterCatalog(session, track, continuation) {
         if (station) await playStation(station.stationId);
         return;
     }
-    let station;
+    // A station can also be removed before the creation reply identifies it.
+    const radio = session.radioReturn ??= { removed: new Set() };
     try {
-        station = await api.createStation(track.catalogId);
-        if (station?.stationId && current()) await loadStations(current, station.stationId);
+        // Pause can arrive after Pandora has already created the station.
+        // Keep its ID with this recording so Play does not create it again.
+        radio.stationId ??= (await api.createStation(track.catalogId))?.stationId;
+        if (radio.stationId && current() && !radio.removed.has(radio.stationId)) await loadStations(current, radio.stationId);
     } catch (error) {
         if (!current() || queueReady()) return;
         throw error;
     }
     while (newerChoicePending()) await pendingSelection.promise;
-    if (!current() || queueReady()) return;
-    if (!station?.stationId) {
+    if (!current() || queueReady() || radio.removed.has(radio.stationId)) return;
+    if (!radio.stationId) {
         sendToUI('UI:ERROR', { message:'Could not start song radio. Playback has stopped.' });
         return;
     }
-    await playStation(station.stationId);
+    await playStation(radio.stationId);
 }
 
 // Only IDs and display text live in the session queue. Resolve stream rights and
@@ -1231,6 +1246,13 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
         let resumeAt = 0;
         let returnAlbum = previous?.returnAlbum;
         let continuePlayback = false;
+        const pausedBeforeReturn = () => {
+            if (revision === pauseRevision) return false;
+            // Only a completed Stop should let Play restart the finished
+            // selection. Preserve a station return interrupted by Pause.
+            if (catalogContinuation(previous, oldTrack)) rememberTrackEnd({ elapsed: elapsed ?? previous.elapsed });
+            return true;
+        };
         if (action === 'select' || action === 'continue' || action === 'replayCurrent') {
             // Bookmark only the album order and next index, never an old audio URL.
             // More queued songs keep the bookmark. A direct choice replaces it.
@@ -1252,7 +1274,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
             while (newerChoicePending()) await pendingSelection.promise;
             if (!isCurrent()) return { success: false };
             if (action === 'continue') {
-                if (revision !== pauseRevision) return { success: true };
+                if (pausedBeforeReturn()) return { success: true };
                 continuePlayback = true;
             } else {
                 if (action === 'select') {
@@ -1291,7 +1313,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
                 while (newerChoicePending()) await pendingSelection.promise;
                 if (!isCurrent()) return { success: false };
                 previous.finished = true;
-                if (revision !== pauseRevision || (!wasPlaying && action !== 'next')) return { success: true };
+                if (pausedBeforeReturn() || (!wasPlaying && action !== 'next')) return { success: true };
                 continuePlayback = true;
             } else position = nextPosition;
         }
@@ -1304,7 +1326,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
                     current: () => isCurrent() && revision === pauseRevision, newerChoicePending, queueReady
                 });
                 while (newerChoicePending()) await pendingSelection.promise;
-                if (!isCurrent() || revision !== pauseRevision) return { success: true };
+                if (!isCurrent() || pausedBeforeReturn()) return { success: true };
             }
             if (queueReady()) {
                 stationLoading = false;
@@ -1464,6 +1486,7 @@ async function prepareMix(expected) {
     // Reserve 35s for the pause report and mode check plus 10s of buffering
     // before warmNextStation needs a late refresh. Keep the ten-minute cap.
     const lifetime = Math.min(MAX_MIX_PRELOAD_MS, Math.ceil(expected.remaining * 1000) + 45000);
+    const canRetry = expected.remaining > 20 || expected.firstAttempt === true;
     delete mix.preloadReason;
     const slot = {
         mix, modeRevision: mix.modeRevision, stationId, id: ++preparationId, playbackGeneration, trackToken: expected.trackToken,
@@ -1480,11 +1503,11 @@ async function prepareMix(expected) {
         // data but allow the renderer's normal final-window retry.
         if (Date.now() >= slot.expires) {
             if (mixPreparation === slot) mix.preloadReason = 'The preload expired';
-            return expected.remaining > 20 && (!mixPreparation || mixPreparation === slot) &&
+            return canRetry && (!mixPreparation || mixPreparation === slot) &&
                 matchesMixPlayback(slot) && peekMixStation(mix) === stationId ? { retry: true } : null;
         }
         if (mixPreparation === slot) mix.preloadReason = reason;
-        return retryable && expected.remaining > 20 && preparationCurrent(slot) ? { retry: true } : null;
+        return retryable && canRetry && preparationCurrent(slot) ? { retry: true } : null;
     };
     slot.timer = setTimeout(() => {
         stop('The preload expired');
@@ -1923,7 +1946,16 @@ async function advanceTrack(operation, recovering) {
     let result;
     if (nextIndex >= currentPlaylist.length) {
         result = await refill;
+        // An empty radio playlist can take seconds to refill. Let a newer
+        // selection finish and check Up next again before consuming a song
+        // or stopping on a failed refill.
+        while (operation.ending && skipOperation === operation && generation === playbackGeneration &&
+            pendingSelection?.revision === selectionRevision) await pendingSelection.promise;
         if (skipOperation !== operation || generation !== playbackGeneration || streamReclaimed || result?.streamConflict) return getCurrentState();
+        if (operation.ending && requestedPauseRevision === pauseRevision && canAdvanceQueue()) {
+            skipOperation = null;
+            return { success: await playQueued(songQueue[0], operation.ending) };
+        }
         if (activeMix && !eligibleMixStation(activeMix, currentStation.stationId) && requestedPauseRevision === pauseRevision) {
             // The last eligible member may disappear during a single-station refill.
             skipOperation = null;
@@ -2544,6 +2576,11 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
     if (playbackBlocked()) return { success: false };
     switch (action) {
         case 'next':
+            // Tuning bumps the generation before the renderer learns of it.
+            // Identify the same entry before handling Pause or advancing.
+            if (value?.natural && tuningSource?.index === currentTrackIndex &&
+                value.trackIndex === currentTrackIndex && tuningSource.generation === value.playbackGeneration &&
+                playbackGeneration === tuningSource.generation + 1) value = { ...value, playbackGeneration };
             if (value?.natural && isPaused) {
                 // The OS or player button can pause before Chromium delivers
                 // 'ended'. Stay paused, but let Play continue past this entry.
@@ -2551,11 +2588,6 @@ ipcMain.handle('PLAYER:CMD', async (event, { action, value }) => {
                     value.trackToken && matchesCurrentTrack(value)) pauseAtTrackEnd(value);
                 return getCurrentState();
             }
-            // Tuning bumps the generation before the renderer learns of it.
-            // Keep the old element's end only while that exact entry remains.
-            if (value?.natural && tuningSource?.index === currentTrackIndex &&
-                value.trackIndex === currentTrackIndex && tuningSource.generation === value.playbackGeneration &&
-                playbackGeneration === tuningSource.generation + 1) value = { ...value, playbackGeneration };
             // A second choice can supersede the first while the audio is ending.
             // If both lookups fail, the same song still needs to advance.
             while (value?.natural && pendingSelection?.revision === selectionRevision) {
@@ -2788,6 +2820,23 @@ function shuffleRound(candidates, mix) {
 function syncMixRounds(mix, draw = false) {
     const eligible = new Set(mixCandidates(mix.all ? null : mix.ids));
     mix.bag = mix.bag.filter(id => eligible.has(id));
+    // The first draw of a new round can disappear while the outgoing
+    // song is ending. Its turn never separated the two stations. Keep
+    // the remaining order, delaying the last station if it is now next.
+    if (eligible.size && mix.currentId != null && !eligible.has(mix.currentId)) {
+        const recent = mix.recentIds.filter(id => eligible.has(id));
+        if (draw) mix.recentIds = recent;
+        if (mix.bag.length && mix.bag.at(-1) === recent[0] && eligible.size > 1) {
+            const repeat = mix.bag.pop();
+            // If only the repeat was left, let a newly eligible station
+            // open the next round instead.
+            if (mix.bag.length) {
+                const gap = Math.floor(eligible.size / 2);
+                mix.bag.splice(Math.max(0, mix.bag.length - gap), 0, repeat);
+            }
+            mix.nextBag = null;
+        }
+    }
     const previous = mix.bag[0] ?? mix.currentId ?? currentStation?.stationId;
     if (mix.nextBag && (mix.nextBag.length !== eligible.size || mix.nextBag.some(id => !eligible.has(id)) ||
         mix.nextBag.at(-1) === previous)) mix.nextBag = null;
@@ -3055,6 +3104,7 @@ ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {
     // Retire its turn immediately, even if reloading the collection stalls
     // or fails while the current song is about to end.
     pendingStationRemovals.add(id);
+    catalogSession?.radioReturn?.removed.add(id);
     publishStations(currentStations.filter(item => item.stationId !== id));
     await loadStations();
     return true;

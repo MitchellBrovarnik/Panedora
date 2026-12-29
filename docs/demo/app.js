@@ -5355,14 +5355,16 @@ function initAPIListeners() {
         // player can lose data or stall minutes after the original request.
         let refreshId;
         let recovery = false;
-        if (preparation && preparation.playbackGeneration === currentAudioGeneration && preparation.trackToken === currentAudioToken) {
+        const firstAttempt = !preparation || preparation.playbackGeneration !== currentAudioGeneration ||
+            preparation.trackToken !== currentAudioToken;
+        if (!firstAttempt) {
             if (remaining > 20 || replacementAudio) return;
-            // Allow one recovery after a ready buffer is lost. A refresh
-            // can also fail before the original expires. Never overlap a
-            // pending request or poll after repeated failures.
+            // The first attempt may itself be late, for example when Up
+            // next clears. Give it the same single retry as an early miss.
+            // A ready buffer that is later lost may also recover once.
             if (preparation.remaining <= 20) {
                 if (preparation.recovery || !preparation.requestFinished ||
-                    (!preparation.buffered && !preparation.refreshId)) return;
+                    (!preparation.firstAttempt && !preparation.buffered && !preparation.refreshId)) return;
                 recovery = true;
             }
             const slot = preparedMixAudio;
@@ -5382,6 +5384,7 @@ function initAPIListeners() {
             } else if (!preparation.retry && !preparation.refreshId) return;
         }
         const expected = { trackToken: currentAudioToken, playbackGeneration: currentAudioGeneration, remaining };
+        if (firstAttempt && remaining <= 20) expected.firstAttempt = true;
         if (refreshId) expected.refreshId = refreshId;
         const attempt = preparation = { ...expected, recovery };
         console.log('[Smart Shuffle] Preloading next station...');
@@ -5443,8 +5446,12 @@ function initAPIListeners() {
             releasePreparedAudio(replacementAudio);
             slot.handoffGeneration = state.playbackGeneration;
         }
-        if (state.stationLoading && slot.handoffGeneration != null && slot.handoffGeneration === state.playbackGeneration &&
-            !state.streamBlocked && !state.queue?.length) return null;
+        // Once main selects the buffer, new queue edits are for the song
+        // after it. Queue-only updates omit loading and generation.
+        const loading = state.stationLoading ?? AppState.playerState.stationLoading;
+        const generation = state.playbackGeneration ?? AppState.playerState.playbackGeneration;
+        if (loading && slot.handoffGeneration != null && slot.handoffGeneration === generation &&
+            !state.streamBlocked && state.preparedId == null) return null;
         if (state.preparedId === slot.id && slot.stationId === state.stationId &&
             state.trackToken === slot.trackToken && state.audioURL === slot.audioURL &&
             state.isPlaying && !state.streamBlocked && slot.expires > Date.now() &&
