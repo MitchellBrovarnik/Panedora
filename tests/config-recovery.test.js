@@ -110,23 +110,36 @@ test('sign-out retries a failed profile write before an immediate restart', asyn
     assert.equal(restarted.getShuffleReturnMode('A'), 3);
 });
 
-test('a failed mode save or removal leaves the original return modes intact in memory and on disk', async t => {
+test('a failed save cannot authorize a mode change, but consumed modes stay cleared through sign-out', async t => {
     const { file, open } = profile(t);
     const config = open();
     await config.setCredentials(email, 'fixture-password');
     assert.equal(config.setShuffleReturnMode('A', 0), true);
+    assert.equal(config.setShuffleReturnMode('C', 5), true);
+    let busy = true;
     const locked = open({
         renameSync(source, target) {
-            if (target === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+            if (busy && target === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
             fs.renameSync(source, target);
         }
     });
     assert.equal(locked.setShuffleReturnMode('B', 5), false);
-    assert.equal(locked.setShuffleReturnMode('A', null), false);
     for (const profile of [locked, open()]) {
         assert.equal(profile.getShuffleReturnMode('A'), 0);
         assert.equal(profile.getShuffleReturnMode('B'), null);
     }
+    assert.equal(locked.setShuffleReturnMode('A', null), false);
+    assert.equal(open().getShuffleReturnMode('A'), 0);
+    assert.equal(locked.getShuffleReturnMode('A'), null);
+    assert.equal(locked.hasUnsavedProfile(), true);
+    busy = false;
+    assert.equal(locked.clearAll(), true);
+    const restarted = open();
+    assert.equal(await restarted.getCredentials(), null);
+    await restarted.setCredentials(email, 'fixture-password');
+    assert.equal(restarted.getShuffleReturnMode('A'), null);
+    assert.equal(restarted.getShuffleReturnMode('B'), null);
+    assert.equal(restarted.getShuffleReturnMode('C'), 5);
 });
 
 test('a locked profile cannot sign the old account back in after restarting', async t => {

@@ -956,6 +956,20 @@ test('cancelling advance tuning before dispatch never saves or changes a mode', 
     }
 });
 
+test('foreground mode dispatch is recorded after preflight and before sending the change', async () => {
+    for (const proceed of [true, false]) {
+        const { api, calls } = setup([{ status: 200, body: modeResponse(5) }, { status: 200, body: modeResponse(0) }]);
+        const dispatches = [];
+        const result = await api.setStationMode('next', 0, {
+            onModeRequest() { dispatches.push(calls.length); return proceed; }
+        });
+        assert.deepEqual(dispatches, [1]);
+        assert.equal(calls.length, proceed ? 2 : 1);
+        assert.equal(result.success, proceed);
+        if (!proceed) assert.equal(result.modeRequestSent, false);
+    }
+});
+
 test('an advance write survives a skip once sent and uses its own deadline', async t => {
     const deadline = new AbortController();
     const timer = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);

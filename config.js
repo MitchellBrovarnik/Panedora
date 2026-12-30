@@ -235,11 +235,12 @@ function playbackPreferences(stored = getConfig()) {
     return (key && stored.playbackByAccount?.[key]) || {};
 }
 
-function savePlaybackPreferences(changes, stored = getConfig()) {
+function savePlaybackPreferences(changes, stored = getConfig(), { retryOnFailure = false } = {}) {
     const key = accountKey(stored.credentials?.email);
     if (!key) return false;
     const profiles = stored.playbackByAccount;
     const playbackByAccount = { ...profiles, [key]: { ...profiles?.[key], ...changes } };
+    if (retryOnFailure) return updateConfig({ playbackByAccount });
     const next = { ...stored, playbackByAccount };
     if (!writeConfig(next)) return false;
     configCache = next;
@@ -553,7 +554,9 @@ module.exports = {
         const stored = getConfig();
         const modes = { ...playbackPreferences(stored).returnModes, [stationId]: modeId };
         if (modeId === null) delete modes[stationId];
-        return savePlaybackPreferences({ returnModes: modes }, stored);
+        // New saves must reach disk before changing Pandora. A consumed
+        // restore must stay cleared in memory and retry with the next save.
+        return savePlaybackPreferences({ returnModes: modes }, stored, { retryOnFailure: modeId === null });
     },
     // Pandora does not always return Shuffle in the regular station collection.
     getRememberedShuffle: () => {

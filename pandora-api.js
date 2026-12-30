@@ -482,10 +482,14 @@ class PandoraAPI {
             if (background && (offered.currentModeId == null || offered.currentModeId !== options.expectedModeId)) {
                 return { ...offered, success: false, modeRequestSent: false, error: 'The station mode changed during preload.' };
             }
+            // A mix's preferred mode may have returned since the fallback
+            // was picked. Apply the same eligibility checks to the fresh choice.
+            if (options.resolveMode) modeId = options.resolveMode(offered);
             const selected = offered.modes.find(mode => mode.id === modeId);
             if (!offered.available || !selected?.available) {
                 return { ...offered, success: false, modeRequestSent: false, error: 'Choose a mode available for your station and subscription.' };
             }
+            if (options.resolveMode && offered.currentModeId === modeId) return offered;
             // Eligibility is tied to the current verified login and Pandora's
             // fresh station offer. Signing in again here replaces the session
             // that owns the playing stream and can create a self-conflict.
@@ -499,9 +503,11 @@ class PandoraAPI {
                     if (selected.premiumOnly && !this.hasPremiumAccess()) {
                         throw new Error('This mode requires a verified Pandora Premium subscription.');
                     }
-                    // A preload must be able to save the individual mode before changing it.
-                    if (background && (deadline.aborted || !options.onModeRequest || options.onModeRequest() === false)) {
-                        throw Object.assign(new Error('Preload cancelled.'), { cancelled: true });
+                    // Register a sent change once, even if a foreground request
+                    // renews its session. Preloads also require a save hook.
+                    if ((background && (deadline.aborted || !options.onModeRequest)) ||
+                        (!modeRequestSent && options.onModeRequest?.() === false)) {
+                        throw Object.assign(new Error('Mode change cancelled.'), { cancelled: true });
                     }
                     modeRequestSent = true;
                 }

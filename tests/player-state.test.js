@@ -4276,7 +4276,107 @@ test('resume can preload after a pause cancelled the last mode check before disp
     assert.deepEqual(s.writes, [[s.next, 0, true]]);
 });
 
-test('a sent mode change survives sign-out and serializes direct playback only for the same account', async t => {
+test('Shuffle uses a requested mode that becomes available at the final check before a My Station fallback', async t => {
+    const { loadModule } = require('./test-helpers');
+    const API = loadModule(path.join(__dirname, '../pandora-api.js'), {
+        './config': { getAuthToken: () => null, setCsrfToken() {} }
+    });
+    for (const preload of [true, false]) {
+        const ids = ['station-1', 'station-2'];
+        const mix = { mode: 'custom', ids, smart: { preload: true }, tuneMode: 'Energy Boost' };
+        const s = modeTracePlayer(t, 'advance', mix.smart, { getLocalMix: () => mix });
+        const service = new API();
+        const boost = 1091989;
+        let next, current = 5;
+        const writes = [];
+        // The preliminary offer lacks Energy Boost. The setter's preflight
+        // sees it return, with Artist Only still active on the station.
+        s.api.getStationModes = async id => {
+            if (id !== next) return modes(boost);
+            const result = modes(current);
+            result.modes.find(m => m.id === boost).available = writes.length > 0;
+            result.modes.find(m => m.id === 5).available = true;
+            return result;
+        };
+        service.getStationModes = async () => modes(current);
+        service.request = async (_, body, options) => {
+            options.beforeRequest();
+            writes.push(body.modeId);
+            current = body.modeId;
+            return { interactiveRadioAvailable: true, currentModeId: current,
+                availableModes: modes().modes.map(m => ({ modeId: m.id, modeName: m.name, isModeAvailable: true })) };
+        };
+        s.api.setStationMode = service.setStationMode.bind(service);
+        s.api.getPlaylist = async id => ({ tracks: [track(0, id + '-' + current)] });
+        await s.call('CONTENT:PLAY_SHUFFLE');
+        const first = s.getCurrentState();
+        s.heard(first);
+        next = first.shuffleMix.stationOrder[1];
+        if (preload) {
+            const ready = await s.call('PLAYER:PREPARE_MIX', { ...first, remaining: 120 });
+            assert.ok(ready?.id);
+            s.call('PLAYER:MIX_BUFFER', ready.id, true);
+        }
+        await s.call('PLAYER:CMD', { action: 'next', value: { ...first, natural: true, elapsed: 180 } });
+        assert.deepEqual(writes, [boost]);
+        assert.equal(s.getCurrentState().trackToken, next + '-' + boost);
+    }
+});
+
+test('a confirmed manual choice supersedes a pending restore after a failed direct start', async t => {
+    for (const accepted of [true, false]) {
+        const pending = new Map();
+        const s = await preloadPlayer(t, {
+            getShuffleReturnMode: id => pending.get(id) ?? null,
+            setShuffleReturnMode(id, mode) { pending.set(id, mode); return true; }
+        });
+        await s.prepare();
+        assert.equal(pending.get(s.next), 5);
+        const playlist = s.api.getPlaylist;
+        s.api.getPlaylist = async () => ({ error: 'Station temporarily unavailable' });
+        await s.call('NAV:PLAY_URI', 'station:' + s.next);
+        assert.equal(s.getCurrentState().isPlaying, false);
+        s.api.getPlaylist = playlist;
+        await s.loadStationModes(s.next);
+        const write = s.api.setStationMode;
+        if (!accepted) s.api.setStationMode = async () => ({ success: false, modeRequestSent: false });
+        const choice = await s.call('PLAYER:SET_STATION_MODE', { stationId: s.next, modeId: 1091989 });
+        assert.equal(choice.success, accepted);
+        s.api.setStationMode = write;
+        await s.call('NAV:PLAY_URI', 'station:' + s.next);
+        assert.equal(s.live.get(s.next), accepted ? 1091989 : 5);
+    }
+});
+
+test('opening a station during a foreground Shuffle switch waits for the sent change', async t => {
+    for (const natural of [false, true]) {
+        const s = await preloadPlayer(t);
+        const write = s.api.setStationMode;
+        const pending = Promise.withResolvers();
+        s.api.setStationMode = async (id, mode, options) => {
+            if (options.onModeRequest?.() === false) return { success: false };
+            if (mode === 0) await pending.promise;
+            return write(id, mode, options);
+        };
+        const advance = s.advance(natural);
+        await tick();
+        const direct = s.call('NAV:PLAY_URI', 'station:' + s.next);
+        await tick();
+        pending.resolve();
+        await Promise.all([advance, direct]);
+        assert.equal(s.getCurrentState().stationId, s.next);
+        assert.equal(s.live.get(s.next), 5);
+        assert.deepEqual(s.writes, [[s.next, 0, false], [s.next, 5, false]]);
+    }
+});
+
+test('sent mode changes survive sign-out and serialize direct playback only for the same account', async t => {
+    for (const preload of [true, false]) {
+        await t.test(preload ? 'preload' : 'first station', subtest => checkModeWriteAcrossLogin(subtest, preload));
+    }
+});
+
+async function checkModeWriteAcrossLogin(t, preload) {
     const { loadModule } = require('./test-helpers');
     const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'panedora-mode-login-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -4304,8 +4404,8 @@ test('a sent mode change survives sign-out and serializes direct playback only f
     };
     s.api.setStationMode = async (id, mode, options) => {
         const owner = account;
-        if (options.background) {
-            if (!options.onModeRequest()) return { success: false };
+        if (options.onModeRequest?.() === false) return { success: false };
+        if (mode === 0 && !!options.background === preload) {
             await pending.promise;
         }
         live.get(owner).set(id, mode);
@@ -4319,10 +4419,12 @@ test('a sent mode change survives sign-out and serializes direct playback only f
     await login(first);
     const preset = { name: 'Mix', ids, smart: { preload: true } };
     config.setLocalMix({ mode: 'custom', activePreset: preset.name, presets: [preset], ids, smart: preset.smart });
-    await call('CONTENT:PLAY_SHUFFLE');
+    const starting = call('CONTENT:PLAY_SHUFFLE');
+    if (preload) await starting;
+    else await tick();
     const source = s.getCurrentState();
-    const next = source.shuffleMix.stationOrder[1];
-    const preparing = call('PLAYER:PREPARE_MIX', { ...source, remaining: 180 });
+    const next = preload ? source.shuffleMix.stationOrder[1] : source.stationId;
+    const preparing = preload ? call('PLAYER:PREPARE_MIX', { ...source, remaining: 180 }) : starting;
     await tick();
     assert.equal(config.getShuffleReturnMode(next), 5);
     await call('AUTH:LOGOUT');
@@ -4339,11 +4441,12 @@ test('a sent mode change survives sign-out and serializes direct playback only f
     assert.equal(s.getCurrentState().isPlaying, false);
     pending.resolve();
     await direct;
-    assert.equal(await preparing, null);
+    const result = await preparing;
+    if (preload) assert.equal(result, null);
     assert.equal(live.get(first).get(next), 5);
     assert.equal(config.getShuffleReturnMode(next), null);
     assert.equal(s.getCurrentState().isPlaying, true);
-});
+}
 
 test('shuffle diagnostics report only the heard recording after switching Artist Only to My Station', async t => {
     const s = modeTracePlayer(t);

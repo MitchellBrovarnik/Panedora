@@ -73,9 +73,9 @@ const recentSongs = new SmartShuffle.RecentSongs(app.isPackaged ? null :
 let historySession = null;
 let mixPreparation = null;
 let mixReplacement = null;
-// A sent mode change can outlive its audio slot. Only a reader of that
-// station needs to wait for the bounded write, never for a playlist download.
-const pendingMixModes = new Map();
+// A sent mode change can outlive playback. Only the same account reading
+// this station waits for it, and only until the mode request settles.
+const pendingStationModes = new Map();
 let preparationId = 0;
 const MAX_MIX_PRELOAD_MS = 10 * 60 * 1000;
 let catalogSession = null;
@@ -1514,18 +1514,44 @@ function modeWriteKey(stationId) {
     return (historySession?.accountKey ?? '') + '/' + stationId;
 }
 
-async function changeUpcomingMode(slot, offer, target, options) {
-    const { stationId, mix, playbackGeneration, modeRevision } = slot;
+// A foreground fallback can still reach Pandora after a direct selection,
+// just like a preload. Only make the next reader wait once a write is sent.
+async function writeStationMode(stationId, target, options, tuneMode) {
     const key = modeWriteKey(stationId);
     let pending;
+    try {
+        const reply = await api.setStationMode(stationId, target, {
+            ...options,
+            resolveMode: tuneMode && target === MY_STATION_MODE_ID ? offer => {
+                target = mixTargetMode(tuneMode, offer);
+                return target;
+            } : undefined,
+            onModeRequest() {
+                if (!options.isCurrent() || pendingLogout || pendingStationModes.has(key)) return false;
+                if (options.onModeRequest?.() === false) return false;
+                pending = Promise.withResolvers();
+                pendingStationModes.set(key, pending.promise);
+                return true;
+            }
+        });
+        return { ...reply, targetMode: target };
+    } finally {
+        if (pending) {
+            pendingStationModes.delete(key);
+            pending.resolve();
+        }
+    }
+}
+
+async function changeUpcomingMode(slot, offer, target, options) {
+    const { stationId, mix, playbackGeneration, modeRevision } = slot;
     const attempt = slot.timing?.attempt;
     const started = attempt && shuffleTrace.now();
     if (attempt) attempt.status = 'checking eligibility';
     try {
-        const reply = await api.setStationMode(stationId, target, {
+        const reply = await writeStationMode(stationId, target, {
             ...options, expectedModeId: offer.currentModeId,
             onModeRequest() {
-                if (!options.isCurrent() || pendingMixModes.has(key) || pendingLogout) return false;
                 if (!rememberShuffleReturnMode(stationId, offer.currentModeId)) {
                     if (attempt) attempt.change = 'could not save individual mode';
                     return false;
@@ -1533,15 +1559,15 @@ async function changeUpcomingMode(slot, offer, target, options) {
                 // A pause during preflight cancels the read without spending
                 // the turn's one write. Preparing again on resume is safe.
                 mix.modeAttempt = { stationId, generation: playbackGeneration, revision: modeRevision };
-                pending = Promise.withResolvers();
-                pendingMixModes.set(key, pending.promise);
                 if (attempt) {
                     attempt.sent = true;
                     attempt.status = 'changing mode';
                 }
                 return true;
             }
-        });
+        }, mix.tuneMode);
+        if (attempt && target !== reply.targetMode) attempt.target = shuffleTrace.mode(reply, reply.targetMode);
+        target = reply.targetMode;
         const confirmed = reply.success && reply.currentModeId === target && offeredMode(reply, target);
         if (attempt) {
             attempt.reply = shuffleTrace.mode(reply, reply.currentModeId);
@@ -1550,10 +1576,6 @@ async function changeUpcomingMode(slot, offer, target, options) {
         }
         return { reply, confirmed };
     } finally {
-        if (pending) {
-            pendingMixModes.delete(key);
-            pending.resolve();
-        }
         if (attempt) {
             attempt.change ??= attempt.sent ? 'unconfirmed' : 'not sent';
             attempt.changeMs = shuffleTrace.elapsed(started);
@@ -1648,7 +1670,7 @@ async function prepareMix(expected) {
         return null;
     };
     try {
-        if (pendingMixModes.has(modeWriteKey(stationId))) return stop('A mode change is pending', true);
+        if (pendingStationModes.has(modeWriteKey(stationId))) return stop('A mode change is pending', true);
         let offer = await api.getStationModes(stationId, options);
         if (!isCurrent()) return stop('Playback changed during the mode check');
         if (attempt) {
@@ -1728,7 +1750,7 @@ async function getStationPlaylist(stationId, generation, options = {}) {
         const revision = mix?.modeRevision;
         const isCurrent = () => generation === playbackGeneration && revision === mix?.modeRevision &&
             (!mix || eligibleMixStation(mix, stationId));
-        const pending = pendingMixModes.get(modeWriteKey(stationId));
+        const pending = pendingStationModes.get(modeWriteKey(stationId));
         if (pending) {
             // Next, natural end and direct selection can all beat the reply.
             // Even a lost reply requires a fresh read of the live mode below.
@@ -1834,9 +1856,11 @@ async function readStationPlaylist(stationId, { start = false, startingAtTrackId
             // Preserve My Station as well when applying a non-default mix mode.
             const prior = before?.currentModeId ?? modes.currentModeId;
             if (prior == null) return modeError;
-            if (prior !== targetMode && !rememberShuffleReturnMode(stationId, prior)) return saveError;
+            if ((prior !== targetMode || (mix.tuneMode && targetMode === MY_STATION_MODE_ID)) &&
+                !rememberShuffleReturnMode(stationId, prior)) return saveError;
         }
-        let changed = await api.setStationMode(stationId, targetMode, { isCurrent });
+        let changed = await writeStationMode(stationId, targetMode, { isCurrent }, mix?.tuneMode);
+        targetMode = changed.targetMode;
         if (!isCurrent() || changed.streamConflict || changed.cancelled) return changed;
         if (check) shuffleTrace.change(check, targetMode, modes, changed);
         // Eligibility may have changed during Pandora's final preflight. Only
@@ -1848,7 +1872,8 @@ async function readStationPlaylist(stationId, { start = false, startingAtTrackId
                 changed = { success: true };
             } else {
                 if (!offeredMode(changed, targetMode)) return modeError;
-                changed = await api.setStationMode(stationId, targetMode, { isCurrent });
+                changed = await writeStationMode(stationId, targetMode, { isCurrent }, mix.tuneMode);
+                targetMode = changed.targetMode;
                 if (!isCurrent() || changed.streamConflict || changed.cancelled) return changed;
                 if (check) shuffleTrace.change(check, targetMode, modes, changed);
             }
@@ -2243,7 +2268,7 @@ function changeStationMode(stationId, modeId) {
     const isCurrent = () => operation.generation === playbackGeneration && !streamReclaimed;
     operation.promise = (async () => {
         try {
-            const result = await api.setStationMode(stationId, modeId, { isCurrent });
+            const result = await writeStationMode(stationId, modeId, { isCurrent });
             if (!isCurrent() || result.cancelled) return { success: false };
             if (result.streamConflict) {
                 await showStreamConflict(stationId, operation.generation);
@@ -2289,6 +2314,11 @@ function changeStationMode(stationId, modeId) {
             }
             const keptMode = confirmed.available && confirmed.currentModeId === modeId &&
                 confirmed.modes?.some(item => item.id === modeId && item.available);
+            // A failed direct start can leave a pending restore. An explicit,
+            // confirmed choice now takes precedence, even across sign-out.
+            if (keptMode && config.getShuffleReturnMode(stationId) !== null) {
+                config.setShuffleReturnMode(stationId, null);
+            }
             const nextTrack = playlist.tracks?.[0];
             const canAdvance = !!(keptMode && !playlist.error && nextTrack?.audioURL && nextTrack?.trackToken);
             stationModes = {
