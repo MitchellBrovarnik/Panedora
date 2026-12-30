@@ -2829,7 +2829,12 @@ async function openDiagnosticLog() {
         const report = await window.api.diagnostics.report();
         document.getElementById('diagnostics-preview').value = report?.text || '';
         document.getElementById('diagnostics-previous-exit').hidden = !report?.previousInterrupted;
-        document.getElementById('diagnostics-status').textContent = report ? '' : 'The diagnostic log is unavailable.';
+        const count = report?.shuffleSongs;
+        const status = document.getElementById('diagnostics-status');
+        status.textContent = report ? '' : 'The diagnostic log is unavailable.';
+        if (Number.isSafeInteger(count) && count >= 0) {
+            status.textContent = `Shuffle mode trace · ${count} ${count === 1 ? 'song' : 'songs'} in log`;
+        }
         document.getElementById('diagnostics-copy').disabled = !report;
         dialog.showModal();
         document.getElementById('diagnostics-notice').hidden = true;
@@ -5328,6 +5333,7 @@ function initAPIListeners() {
     let currentAudio = null;
     let currentAudioToken = null;
     let currentAudioGeneration = null;
+    let usedPreloadedAudio = false;
     let lastHeard = null;
     let preparation = null;
     let replacementAudio = null;
@@ -5532,10 +5538,15 @@ function initAPIListeners() {
             position: Number.isFinite(currentAudio.currentTime) ? currentAudio.currentTime : 0,
             duration: Number.isFinite(currentAudio.duration) ? currentAudio.duration : 0
         };
-        if (report.playing && report.trackToken && (lastHeard?.trackToken !== report.trackToken ||
-            lastHeard.playbackGeneration !== report.playbackGeneration)) {
-            const heard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration };
-            const tuneMode = AppState.playerState.shuffleMix?.tuneMode;
+        const { shuffleMix, trackIndex, stationLoading } = AppState.playerState;
+        const trace = shuffleMix?.traceModes === true;
+        // A refill can reuse both the token and generation at a new index.
+        if (report.playing && report.trackToken && (!trace || !stationLoading) &&
+            (lastHeard?.trackToken !== report.trackToken || lastHeard.playbackGeneration !== report.playbackGeneration ||
+                (trace && lastHeard.trackIndex !== trackIndex))) {
+            const heard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration,
+                ...(trace && { trackIndex, usedPreloadedAudio }) };
+            const tuneMode = shuffleMix?.tuneMode;
             lastHeard = heard;
             window.api.player.heard?.(heard)?.then(message => {
                 const state = AppState.playerState;
@@ -5598,6 +5609,8 @@ function initAPIListeners() {
                 stopRecovery('Playback stalled. Press Play to try again.');
                 return;
             }
+            // If the buffered start never played, the retry loads a new source.
+            usedPreloadedAudio = false;
             currentAudio.load();
             if (stalledAt !== null) currentAudio.currentTime = stalledAt;
             void playAudio(true);
@@ -5902,6 +5915,7 @@ function initAPIListeners() {
                 shufflePlayback = state.preloadTransition ? { retried: false, stalledAt: null } : null;
                 currentAudioToken = state.trackToken;
                 currentAudioGeneration = state.playbackGeneration;
+                usedPreloadedAudio = !!warmed && !state.replayId;
                 discordHasPlayed = discordAudioPlaying = false;
                 lastDiscordPosition = 0;
                 DOM.progressFill.style.width = '0%';

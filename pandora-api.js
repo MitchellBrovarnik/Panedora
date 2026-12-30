@@ -535,7 +535,11 @@ class PandoraAPI {
             if (PandoraAPI.isStreamConflict(response)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
             }
-            return { tracks: response.tracks || [], error: response.error || null };
+            const playlist = { tracks: response.tracks || [], error: response.error || null };
+            // Optional metadata on the existing reply is only a hint. Never
+            // use it in place of the separate station mode confirmation.
+            if (options.inspectModes) playlist.modeHint = response.currentModeId ?? response.modeId;
+            return playlist;
         } catch (error) {
             if (PandoraAPI.isStreamConflict(error)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };

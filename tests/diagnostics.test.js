@@ -4,13 +4,42 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { Diagnostics } = require('../diagnostics');
+const { Diagnostics, ShuffleModeTrace } = require('../diagnostics');
 
 function directoryFor(t) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-diagnostics-'));
     t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
     return directory;
 }
+
+test('shuffle traces expire in memory, preserve unknowns and never reveal names, IDs or raw replies', t => {
+    const dir = directoryFor(t);
+    const log = new Diagnostics(dir, {});
+    const trace = new ShuffleModeTrace(new Set(['Discovery']));
+    const mix = { tuneMode: 'Discovery', smart: { preload: true } };
+    const missing = { currentModeId: null, available: false, modes: [] };
+    for (let i = 0; i < 63; i++) {
+        const track = { artistName: 'Private artist', songTitle: 'Secret song', modeId: { toString: 'Private' },
+            audioURL: 'https://private.invalid/stream', trackToken: 'Secret token' };
+        const check = trace.begin(mix, 'Private ID ' + i, true);
+        trace.playlist(check, { tracks: [track] }, missing, { tracks: [track] }, 0);
+        trace.heard(track, 'Private Artist Radio', false);
+        trace.heard(track, 'Private Artist Radio', true);
+    }
+    const report = log.report(trace.report());
+    const { events } = JSON.parse(report.text).shuffleModes;
+    assert.equal(report.shuffleSongs, 60);
+    assert.equal(events[0].station, 4);
+    assert.equal(events[0].artistMatchesStationName, true);
+    assert.equal(events[0].reported, 'Unknown');
+    assert.equal(events[0].target, 'My Station');
+    assert.equal(events[0].sameAsDiscardedFirstSong, null);
+    assert.equal(events[0].inDiscardedPlaylist, null);
+    assert.doesNotMatch(report.text, /Private|Secret|https:/i);
+    log.close();
+    assert.doesNotMatch(fs.readFileSync(log.file, 'utf8'), /shuffleModes|Discovery|artistMatches/i);
+    assert.equal(JSON.parse(new Diagnostics(dir, {}).report().text).shuffleModes, undefined);
+});
 
 test('on reopening after a force-kill, the prior session remains available for export', t => {
     const directory = directoryFor(t);

@@ -189,6 +189,18 @@ To package the app locally, run `npm run build`. If the desktop interface change
 
 After an interrupted session, Panedora may offer **Review log** on the next launch. You can also open **Settings → Support → Submit diagnostic log**. Review the local report and choose **Copy log** to share it manually. Opening the report does not send it anywhere.
 
+### Check the listening mode in a local shuffle
+
+From a desktop checkout with dependencies installed, run `npm start -- --shuffle-diagnostics`. Choose **Edit mix → My Station → Save and play**. Let a few songs finish naturally and skip a few others. Open the diagnostic log and copy it **before quitting or signing out**. Opening the station individually can restore its previous mode.
+
+The optional `shuffleModes` section keeps the last 60 events in memory. Station numbers are local to this run. A `heard` event means audio played. A `failed` event records a failed playlist or mode check. Preparing the next song alone adds no song to the log.
+
+- Compare `requested`, `beforeStart`, `changes`, `target` and `reported`. A station can reset itself when started, so the list of changes can be empty. **Unknown** means Pandora supplied no usable mode. Optional playlist and track mode hints are separate from the station check.
+- `playlist` describes where the song came from. `usedPreloadedAudio` says whether the buffered audio itself played. `sameAsDiscardedFirstSong` compares recording IDs when Panedora replaced an initial playlist. A null result means there was too little information to compare.
+- `artistMatchesStationName` compares the artist to the station name, allowing a trailing “Radio”. Renamed stations and multiple seeds can make this misleading. The trace cannot establish why Pandora selected a recording.
+
+The trace adds no Pandora requests. It excludes names, recording and station IDs, URLs and playback tokens. A normal launch leaves tracing off.
+
 [Report a bug](https://github.com/MitchellBrovarnik/Panedora/issues) with your operating system, Panedora version, steps to reproduce and what you expected to happen. Use [Discussions](https://github.com/MitchellBrovarnik/Panedora/discussions) for feature ideas.
 
 If Panedora makes listening on your desktop a little better, consider starring the repo.

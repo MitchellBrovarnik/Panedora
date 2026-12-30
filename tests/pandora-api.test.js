@@ -670,6 +670,18 @@ test('an invalid refreshed session does not create a re-login loop', async () =>
     assert.equal(calls.length, 2);
 });
 
+test('shuffle diagnostics read optional playlist hints without changing Pandora requests', async () => {
+    const response = { status: 200, body: { tracks: [], currentModeId: 0, modeId: 5 } };
+    const { api, calls } = setup([response, response, { status: 200, body: { modeId: '5', tracks: [] } }]);
+    assert.equal((await api.getPlaylist('station')).modeHint, undefined);
+    const options = { inspectModes: true };
+    assert.equal((await api.getPlaylist('station', false, null, options)).modeHint, 0);
+    assert.equal((await api.getPlaylist('station', false, null, options)).modeHint, '5');
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map(call => call.body), Array(3).fill(calls[0].body));
+    assert.doesNotMatch(calls[0].body, /inspectModes/);
+});
+
 test('a successful playlist response containing a stream violation is not retried automatically', async () => {
     const { api, calls } = setup([{ status: 200, body: { tracks: [{ trackType: 'SimStreamViolation' }] } }]);
     const result = await api.getPlaylist('station');
