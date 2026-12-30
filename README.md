@@ -195,11 +195,13 @@ From a desktop checkout with dependencies installed, run `npm start -- --shuffle
 
 The optional `shuffleModes` section keeps the last 60 events in memory. Station numbers are local to this run. A `heard` event means audio played. A `failed` event records a failed playlist or mode check. Preparing the next song alone adds no song to the log.
 
+- `savedReturnMode` is the mode Panedora had already saved to restore on individual playback. A null value means there was no pending restore when this turn began. Check `beforeStart` for the live mode Pandora reported at the time.
 - Compare `requested`, `beforeStart`, `changes`, `target` and `reported`. A station can reset itself when started, so the list of changes can be empty. **Unknown** means Pandora supplied no usable mode. Optional playlist and track mode hints are separate from the station check.
 - `playlist` describes where the song came from. `usedPreloadedAudio` says whether the buffered audio itself played. `sameAsDiscardedFirstSong` compares recording IDs when Panedora replaced an initial playlist. A null result means there was too little information to compare.
-- `artistMatchesStationName` compares the artist to the station name, allowing a trailing “Radio”. Renamed stations and multiple seeds can make this misleading. The trace cannot establish why Pandora selected a recording.
+- `stationArtistPositions` lists every song whose artist matches the station name, allowing a trailing “Radio”. Compare these positions with `pick` in Pandora’s original playlist, counting songs from 1. A missing station name gives a null result. `artistUnknownPositions` flags missing artist names. Renamed stations and multiple seeds can make this comparison misleading.
+- `selection` shows the active preferences, songs considered at playback and how Panedora chose among them. `changedPick` tells you if it passed over the first eligible song. With both preferences enabled, avoiding a repeat from the past 12 hours takes priority over preferring unthumbed songs. Ties keep Pandora’s order. For a queue spanning two playlists, `positionBasis` and `queuePick` identify positions in the remaining queue.
 
-The trace adds no Pandora requests. It excludes names, recording and station IDs, URLs and playback tokens. A normal launch leaves tracing off.
+The trace can explain Panedora’s pick, but only Pandora knows why it offered those songs. The trace adds no Pandora requests. It can show which positions were recent or thumbed. It excludes thumb direction, names, recording and station IDs, URLs and playback tokens. A normal launch leaves tracing off.
 
 [Report a bug](https://github.com/MitchellBrovarnik/Panedora/issues) with your operating system, Panedora version, steps to reproduce and what you expected to happen. Use [Discussions](https://github.com/MitchellBrovarnik/Panedora/discussions) for feature ideas.
 

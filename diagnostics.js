@@ -86,19 +86,58 @@ class ShuffleModeTrace {
             }
             const hint = track.currentModeId ?? track.modeId;
             if (hint != null) row.trackModeHint = this.mode(offer, hint);
-            this.tracks.set(track, row);
+            // Keep the original order in memory until the station name is
+            // known. Only positions, never these strings, reach the report.
+            this.tracks.set(track, { row, artists });
         });
     }
 
+    selection(choices, picked, smart) {
+        const winner = choices[picked];
+        const entry = this.tracks.get(winner.song);
+        if (!entry) return;
+        // A refill can join two fragments. Fall back to queue positions
+        // when the candidates don't all belong to the same playlist.
+        const entries = choices.map(choice => this.tracks.get(choice.song));
+        const samePlaylist = entries.every(item => item?.artists === entry.artists);
+        const considered = entries.map((item, i) => samePlaylist ? item.row.pick : i + 1);
+        const positions = matches => considered.filter((_, i) => matches(choices[i]));
+        const tied = positions(choice => choice.penalty === winner.penalty);
+        const reasons = [];
+        // The recent penalty outweighs every rating penalty. Explain the
+        // criteria that narrowed the field, then how an equal score was settled.
+        if (choices.some(choice => choice.recent !== winner.recent)) reasons.push('Avoid recent repeats');
+        if (choices.some(choice => choice.recent === winner.recent && choice.thumb !== winner.thumb)) {
+            reasons.push('Prefer unthumbed songs');
+        }
+        if (choices.length === 1) reasons.push('Only eligible song');
+        if (tied.length > 1) reasons.push("Pandora's order");
+        entry.row.selection = {
+            avoidRecent: !!smart?.avoidRecent, preferUnthumbed: !!smart?.preferUnrated,
+            reason: reasons.join(' → '), changedPick: picked !== 0, considered,
+            ...(!samePlaylist && { positionBasis: 'remaining queue', queuePick: picked + 1 }),
+            ...(smart?.avoidRecent && { recentPositions: positions(choice => choice.recent) }),
+            ...(smart?.preferUnrated && {
+                thumbedPositions: positions(choice => choice.thumb === 2),
+                unknownRatingPositions: positions(choice => choice.thumb === 1)
+            }),
+            ...(tied.length > 1 && { tiedPositions: tied })
+        };
+    }
+
     heard(track, stationName, usedPreloadedAudio) {
-        const row = this.tracks.get(track);
-        if (!row) return;
+        const entry = this.tracks.get(track);
+        if (!entry) return;
         this.tracks.delete(track);
         // A name match is a clue only. Stations can be renamed or have many seeds.
-        const artist = normalize(track.artistName);
+        const { row, artists } = entry;
         const station = normalize(stationName);
-        row.artistMatchesStationName = artist && station ?
-            artist === station || artist === station.replace(/ radio$/, '') : null;
+        const withoutRadio = station.replace(/ radio$/, '');
+        row.stationArtistPositions = station ? artists.flatMap((artist, i) =>
+            artist && (artist === station || artist === withoutRadio) ? [i + 1] : []) : null;
+        if (artists.includes('')) row.artistUnknownPositions = artists.flatMap((artist, i) => artist ? [] : [i + 1]);
+        row.artistMatchesStationName = station && artists[row.pick - 1] ?
+            row.stationArtistPositions.includes(row.pick) : null;
         row.usedPreloadedAudio = typeof usedPreloadedAudio === 'boolean' ? usedPreloadedAudio : null;
         this.add('heard', row);
     }

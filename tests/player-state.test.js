@@ -4013,14 +4013,15 @@ test('a mode save discards an in-flight handoff or single-station refill even if
     }
 });
 
-function modeTracePlayer(t, enabled = true) {
+function modeTracePlayer(t, enabled = true, smart = { preload: true }, config = {}) {
     const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'panedora-modes-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
     const diagnostics = new (require('../diagnostics').Diagnostics)(dir, { version: 'test' });
     const ids = ['station-1', 'station-2'];
-    const preset = { name: 'Private mix', ids, smart: { preload: true } };
+    const preset = { name: 'Private mix', ids, smart };
     const mix = { mode: 'custom', ids, smart: preset.smart, activePreset: preset.name, presets: [preset] };
-    const s = setup({ getLocalMix: () => mix, setLocalMix: () => true, clearAll: () => true },
+    const s = setup({ getLocalMix: () => mix, setLocalMix: () => true, clearAll: () => true,
+        getRememberedShuffle: () => null, ...config },
         { diagnostics, argv: enabled ? ['--shuffle-diagnostics'] : [], setTimeout, clearTimeout });
     const call = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
     const report = () => JSON.parse(call('DIAGNOSTICS:REPORT').text);
@@ -4052,6 +4053,7 @@ test('shuffle diagnostics report only the heard recording after switching Artist
     const report = s.call('DIAGNOSTICS:REPORT');
     assert.equal(report.shuffleSongs, 1);
     const [row] = s.report().shuffleModes.events;
+    assert.equal(row.savedReturnMode, null, 'this turn saved Artist Only after its initial check');
     assert.equal(row.requested, 'My Station');
     assert.equal(row.beforeStart, 'Artist Only');
     assert.equal(row.afterFirstPlaylist, 'Artist Only');
@@ -4067,6 +4069,83 @@ test('shuffle diagnostics report only the heard recording after switching Artist
     assert.doesNotMatch(fs.readFileSync(s.diagnostics.file, 'utf8'), /shuffle|artist/i);
     await s.call('AUTH:LOGOUT');
     assert.equal(s.report().shuffleModes.events.length, 0);
+});
+
+test('shuffle diagnostics distinguish a saved Artist Only restore from the live My Station mode', async t => {
+    const s = modeTracePlayer(t);
+    const modesByStation = new Map();
+    s.api.getStationModes = async id => modes(modesByStation.get(id) ?? 5);
+    s.api.setStationMode = async (id, mode) => { modesByStation.set(id, mode); return modes(mode); };
+    let reads = 0;
+    s.api.getPlaylist = async () => ({ tracks: [track(0, 'private-' + ++reads)] });
+    await s.call('CONTENT:PLAY_SHUFFLE');
+    for (let i = 0; i < 2; i++) {
+        const state = s.getCurrentState();
+        s.heard(state);
+        const pending = await s.call('PLAYER:PREPARE_MIX', { ...state, remaining: 120 });
+        if (i === 0) assert.equal(pending, null);
+        else assert.equal(s.call('PLAYER:MIX_BUFFER', pending.id, true), true);
+        await s.call('PLAYER:CMD', { action: 'next', value: { ...state, natural: true, elapsed: 180 } });
+    }
+    s.heard(s.getCurrentState(), true);
+    const rows = s.report().shuffleModes.events;
+    assert.deepEqual(rows.map(row => row.savedReturnMode), [null, null, 'Artist Only']);
+    assert.deepEqual(rows.map(row => row.beforeStart), ['Artist Only', 'Artist Only', 'My Station']);
+    assert.equal(rows[2].reported, 'My Station');
+    assert.equal(rows[2].playlist, 'preloaded');
+    assert.equal(rows[2].selection.reason, 'Only eligible song');
+});
+
+test('shuffle diagnostics preserve saved mode zero and resolve other modes from the station offer', async t => {
+    for (const [id, name] of [[0, 'My Station'], [1091989, 'Energy Boost'], [null, null]]) {
+        const s = modeTracePlayer(t, true, {}, { getShuffleReturnMode: () => id });
+        await s.call('CONTENT:PLAY_SHUFFLE');
+        s.heard(s.getCurrentState());
+        const [row] = s.report().shuffleModes.events;
+        assert.equal(row.savedReturnMode, name);
+        assert.equal(row.stationArtistPositions, null);
+        assert.equal(row.artistMatchesStationName, null);
+        assert.equal(row.selection.changedPick, false);
+        assert.equal(row.selection.avoidRecent, false);
+        assert.equal(row.selection.preferUnthumbed, false);
+    }
+});
+
+test('shuffle diagnostics explain the final pick from the original playlist with both preferences enabled', async t => {
+    const s = modeTracePlayer(t, true, { preload: true, avoidRecent: true, preferUnrated: true });
+    s.api.getStations = async () => ['station-1', 'station-2'].map(stationId =>
+        ({ stationId, name: 'Private Artist Radio' }));
+    await s.loadStations();
+    const song = (n, id, artistName, rating) => ({ ...track(rating, 'token-' + n),
+        artistName, pandoraId: 'TR:' + id });
+    s.playlists.push({ tracks: [song(0, 9001, 'Other', 0)] }, { tracks: [
+        song(1, 9001, 'Other', 0), song(2, 9002, 'Private Artist', 1),
+        song(3, 9003, 'Other', 0), song(4, 9004, 'private  artist', 0),
+        { ...track(0, 'ad'), isAd: true }, song(5, 9005, 'Private Artist', 0)
+    ] });
+    await s.call('CONTENT:PLAY_SHUFFLE');
+    const first = s.getCurrentState();
+    // The preload picked the first song. Listening history changes before the handoff.
+    const ready = await s.call('PLAYER:PREPARE_MIX', { ...first, remaining: 120 });
+    assert.equal(ready.trackToken, 'token-1');
+    s.call('PLAYER:MIX_BUFFER', ready.id, true);
+    s.heard(first);
+    await s.call('PLAYER:CMD', { action: 'next', value: { ...first, natural: true, elapsed: 180 } });
+    assert.equal(s.getCurrentState().trackToken, 'token-3');
+    s.heard(s.getCurrentState());
+    const row = s.report().shuffleModes.events[1];
+    assert.equal(row.playlist, 'preloaded');
+    assert.equal(row.usedPreloadedAudio, false);
+    assert.equal(row.pick, 3);
+    assert.equal(row.artistMatchesStationName, false);
+    assert.deepEqual(row.stationArtistPositions, [2, 4, 5], 'the ad is not a song');
+    assert.deepEqual(row.selection, {
+        avoidRecent: true, preferUnthumbed: true, changedPick: true,
+        reason: "Avoid recent repeats → Prefer unthumbed songs → Pandora's order",
+        considered: [1, 2, 3, 4], recentPositions: [1], thumbedPositions: [2],
+        unknownRatingPositions: [], tiedPositions: [3, 4]
+    });
+    assert.doesNotMatch(JSON.stringify(row), /token-|Private|TR:|900[1-5]|fixture\.invalid/i);
 });
 
 test('shuffle diagnostics distinguish playlist reuse from actual audio on natural endings and skips', async t => {

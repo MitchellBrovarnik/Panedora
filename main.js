@@ -65,7 +65,8 @@ let signOutUnsaved = false;
 let currentStation = null;
 let activeMix = null;
 const recentSongs = new SmartShuffle.RecentSongs(app.isPackaged ? null :
-    selection => sendToUI('UI:SHUFFLE_PICK', selection));
+    selection => sendToUI('UI:SHUFFLE_PICK', selection),
+    shuffleTrace ? (choices, picked, smart) => shuffleTrace.selection(choices, picked, smart) : null);
 let historySession = null;
 let mixPreparation = null;
 let mixReplacement = null;
@@ -1640,12 +1641,19 @@ async function readStationPlaylist(stationId, { start = false, startingAtTrackId
     const mix = activeMix;
     const localShuffle = !!mix;
     const restoreMode = start && !localShuffle ? config.getShuffleReturnMode(stationId) : null;
+    // Capture the pending restore before this turn can save a new one.
+    // A missing record is different from a saved My Station (mode 0).
+    const savedMode = check ? config.getShuffleReturnMode(stationId) : null;
+    if (check) check.savedReturnMode = savedMode == null ? null : shuffleTrace.mode(null, savedMode);
     const saveError = { error: 'Could not save the station’s previous tune mode. Try Play again.' };
 
     // A refill can have a different mode from the song still playing. Mark
     // only confirmed fallback songs and wait for the renderer to hear one.
     function forMode(result, modeId, offer, discarded) {
-        if (check) shuffleTrace.playlist(check, result, offer, discarded, modeId);
+        if (check) {
+            if (savedMode != null) check.savedReturnMode = shuffleTrace.mode(offer, savedMode);
+            shuffleTrace.playlist(check, result, offer, discarded, modeId);
+        }
         if (mix?.tuneMode && modeId === MY_STATION_MODE_ID && result.tracks?.length) {
             mix.fallbackTracks ??= new WeakSet();
             for (const track of result.tracks) {

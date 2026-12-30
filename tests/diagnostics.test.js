@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { Diagnostics, ShuffleModeTrace } = require('../diagnostics');
+const { RecentSongs } = require('../smart-shuffle');
 
 function directoryFor(t) {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-diagnostics-'));
@@ -39,6 +40,34 @@ test('shuffle traces expire in memory, preserve unknowns and never reveal names,
     log.close();
     assert.doesNotMatch(fs.readFileSync(log.file, 'utf8'), /shuffleModes|Discovery|artistMatches/i);
     assert.equal(JSON.parse(new Diagnostics(dir, {}).report().text).shuffleModes, undefined);
+});
+
+test('a shuffle refill keeps artist positions separate from the remaining queue and preserves unknowns', () => {
+    const trace = new ShuffleModeTrace(new Set());
+    const recent = new RecentSongs(null, trace.selection.bind(trace));
+    const smart = { avoidRecent: true, preferUnrated: true };
+    const song = (artistName, rating) => ({ artistName, rating, songTitle: 'Secret song',
+        audioURL: 'https://private.invalid/stream', trackToken: 'Secret token' });
+    const first = [song('Other', -1)];
+    const refill = [song(undefined, 0), song('Private', undefined), song('private', 0)];
+    for (const tracks of [first, refill]) {
+        trace.playlist(trace.begin({ smart }, 'station', false), { tracks }, { currentModeId: 0 }, null, 0);
+    }
+    const queue = first.concat(refill);
+    recent.prioritize(queue, 0, smart);
+    trace.heard(queue[0], 'Private Radio', false);
+    const [row] = trace.report().events;
+    assert.equal(row.pick, 1);
+    assert.deepEqual(row.stationArtistPositions, [2, 3]);
+    assert.deepEqual(row.artistUnknownPositions, [1]);
+    assert.equal(row.artistMatchesStationName, null);
+    assert.deepEqual(row.selection, {
+        avoidRecent: true, preferUnthumbed: true, changedPick: true,
+        reason: "Prefer unthumbed songs → Pandora's order", positionBasis: 'remaining queue', queuePick: 2,
+        considered: [1, 2, 3, 4], recentPositions: [], thumbedPositions: [1],
+        unknownRatingPositions: [3], tiedPositions: [2, 4]
+    });
+    assert.doesNotMatch(JSON.stringify(row), /Secret|private|https:/i);
 });
 
 test('on reopening after a force-kill, the prior session remains available for export', t => {
