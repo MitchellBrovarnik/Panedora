@@ -8,20 +8,25 @@ const { isSong, recordingId } = require('./smart-shuffle');
 const SESSION_FILE = /^\d{13}-[\da-f-]{36}\.json$/;
 const MAX_SESSIONS = 4;
 const MAX_EVENTS = 60;
+// Two complete 126-station rounds plus room for retries. Memory only.
+const MAX_TRIAL_EVENTS = 300;
 const MAX_FILE_BYTES = 32 * 1024;
 
 // Only enabled for an explicit troubleshooting run. Keep playback out of
 // session files, including on shutdown. Export labels, counts and comparisons
 // only, never a raw API response, station ID, title, artist or play token.
 class ShuffleModeTrace {
-    constructor(tunes) {
+    constructor(tunes, advance = false) {
         this.tunes = tunes;
+        this.advance = advance;
+        this.now = () => performance.now();
         this.clear();
     }
 
     clear() {
         this.stations = new Map();
         this.preloads = new WeakMap();
+        this.turns = new WeakMap();
         this.tracks = new WeakMap();
         this.events = [];
     }
@@ -39,12 +44,40 @@ class ShuffleModeTrace {
             reported: this.mode(offer, offer.currentModeId), matches });
     }
 
-    begin(mix, stationId, start) {
+    elapsed(start) {
+        return Math.max(0, Math.round(this.now() - start));
+    }
+
+    // Keep retries on the same turn. A replacement download may fail while
+    // the earlier buffer is still good. Never export slot IDs or track data.
+    prepare(slot) {
+        const { mix, stationId, playbackGeneration, modeRevision } = slot;
+        let turn = this.turns.get(mix);
+        if (!turn || turn.stationId !== stationId || turn.generation !== playbackGeneration ||
+            turn.revision !== modeRevision) {
+            turn = { stationId, generation: playbackGeneration, revision: modeRevision, attempts: [] };
+            this.turns.set(mix, turn);
+        }
+        const attempt = { status: 'checking mode' };
+        turn.attempts.push(attempt);
+        return { attempt, started: this.now(), turn };
+    }
+
+    transition(mix, stationId, generation, trigger, fallback, pauseRevision) {
+        const turn = this.turns.get(mix);
+        this.turns.delete(mix);
+        const attempts = turn?.stationId === stationId && turn.generation === generation &&
+            turn.revision === mix.modeRevision ? turn.attempts : [];
+        return { started: this.now(), trigger, fallback, attempts, pauseRevision };
+    }
+
+    begin(mix, stationId, start, transition) {
         if (!this.stations.has(stationId)) this.stations.set(stationId, this.stations.size + 1);
         const check = { station: this.stations.get(stationId),
             requested: this.tunes.has(mix.tuneMode) ? mix.tuneMode : 'My Station',
             playlist: start ? 'start' : 'refill', preloadEnabled: !!mix.smart?.preload, changes: [] };
         if (start) {
+            if (transition) check.transition = transition;
             const preload = this.preloads.get(mix);
             this.preloads.delete(mix);
             if (preload?.stationId === stationId && preload.revision === mix.modeRevision) {
@@ -125,7 +158,7 @@ class ShuffleModeTrace {
         };
     }
 
-    heard(track, stationName, usedPreloadedAudio) {
+    heard(track, stationName, usedPreloadedAudio, pauseRevision) {
         const entry = this.tracks.get(track);
         if (!entry) return;
         this.tracks.delete(track);
@@ -139,17 +172,79 @@ class ShuffleModeTrace {
         row.artistMatchesStationName = station && artists[row.pick - 1] ?
             row.stationArtistPositions.includes(row.pick) : null;
         row.usedPreloadedAudio = typeof usedPreloadedAudio === 'boolean' ? usedPreloadedAudio : null;
+        // Only the first heard song from a playlist can be the station switch.
+        if (row.transition?.heard) delete row.transition;
+        if (row.transition) {
+            row.transition.heard = true;
+            // An intentional pause must not look like a slow song change.
+            if (pauseRevision === row.transition.pauseRevision) row.switchToPlayingMs = this.elapsed(row.transition.started);
+            else row.pausedDuringSwitch = true;
+        }
         this.add('heard', row);
     }
 
     add(event, row) {
-        this.events.push({ at: new Date().toISOString(), event, ...row });
-        if (this.events.length > MAX_EVENTS) this.events.shift();
+        const at = new Date().toISOString();
+        if (this.advance) {
+            const { station, requested, savedReturnMode, beforeStart, target, reported, trackModeHint,
+                changes, playlist, usedPreloadedAudio, switchToPlayingMs, pausedDuringSwitch, transition } = row;
+            this.events.push({ at, event, station, trigger: transition?.trigger ?? 'refill',
+                requested, savedReturnMode, beforeStart, target, reported, trackModeHint,
+                ...(changes.length && { changes }), playlist, usedPreloadedAudio, switchToPlayingMs, pausedDuringSwitch,
+                preload: transition?.attempts, fallback: row.conflict ? 'Another stream' :
+                    usedPreloadedAudio ? undefined : transition?.fallback });
+        } else {
+            this.events.push({ at, event, ...row });
+        }
+        if (this.events.length > (this.advance ? MAX_TRIAL_EVENTS : MAX_EVENTS)) this.events.shift();
     }
 
     report() {
-        return { songsHeard: this.events.filter(row => row.event === 'heard').length, events: this.events.slice() };
+        const heard = this.events.filter(row => row.event === 'heard');
+        const events = this.events.slice();
+        if (!this.advance) return { songsHeard: heard.length, events };
+        const switches = heard.filter(row => ['skip', 'natural'].includes(row.trigger));
+        const warm = switches.filter(row => row.usedPreloadedAudio);
+        const cold = switches.filter(row => row.usedPreloadedAudio === false);
+        const attempts = events.flatMap(row => row.preload ?? []);
+        return { songsHeard: heard.length, summary: {
+            stationsHeard: new Set(heard.map(row => row.station)).size,
+            failed: events.length - heard.length,
+            modeChangesSentAhead: attempts.filter(a => a.sent).length,
+            modeChangesConfirmedAhead: attempts.filter(a => a.change === 'confirmed').length,
+            switches: switches.length, usedBufferedAudio: warm.length,
+            preloadToReadyMs: timings(attempts.map(a => a.readyMs)),
+            bufferedSwitchMs: timings(warm.map(row => row.switchToPlayingMs)),
+            unbufferedSwitchMs: timings(cold.map(row => row.switchToPlayingMs)),
+            naturalEndMs: timings(switches.filter(row => row.trigger === 'natural').map(row => row.switchToPlayingMs)),
+            skipMs: timings(switches.filter(row => row.trigger === 'skip').map(row => row.switchToPlayingMs))
+        }, events };
     }
+}
+
+function timings(values) {
+    const times = values.filter(Number.isFinite).sort((a, b) => a - b);
+    if (!times.length) return { count: 0 };
+    const percentile = p => times[Math.ceil(p * times.length) - 1];
+    const mid = Math.floor(times.length / 2);
+    const median = times.length % 2 ? times[mid] : (times[mid - 1] + times[mid]) / 2;
+    return { count: times.length, median, p95: percentile(0.95), max: times.at(-1) };
+}
+
+// Keep the summary readable and each transition on a single line. Pretty
+// printing hundreds of nested attempts makes a full round hard to share.
+function reportText(shuffleModes, sessions) {
+    const format = 'Panedora diagnostics';
+    if (!shuffleModes?.summary) return JSON.stringify({ format, shuffleModes, sessions }, null, 2);
+    const { songsHeard, summary, events } = shuffleModes;
+    return [
+        `{ "format": "${format}", "shuffleModes": {`,
+        `"songsHeard": ${songsHeard}, "summary": ${JSON.stringify(summary, null, 2)},`,
+        '"events": [',
+        events.map(row => JSON.stringify(row)).join(',\n'),
+        '] },',
+        `"sessions": ${JSON.stringify(sessions)} }`
+    ].join('\n');
 }
 
 function normalize(value) {
@@ -255,7 +350,7 @@ class Diagnostics {
         return sessions.length || shuffleModes ? {
             previousInterrupted: this.previousInterrupted,
             ...(shuffleModes && { shuffleSongs: shuffleModes.songsHeard }),
-            text: JSON.stringify({ format: 'Panedora diagnostics', shuffleModes, sessions }, null, 2)
+            text: reportText(shuffleModes, sessions)
         } : null;
     }
 }

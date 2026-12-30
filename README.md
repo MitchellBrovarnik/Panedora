@@ -189,6 +189,20 @@ To package the app locally, run `npm run build`. If the desktop interface change
 
 After an interrupted session, Panedora may offer **Review log** on the next launch. You can also open **Settings → Support → Submit diagnostic log**. Review the local report and choose **Copy log** to share it manually. Opening the report does not send it anywhere.
 
+### Try changing the next station’s mode during preload
+
+Fully quit Panedora, including the tray icon. From a desktop checkout with dependencies installed, run `npm start -- --preload-station-mode`. Enable station preloading in a local mix, choose the listening mode and select **Save and play**. The first station starts normally. As you listen, Panedora can change the mode of the next station before buffering it. The first visit to each station is particularly useful for this test.
+
+**This changes the live station on Pandora.** Other clients can see the change, even if you stop before hearing the upcoming station. Panedora saves the individual mode on this profile before sending a change and attempts to restore it the next time you open that station individually. Quitting does not undo mode changes. Signing out clears the saved return modes.
+
+Try both natural endings and skips, including a few quick skips. **Before quitting or signing out**, use **Settings → Support → Submit diagnostic log → Copy log**. The experiment automatically includes a `shuffleModes.summary` and the latest 300 events in memory. The summary covers those retained events. The report uses station numbers and omits station names, song names, playback tokens and URLs.
+
+- Each `preload` attempt shows the initial mode, any requested change and its outcome. `changeMs` includes the final eligibility check. `readyMs` measures the time from beginning preparation to a usable audio buffer.
+- Compare `beforeStart`, `reported`, `trackModeHint` (when available) and `usedPreloadedAudio`. A ready buffer can still be discarded at the switch. Look for `fallback` on a miss.
+- `switchToPlayingMs` measures from the start of the station switch in Panedora until the audio element reports playback. Pauses during a switch are excluded. The summary separates skips and natural endings, with median, 95th percentile and maximum times in milliseconds.
+
+Start normally with `npm start` to disable the experiment. The separate diagnostics command below keeps the usual timing for mode changes.
+
 ### Check the listening mode in a local shuffle
 
 From a desktop checkout with dependencies installed, run `npm start -- --shuffle-diagnostics`. Choose **Edit mix → My Station → Save and play**. Let a few songs finish naturally and skip a few others. Open the diagnostic log and copy it **before quitting or signing out**. Opening the station individually can restore its previous mode.

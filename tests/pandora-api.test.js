@@ -894,3 +894,101 @@ test('silent mix lookahead never signs in, verifies or requests a station start'
         assert.equal(calls[1].signal.aborted, true);
     }
 });
+
+test('advance mode changes stop on a stale offer, ineligible target or failed restore save', async () => {
+    for (const [current, target, saveAttempts] of [[null, 0, 0], [1091989, 0, 0], [5, 5, 0], [5, 0, 1]]) {
+        const { api, calls } = setup([{ status: 200, body: modeResponse(current) }]);
+        let saves = 0;
+        const result = await api.setStationMode('next', target, {
+            background: true, expectedModeId: 5, onModeRequest: () => { saves++; return false; }
+        });
+        assert.equal(result.success, false);
+        assert.equal(result.modeRequestSent, false);
+        assert.equal(saves, saveAttempts);
+        assert.equal(calls.length, 1);
+    }
+    const { api, calls } = setup([{ status: 200, body: modeResponse(5) }]);
+    const result = await api.setStationMode('next', 0, { background: true, expectedModeId: 5 });
+    assert.equal(result.modeRequestSent, false, 'a missing save hook must fail closed');
+    assert.equal(calls.length, 1);
+});
+
+test('neither an advance mode check nor its write signs in, requests verification or retries', async () => {
+    for (const sent of [false, true]) {
+        for (const failure of [blocked(), { status: 401, body: { errorCode: 1000 } }]) {
+            const { api, calls } = setup(sent ? [{ status: 200, body: modeResponse(0) }, failure] : [failure]);
+            let attempts = 0;
+            api.onSessionExpired = api.onVerificationRequired = () => { attempts++; return true; };
+            const result = await api.setStationMode('next', 1091989, {
+                background: true, expectedModeId: 0, onModeRequest: () => true
+            });
+            assert.equal(result.success, false);
+            assert.equal(result.modeRequestSent, sent);
+            assert.equal(attempts, 0);
+            assert.equal(calls.length, sent ? 2 : 1);
+        }
+    }
+});
+
+test('cancelling advance tuning before dispatch never saves or changes a mode', async () => {
+    for (const stage of ['preflight', 'cookies']) {
+        const abort = new AbortController();
+        const check = Promise.withResolvers();
+        const { api, calls, electron } = setup([() => check.promise]);
+        const cookies = Promise.withResolvers();
+        let saves = 0;
+        const pending = api.setStationMode('next', 0, {
+            background: true, expectedModeId: 5, signal: abort.signal, onModeRequest: () => { saves++; }
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        electron.session.defaultSession.cookies.get = () => cookies.promise;
+        if (stage === 'preflight') abort.abort();
+        check.resolve({ status: 200, body: modeResponse(5) });
+        await new Promise(resolve => setImmediate(resolve));
+        abort.abort();
+        cookies.resolve([]);
+        const result = await pending;
+        assert.equal(calls[0].signal.aborted, true);
+        assert.equal(result.cancelled, true);
+        assert.equal(result.modeRequestSent, false);
+        assert.equal(saves, 0);
+        assert.equal(calls.length, 1);
+    }
+});
+
+test('an advance write survives a skip once sent and uses its own deadline', async t => {
+    const deadline = new AbortController();
+    const timer = t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    const reply = Promise.withResolvers();
+    const { api, calls } = setup([{ status: 200, body: modeResponse(5) }, () => reply.promise]);
+    const slot = new AbortController();
+    let saves = 0;
+    const pending = api.setStationMode('next', 0, {
+        background: true, expectedModeId: 5, signal: slot.signal, isCurrent: () => !slot.signal.aborted,
+        onModeRequest: () => { saves++; return calls.length === 1; }
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    slot.abort();
+    assert.equal(saves, 1);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].signal.aborted, false);
+    assert.equal(timer.mock.calls[0].arguments[0], 8000);
+    reply.resolve({ status: 200, body: modeResponse(0) });
+    assert.equal((await pending).success, true);
+});
+
+test('the advance write deadline releases the handoff without retrying an uncertain change', async t => {
+    const deadline = new AbortController();
+    t.mock.method(AbortSignal, 'timeout', () => deadline.signal);
+    const { api, calls } = setup([{ status: 200, body: modeResponse(5) }, () =>
+        new Promise((resolve, reject) => {
+            calls[1].signal.addEventListener('abort', () => reject(calls[1].signal.reason));
+            deadline.abort();
+        })]);
+    const result = await api.setStationMode('next', 0, {
+        background: true, expectedModeId: 5, onModeRequest: () => true
+    });
+    assert.equal(result.success, false);
+    assert.equal(result.modeRequestSent, true);
+    assert.equal(calls.length, 2);
+});

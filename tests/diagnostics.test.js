@@ -70,6 +70,42 @@ test('a shuffle refill keeps artist positions separate from the remaining queue 
     assert.doesNotMatch(JSON.stringify(row), /Secret|private|https:/i);
 });
 
+test('advance trial copies two 126-station rounds, measures playback separately and excludes pauses', t => {
+    const log = new Diagnostics(directoryFor(t), {});
+    const trace = new ShuffleModeTrace(new Set(), true);
+    let clock = 0;
+    trace.now = () => clock;
+    const mix = { smart: { preload: true }, modeRevision: 1 };
+    for (let i = 0; i < 252; i++) {
+        const stationId = 'hidden-station-' + (i % 126);
+        const prep = trace.prepare({ mix, stationId, playbackGeneration: i, modeRevision: 1 });
+        clock += 380;
+        Object.assign(prep.attempt, { status: 'ready', readyMs: trace.elapsed(prep.started) });
+        const transition = trace.transition(mix, stationId, i, i % 2 ? 'natural' : 'skip', undefined, 1);
+        const check = trace.begin(mix, stationId, true, transition);
+        const song = { songTitle: 'private song', audioURL: 'https://fixture.invalid', trackToken: 'private' };
+        trace.playlist(check, { tracks: [song], preparedId: i }, { currentModeId: 0 }, null, 0);
+        clock += i === 0 ? 50000 : i % 2 ? 60 : 100;
+        trace.heard(song, 'private', true, i === 0 ? 2 : 1);
+    }
+    const copy = log.report(trace.report());
+    const { events, summary } = JSON.parse(copy.text).shuffleModes;
+    assert.equal(events.length, 252);
+    assert.equal(summary.stationsHeard, 126);
+    assert.equal(summary.preloadToReadyMs.median, 380);
+    assert.equal(summary.naturalEndMs.median, 60);
+    assert.equal(summary.skipMs.median, 100);
+    assert.equal(summary.bufferedSwitchMs.max, 100);
+    assert.equal(summary.bufferedSwitchMs.count, 251);
+    assert.equal(events[0].pausedDuringSwitch, true);
+    assert.equal(events[0].switchToPlayingMs, undefined);
+    assert.doesNotMatch(copy.text, /private|fixture|hidden-station/);
+    log.close();
+    assert.doesNotMatch(fs.readFileSync(log.file, 'utf8'), /switchToPlayingMs|shuffleModes/);
+    trace.clear();
+    assert.equal(trace.report().events.length, 0);
+});
+
 test('on reopening after a force-kill, the prior session remains available for export', t => {
     const directory = directoryFor(t);
     const result = spawnSync(process.execPath, ['-e', `
