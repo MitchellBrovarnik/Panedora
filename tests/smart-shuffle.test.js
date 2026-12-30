@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { RecentSongs, options, validOptions } = require('../smart-shuffle');
+const { RecentSongs, options, validOptions, reconcileRound } = require('../smart-shuffle');
 
 const song = (id, rating, token = 'play-' + id) => ({
     pandoraId: 'TR:' + id, trackToken: token, artistName: 'Artist', songTitle: 'Song ' + id,
@@ -9,6 +9,22 @@ const song = (id, rating, token = 'play-' + id) => ({
 const avoid = { avoidRecent: true };
 const prefer = { preferUnrated: true };
 const both = { ...avoid, ...prefer };
+
+test('removing the first station of a new saved round cannot cause an immediate repeat', () => {
+    const round = { name: 'Trip', remaining: ['C', 'B', 'A'], completed: [], recent: ['B'], next: ['B', 'C', 'A'] };
+    assert.deepEqual(reconcileRound(round, ['A', 'B']),
+        { name: 'Trip', remaining: ['A', 'B'], completed: [], recent: ['B'] });
+    assert.deepEqual(reconcileRound(round, ['A', 'B', 'C']), round);
+});
+
+test('damaged round data cannot duplicate a turn or inject an invalid next round', () => {
+    const round = { name: 'Trip', remaining: ['B'], completed: ['A'], recent: ['A'] };
+    const ids = ['A', 'B'];
+    assert.equal(reconcileRound({ ...round, remaining: ['A', 'B'] }, ids), null);
+    assert.equal(reconcileRound({ ...round, recent: null }, ids), null);
+    assert.deepEqual(reconcileRound({ ...round, next: ['A', 'A'] }, ids), round);
+    assert.deepEqual(reconcileRound({ ...round, next: ['A', 'C'] }, ids), round);
+});
 
 test('Smart Shuffle is opt-in and keeps only recognized boolean flags', () => {
     for (const value of [true, 'yes', null, [], { preload: 1 }, { unknown: true }]) assert.equal(validOptions(value), false);

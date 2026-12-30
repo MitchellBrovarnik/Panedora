@@ -147,6 +147,7 @@ let lastBackup = null;
 let markerId = null;
 let profileDamaged = false;
 let unsaved = false;
+let roundSaveTimer = null;
 
 function writeConfig(config) {
     if (!configCache) return false;
@@ -162,6 +163,11 @@ function writeConfig(config) {
         return false;
     }
     unsaved = false;
+    // Any successful profile write includes the latest in-memory round.
+    if (roundSaveTimer !== null) {
+        clearTimeout(roundSaveTimer);
+        roundSaveTimer = null;
+    }
     // Only retire a pending sign-out after replacing the old saved login.
     if (markerId !== null) {
         try {
@@ -370,7 +376,8 @@ module.exports = {
     hasUnsavedProfile: () => unsaved || !!pendingChanges,
     // Flush the latest intended profile. Signing in to another account during
     // a write failure supersedes the earlier request to remove the old login.
-    flushProfile: () => configCache ? !unsaved || writeConfig(configCache) : !pendingChanges || loadConfig(),
+    flushProfile: () => configCache ? (!unsaved && roundSaveTimer === null) || writeConfig(configCache)
+        : !pendingChanges || loadConfig(),
 
     // Credentials (encrypted at rest)
     getCredentials: async () => {
@@ -526,19 +533,35 @@ module.exports = {
         const mix = key && stored.localMixes?.[key];
         if (!Array.isArray(mix?.ids)) return { mode:'pandora', ids:[] };
         return { mode:mix.mode, ids:mix.ids, presets:mix.presets || [], activePreset:mix.activePreset,
+            ...(Array.isArray(mix.rounds) ? { rounds: mix.rounds } : {}),
             ...(typeof mix.lastShuffle === 'string' ? { lastShuffle: mix.lastShuffle } : {}),
             ...(mix.tuneMode ? { tuneMode: mix.tuneMode } : {}), ...(mix.smart ? { smart: mix.smart } : {}) };
     },
-    setLocalMix: ({ mode, ids, presets, activePreset, tuneMode, smart, lastShuffle }) => {
+    setLocalMix: ({ mode, ids, presets, activePreset, tuneMode, smart, lastShuffle, rounds }, onRoundWriteFailure) => {
         const stored = getConfig();
         const key = accountKey(stored.credentials?.email);
         if (!key) return false;
         const mix = { mode, ids, presets, activePreset };
+        if (rounds?.length) mix.rounds = rounds;
         if (lastShuffle) mix.lastShuffle = lastShuffle;
         if (mode === 'custom' && tuneMode) mix.tuneMode = tuneMode;
         if (mode === 'custom' && smart) mix.smart = smart;
         const localMixes = { ...stored.localMixes, [key]: mix };
         const next = { ...stored, localMixes };
+        // Never make a prepared handoff wait for two flushed file writes.
+        // Other settings writes and before-quit already flush the latest cache.
+        // The timer carries no profile data across sign-out or account changes.
+        if (onRoundWriteFailure && configCache) {
+            configCache = next;
+            if (roundSaveTimer === null) {
+                roundSaveTimer = setTimeout(() => {
+                    roundSaveTimer = null;
+                    if (!writeConfig(configCache)) onRoundWriteFailure();
+                }, 100);
+                roundSaveTimer.unref?.();
+            }
+            return true;
+        }
         if (!writeConfig(next)) return false;
         configCache = next;
         return true;

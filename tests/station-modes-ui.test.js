@@ -1744,6 +1744,110 @@ test('the mix limit blocks only new entries and a removed name can be reused in 
     assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-mix-shortcuts-first')), ['Mix 1', 'Mix 2']);
 });
 
+test('Edit mix keeps round progress per preset and sends only a confirmed reset for the renamed mix', async t => {
+    const { window, choose, node } = radioHome(t);
+    const presets = [
+        { name: 'Morning', ids: ['station-1', 'station-2'], progress: { completed: 1, total: 2, stationId: 'station-2' } },
+        { name: 'Night', ids: ['station-3'], rememberProgress: false, progress: { completed: 0, total: 1, stationId: 'station-3' } }
+    ];
+    const saved = { mode: 'custom', activePreset: 'Morning', ids: presets[0].ids, presets };
+    window.api.content.getMix = async () => structuredClone(saved);
+    const drafts = [];
+    let starts = 0;
+    window.api.content.playShuffle = async () => { starts++; };
+    window.api.content.saveMix = async draft => { drafts.push(structuredClone(draft)); return drafts.length > 1; };
+    const open = async () => {
+        choose('.radio-edit').click();
+        await tick();
+        choose('.mix-round summary').click();
+    };
+    await open();
+    const pick = value => {
+        const picker = choose('.mix-presets select');
+        picker.value = value;
+        picker.dispatchEvent(new window.Event('change'));
+    };
+    assert.equal(node('mix-remember').checked, true);
+    assert.equal(choose('.mix-round progress').position, 0.5);
+    assert.match(node('mix-round-count').textContent, /1 of 2 completed/);
+    assert.match(node('mix-round-help').textContent, /Station 2/);
+    node('mix-restart').click();
+    assert.equal(node('mix-restart').textContent, 'Confirm restart');
+    node('mix-keep').click();
+    assert.equal(node('mix-restart').textContent, 'Restart round');
+    node('mix-restart').click();
+    node('mix-restart').click();
+    assert.match(node('mix-round-help').textContent, /Save and play/);
+    assert.equal(node('mix-restart').textContent, 'Undo restart');
+    node('mix-restart').click();
+    assert.equal(choose('.mix-round progress').hidden, false);
+    node('mix-restart').click();
+    node('mix-restart').click();
+    node('mix-cancel').click();
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+    assert.deepEqual(drafts, []);
+    await open();
+    node('mix-restart').click();
+    pick('Night');
+    assert.equal(node('mix-remember').checked, false);
+    assert.equal(node('mix-keep').hidden, true);
+    assert.equal(node('mix-restart').hidden, true);
+    assert.match(node('mix-round-count').textContent, /0 of 1 completed/);
+    pick('');
+    assert.equal(node('mix-remember').checked, true);
+    assert.equal(node('mix-restart').hidden, true);
+    assert.equal(choose('.mix-round progress').hidden, true);
+    pick('Morning');
+    choose('.mix-presets input').value = 'Sunrise';
+    node('mix-restart').click();
+    node('mix-restart').click();
+    node('mix-play').click();
+    assert.equal(node('mix-restart').disabled, true);
+    await tick();
+    assert.equal(drafts.length, 1);
+    assert.equal(starts, 0);
+    assert.equal(node('mix-restart').disabled, false);
+    assert.equal(node('mix-restart').textContent, 'Undo restart');
+    node('mix-play').click();
+    await tick();
+    assert.equal(starts, 1);
+    assert.deepEqual(drafts[1], drafts[0]);
+    assert.equal(drafts[0].renamedFrom, 'Morning');
+    assert.equal(drafts[0].presets.some(preset => 'progress' in preset), false);
+    assert.deepEqual(drafts[0].presets.find(p => p.name === 'Night'),
+        { name: 'Night', ids: ['station-3'], rememberProgress: false });
+    assert.equal(drafts[0].presets.find(p => p.name === 'Sunrise').resetRound, true);
+});
+
+test('an unconfirmed restart cannot clear a round and Remember progress is opt-out per mix', async t => {
+    const { window, choose, node } = radioHome(t);
+    const mix = { name: 'Evening', ids: ['station-4'], progress: { completed: 0, total: 1, stationId: 'station-4' } };
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: mix.ids, activePreset: mix.name, presets: [mix] });
+    let draft, starts = 0;
+    window.api.content.saveMix = async options => { draft = options; return true; };
+    window.api.content.playShuffle = async () => { starts++; };
+    choose('.radio-edit').click();
+    await tick();
+    choose('.mix-round summary').click();
+    node('mix-restart').click();
+    node('mix-save').click();
+    await tick();
+    assert.equal(draft.presets[0].resetRound, undefined);
+    assert.equal(draft.presets[0].rememberProgress, undefined);
+    node('mix-editor').dispatchEvent(new window.Event('close'));
+    choose('.radio-edit').click();
+    await tick();
+    choose('.mix-round summary').click();
+    node('mix-remember').click();
+    assert.match(node('mix-round-help').textContent, /clears any saved progress/);
+    assert.equal(node('mix-restart').hidden, true);
+    node('mix-play').click();
+    await tick();
+    assert.equal(starts, 1);
+    assert.equal(draft.presets[0].rememberProgress, false);
+    assert.equal(draft.presets[0].resetRound, undefined);
+});
+
 test('New mix rejects reordered duplicates but allows different modes or smart preferences', async t => {
     const { window, choose, node } = radioHome(t);
     const original = { name: 'Focus', ids: ['station-2', 'station-1'], smart: { preload: false } };
@@ -1759,7 +1863,7 @@ test('New mix rejects reordered duplicates but allows different modes or smart p
     assert.equal(node('mix-save').disabled, true);
     assert.equal(node('mix-play').disabled, true);
     assert.match(choose('#mix-editor [role=status]').textContent, /already saved as “Focus”/i);
-    for (const id of ['mix-preload', 'mix-unrated', 'mix-recent']) {
+    for (const id of ['mix-preload', 'mix-unrated', 'mix-recent', 'mix-remember']) {
         node(id).click();
         assert.equal(node('mix-save').disabled, false);
         node(id).click();
@@ -1979,7 +2083,7 @@ test('the editor opens a legacy local-all mix as Custom with all eligible statio
     const source = dialog.querySelector('[aria-label="Shuffle source"]');
     assert.deepEqual(Array.from(source.options, option => option.value), ['pandora', 'custom']);
     assert.equal(source.value, 'custom');
-    assert.equal(dialog.querySelectorAll('input[type="checkbox"]:checked').length, 1);
+    assert.equal(dialog.querySelectorAll('.mix-options input[type="checkbox"]:checked').length, 1);
     const name = dialog.querySelector('[aria-label="Mix name"]');
     assert.equal(s.node('mix-save').disabled, true);
     name.value = 'Everything';
