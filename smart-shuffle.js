@@ -133,7 +133,8 @@ class RecentSongs {
 // unfinished station, even if audio for the following station is already ready.
 // Keep the live player's stacks independent from the stored copy.
 function captureRound(mix, members, finished = false) {
-    const remaining = mix.bag.filter(id => members.has(id)).reverse();
+    const bag = mix.deferred?.length ? mix.deferred.concat(mix.bag) : mix.bag;
+    const remaining = bag.filter(id => members.has(id)).reverse();
     if (!finished && members.has(mix.currentId)) remaining.unshift(mix.currentId);
     const pending = new Set(remaining);
     return {

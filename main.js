@@ -592,6 +592,7 @@ function reportStationStart(track) {
         return;
     }
     deferredStationStarts.delete(track);
+    if (activeMix && activeMix.currentId === currentStation.stationId) activeMix.turnStarted = true;
     api.trackStarted(currentStation.stationId, track.trackToken);
 }
 
@@ -3102,6 +3103,19 @@ function shuffleRound(candidates, mix) {
 // Only playback advances the order. A collection refresh can prune missing IDs.
 function syncMixRounds(mix, draw = false) {
     const eligible = new Set(mixCandidates(mix.all ? null : mix.ids));
+    // An empty collection cannot supply a replacement. Leave the selected
+    // station and remaining turns intact for Play to retry after a refresh.
+    if (draw && !eligible.size) return;
+    // A collection refresh can temporarily hide a saved station. Put returning
+    // turns at the end of the round so they don't displace a prepared song.
+    if (mix.name) {
+        if (mix.deferred?.length) mix.bag = mix.deferred.concat(mix.bag);
+        mix.deferred = mix.bag.filter(id => !eligible.has(id));
+        // The station may disappear after being drawn but before playback.
+        if (draw && !mix.turnStarted && mix.currentId != null && !eligible.has(mix.currentId)) {
+            mix.deferred.push(mix.currentId);
+        }
+    }
     mix.bag = mix.bag.filter(id => eligible.has(id));
     // The first draw of a new round can disappear while the outgoing
     // song is ending. Its turn never separated the two stations. Keep
@@ -3127,8 +3141,10 @@ function syncMixRounds(mix, draw = false) {
         if (!mix.bag.length) {
             mix.bag = mix.nextBag ?? shuffleRound(eligible, mix);
             mix.nextBag = null;
+            if (mix.name) mix.deferred = mix.ids.filter(id => !eligible.has(id));
         }
         mix.currentId = mix.bag.pop();
+        mix.turnStarted = false;
         if (mix.currentId != null) {
             const recent = mix.recentIds ??= [];
             recent.unshift(mix.currentId);
@@ -3140,6 +3156,7 @@ function syncMixRounds(mix, draw = false) {
     if (!mix.nextBag && eligible.size && mix.bag.length < 4) {
         mix.nextBag = shuffleRound(eligible, mix);
     }
+    return mix.currentId;
 }
 
 function peekMixStation(mix) {
@@ -3147,17 +3164,23 @@ function peekMixStation(mix) {
 }
 
 function nextMixStation(mix) {
-    syncMixRounds(mix, true);
+    const id = syncMixRounds(mix, true);
     // Only an actual draw changes the checkpoint. Peeking, background reads,
     // retries and Previous all leave this turn unfinished.
-    if (mix.currentId != null) rememberRound(mix);
-    return mix.currentId;
+    if (id != null) rememberRound(mix);
+    return id;
 }
 
 function savedRound(saved, preset) {
     if (!preset || preset.rememberProgress === false) return null;
     const round = saved.rounds?.find(item => item?.name === preset.name);
-    return SmartShuffle.reconcileRound(round, mixCandidates(preset.ids));
+    const eligible = mixCandidates(preset.ids);
+    const playable = SmartShuffle.reconcileRound(round, eligible);
+    if (playable && eligible.length < preset.ids.length) {
+        const accounted = new Set([...eligible, ...round.completed]);
+        playable.deferred = preset.ids.filter(id => !accounted.has(id));
+    }
+    return playable;
 }
 
 function rememberRound(mix, finished = false) {
@@ -3165,9 +3188,10 @@ function rememberRound(mix, finished = false) {
     const saved = config.getLocalMix?.();
     const preset = saved?.presets?.find(item => item.name === mix.name);
     if (!preset || preset.rememberProgress === false || preset.ids.length < 2) return;
-    const members = new Set(mixCandidates(mix.ids));
-    const snapshot = SmartShuffle.captureRound(mix, members, finished);
-    const round = SmartShuffle.reconcileRound(snapshot, mixCandidates(preset.ids));
+    // Persist the whole preset. Only the live player and editor filter out
+    // unavailable stations, which may have already played or still be due.
+    const snapshot = SmartShuffle.captureRound(mix, new Set(mix.ids), finished);
+    const round = SmartShuffle.reconcileRound(snapshot, preset.ids);
     if (!round) return;
     const rounds = (saved.rounds || []).filter(item => item?.name !== mix.name);
     rounds.push(round);
@@ -3405,6 +3429,7 @@ function playLocalShuffle(saved) {
         const round = savedRound(profile, profile.presets?.find(item => item.name === name));
         if (round) {
             mix.bag = round.remaining.reverse();
+            mix.deferred = round.deferred;
             mix.recentIds = round.recent;
             mix.nextBag = round.next?.slice();
         }

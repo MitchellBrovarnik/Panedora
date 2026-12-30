@@ -7687,6 +7687,99 @@ test('saved rounds keep advancing when a completed station disappears from the c
     assert.equal(s.progress('Trip').completed, 1);
     const reopened = await roundPlayer(profile);
     assert.equal((await reopened.play()).stationId, next);
+    assert.equal(reopened.progress('Trip').completed, 2, 'the returning station already had its turn');
+});
+
+test('a temporarily unavailable station keeps its turn without replacing a buffered song', async () => {
+    for (const missingAtStart of [false, true]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const ids = ['a', 'b', 'c', 'd', 'e'];
+        s.save({ name: 'Trip', ids, smart: { preload: true } });
+        const refresh = async hidden => {
+            s.api.getStations = async () => ids.map(stationId => ({ stationId, canShuffleStation: stationId !== hidden }));
+            await s.loadStations();
+        };
+        if (missingAtStart) await refresh('e');
+        const first = await s.play();
+        const missing = missingAtStart ? 'e' : first.shuffleMix.stationOrder[3];
+        if (!missingAtStart) await refresh(missing);
+        const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 120 });
+        assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+        await refresh(null);
+        await s.command('next', { ...first, natural: true, elapsed: 180 });
+        assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+        assert.equal(s.progress('Trip').completed, 1);
+
+        const reopened = await roundPlayer(profile);
+        const resumed = await reopened.play();
+        assert.equal(resumed.stationId, ready.stationId);
+        assert.deepEqual(new Set([first.stationId, ...resumed.shuffleMix.stationOrder]), new Set(ids));
+    }
+});
+
+test('losing a station during a natural handoff only completes the song that started', async () => {
+    for (const paused of [false, true]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const ids = ['a', 'b', 'c', 'd'];
+        s.save({ name: 'Trip', ids, smart: { preload: true } });
+        const first = await s.play();
+        const [, target, replacement] = first.shuffleMix.stationOrder;
+        const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 60 });
+        assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+        const outgoing = Promise.withResolvers();
+        s.api.playbackPaused = () => outgoing.promise;
+        const end = s.command('next', { ...first, natural: true, elapsed: 180 });
+        await tick();
+        const hideTarget = async () => {
+            s.api.getStations = async () => ids.filter(id => id !== target).map(stationId => ({ stationId }));
+            await s.loadStations();
+        };
+        if (paused) await s.pausePlayer();
+        else await hideTarget();
+        outgoing.resolve();
+        await end;
+        if (paused) {
+            assert.equal(s.getCurrentState().stationId, target);
+            assert.equal(s.getCurrentState().isPlaying, false);
+            await hideTarget();
+            await s.resumePlayer();
+        }
+        assert.equal(s.getCurrentState().stationId, replacement);
+        const reopened = await roundPlayer(profile);
+        assert.equal((await reopened.play()).stationId, replacement);
+        assert.equal(reopened.progress('Trip').completed, 1);
+    }
+});
+
+test('an empty collection during mode confirmation leaves the current round available to retry', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    s.save({ name: 'Trip', ids, smart: { preload: true } });
+    const first = await s.play();
+    const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 60 });
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+    const check = Promise.withResolvers();
+    const modes = s.api.getStationModes;
+    s.api.getStationModes = async id => { await check.promise; return modes(id); };
+    const end = s.command('next', { ...first, natural: true, elapsed: 180 });
+    await tick();
+    const remaining = JSON.parse(profile.json).rounds[0].remaining;
+    assert.equal(remaining[0], ready.stationId);
+    s.api.getStations = async () => [];
+    await s.loadStations();
+    check.resolve();
+    await end;
+    assert.equal(s.getCurrentState().isPlaying, false);
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+    await s.loadStations();
+    await s.resumePlayer();
+    assert.deepEqual(Array.from(s.getCurrentState().shuffleMix.stationOrder), remaining);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().stationId, remaining[1]);
+    assert.equal(s.progress('Trip').completed, 2);
 });
 
 test('saved rounds respect reset, opt-out and deletion even when reusing a preset name', async () => {
