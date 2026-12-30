@@ -46,8 +46,9 @@ function thumbPenalty(track) {
 }
 
 class RecentSongs {
-    constructor(reportSelection = null) {
+    constructor(reportSelection = null, traceSelection = null) {
         this.reportSelection = reportSelection;
+        this.traceSelection = traceSelection;
         this.played = new Map();
         this.saved = new Map();
     }
@@ -93,14 +94,18 @@ class RecentSongs {
     // non-song entry ends the search. Never loop, send skips or write feedback.
     pick(tracks, start, smart, now = Date.now(), phase = 'Playback') {
         const report = this.reportSelection && (smart?.avoidRecent || smart?.preferUnrated || smart?.preload);
-        if (!report && !smart?.avoidRecent && !smart?.preferUnrated) return start;
+        // A background pick can change at handoff. Observe only the final
+        // scoring pass, before prioritize moves the winner to the front.
+        const choices = this.traceSelection && phase === 'Playback' ? [] : null;
+        if (!report && !choices && !smart?.avoidRecent && !smart?.preferUnrated) return start;
         const candidates = report ? [] : null;
         let best = start, lowest = Infinity;
         for (let i = start; i < tracks.length && isSong(tracks[i]); i++) {
             const song = tracks[i];
-            const recentlyPlayed = smart.avoidRecent && this.isRecent(song, now);
-            const thumb = smart.preferUnrated ? thumbPenalty(song) : 0;
+            const recentlyPlayed = smart?.avoidRecent && this.isRecent(song, now);
+            const thumb = smart?.preferUnrated ? thumbPenalty(song) : 0;
             const penalty = (recentlyPlayed ? 3 : 0) + thumb;
+            choices?.push({ song, recent: !!recentlyPlayed, thumb, penalty });
             // Only report the criteria used. Never pass track data, tokens or URLs to the console.
             if (candidates) candidates.push({
                 position: i - start + 1,
@@ -110,10 +115,11 @@ class RecentSongs {
             if (penalty < lowest) {
                 best = i;
                 lowest = penalty;
-                if (!penalty && !candidates) break;
+                if (!penalty && !candidates && !choices) break;
             }
         }
         if (candidates?.length) this.reportSelection({ phase, picked: best - start + 1, candidates });
+        if (choices?.length) this.traceSelection(choices, best - start, smart);
         return best;
     }
 

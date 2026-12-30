@@ -159,9 +159,18 @@ window.RadioHome = (() => {
 
     function mixDetails(settings, stations) {
         const local = settings.mode !== 'pandora';
-        const ids = local ? settings.ids : stations.find(isShuffleCollectionStation)?.shuffleStationIds;
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
-        const members = settings.mode === 'all' ? eligible : eligible.filter(s => ids?.includes(idOf(s)));
+        let members;
+        if (local) {
+            // Home supplies stations in Jump back in order. Idle covers follow
+            // the saved mix instead. Legacy all-station mixes have no saved order.
+            const byId = new Map(eligible.map(station => [idOf(station), station]));
+            const ids = settings.mode === 'all' ? [...byId.keys()].sort() : new Set((settings.ids ?? []).map(String));
+            members = Array.from(ids, id => byId.get(id)).filter(Boolean);
+        } else {
+            const ids = stations.find(isShuffleCollectionStation)?.shuffleStationIds;
+            members = eligible.filter(s => ids?.includes(idOf(s)));
+        }
         const name = shuffleLabel(local, selectedMixName(settings));
         return { name, members, local };
     }

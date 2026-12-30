@@ -92,7 +92,7 @@ class PandoraAPI {
                 return response;
             } catch (error) {
                 PandoraAPI.assertCurrent(isCurrent);
-                // A speculative read must never trigger sign-in or a verification window.
+                // Background work must never trigger sign-in or a verification window.
                 if (options.background) throw error;
                 if (PandoraAPI.needsVerification(error) && this.onVerificationRequired && !verificationUsed) {
                     verificationUsed = true;
@@ -467,29 +467,47 @@ class PandoraAPI {
             return { success: false, modeRequestSent: false, error: 'Choose a mode offered by this station.' };
         }
         const generation = this.sessionGeneration;
-        const isCurrent = () => generation === this.sessionGeneration && (options.isCurrent?.() ?? true);
+        const background = options.background === true;
         let modeRequestSent = false;
+        // A skip cancels speculative reads. After dispatch the write can still
+        // land at Pandora, so let the handoff wait for its actual result.
+        const isCurrent = () => generation === this.sessionGeneration &&
+            ((background && modeRequestSent) || (!options.signal?.aborted && (options.isCurrent?.() ?? true)));
         try {
             // Re-read Pandora's offered modes so a stale menu or direct IPC call
             // cannot select an unavailable mode.
-            const offered = await this.getStationModes(stationId, { isCurrent });
+            const offered = await this.getStationModes(stationId, { isCurrent, background, signal: options.signal });
             PandoraAPI.assertCurrent(isCurrent);
             if (!offered.success) return { ...offered, modeRequestSent: false };
+            if (background && (offered.currentModeId == null || offered.currentModeId !== options.expectedModeId)) {
+                return { ...offered, success: false, modeRequestSent: false, error: 'The station mode changed during preload.' };
+            }
+            // A mix's preferred mode may have returned since the fallback
+            // was picked. Apply the same eligibility checks to the fresh choice.
+            if (options.resolveMode) modeId = options.resolveMode(offered);
             const selected = offered.modes.find(mode => mode.id === modeId);
             if (!offered.available || !selected?.available) {
                 return { ...offered, success: false, modeRequestSent: false, error: 'Choose a mode available for your station and subscription.' };
             }
+            if (options.resolveMode && offered.currentModeId === modeId) return offered;
             // Eligibility is tied to the current verified login and Pandora's
             // fresh station offer. Signing in again here replaces the session
             // that owns the playing stream and can create a self-conflict.
-            // Real expiry still renews through request() and the gate below.
+            // Only foreground requests may renew and retry.
+            const deadline = background ? AbortSignal.timeout(8000) : undefined;
             const response = await this.request('/v1/interactiveradio/setAndGetAvailableModes', { stationId, modeId }, {
-                isCurrent,
+                isCurrent, background, signal: deadline,
                 beforeRequest: () => {
                     // Automatic login may have downgraded the account since the
                     // first attempt. Every retry must pass the same Premium gate.
                     if (selected.premiumOnly && !this.hasPremiumAccess()) {
                         throw new Error('This mode requires a verified Pandora Premium subscription.');
+                    }
+                    // Register a sent change once, even if a foreground request
+                    // renews its session. Preloads also require a save hook.
+                    if ((background && (deadline.aborted || !options.onModeRequest)) ||
+                        (!modeRequestSent && options.onModeRequest?.() === false)) {
+                        throw Object.assign(new Error('Mode change cancelled.'), { cancelled: true });
                     }
                     modeRequestSent = true;
                 }
@@ -535,7 +553,11 @@ class PandoraAPI {
             if (PandoraAPI.isStreamConflict(response)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
             }
-            return { tracks: response.tracks || [], error: response.error || null };
+            const playlist = { tracks: response.tracks || [], error: response.error || null };
+            // Optional metadata on the existing reply is only a hint. Never
+            // use it in place of the separate station mode confirmation.
+            if (options.inspectModes) playlist.modeHint = response.currentModeId ?? response.modeId;
+            return playlist;
         } catch (error) {
             if (PandoraAPI.isStreamConflict(error)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
