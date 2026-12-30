@@ -140,6 +140,37 @@ jobs:
             cd ..
             npx electron-builder --linux --config electron-builder.config.js -p never
 
+      - name: Verify the static AppImage launcher and start Panedora
+        if: matrix.os == 'ubuntu-latest' && github.event_name == 'pull_request'
+        timeout-minutes: 2
+        shell: xvfb-run --auto-servernum bash -eo pipefail {0}
+        run: |
+          images=(release/*.AppImage)
+          test "${#images[@]}" -eq 1
+          test -x "${images[0]}"
+          image=${images[0]}
+          # Check the outer launcher even when the runner has libfuse2 installed.
+          headers=$(readelf -lWd "$image")
+          if grep -Eq 'INTERP|\(NEEDED\)' <<< "$headers"; then
+            echo "Expected a statically linked AppImage launcher"
+            exit 1
+          fi
+
+          profile=$(mktemp -d)
+          "$image" --user-data-dir="$profile" &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            kill -0 "$pid"
+            if grep -q 'Window initialized' "$profile"/diagnostics/*.json 2>/dev/null; then
+              echo "Packaged Panedora initialized through the AppImage launcher"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Panedora did not initialize in 30 seconds"
+          exit 1
+
       - name: Save release artifacts
         uses: actions/upload-artifact@v4
         with:

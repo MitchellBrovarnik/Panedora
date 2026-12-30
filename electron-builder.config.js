@@ -26,6 +26,10 @@ module.exports = {
     dmg: {
         writeUpdateInfo: false
     },
+    // The static AppImage launcher works without a system libfuse2 package.
+    toolsets: {
+        appimage: '1.0.3'
+    },
     linux: {
         target: ['AppImage', 'deb'],
         syncDesktopName: true,
