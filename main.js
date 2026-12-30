@@ -482,7 +482,11 @@ function getCurrentState() {
     const currentFeedback = feedbackForTrack(track);
     const trackEnded = !!catalogSession?.finished || !!pendingTrackEnd();
     const canReplay = !trackEnded || !!api?.hasPremiumAccess?.();
-    const preloadNextStation = activeMix?.smart?.preload && mixCandidates(activeMix.all ? null : activeMix.ids).length > 1;
+    const mixPreload = activeMix?.smart?.preload;
+    const preloadNextStation = mixPreload && mixCandidates(activeMix.all ? null : activeMix.ids).length > 1;
+    // Only a single-station mix can use the rest of this playlist. A station
+    // change gets its cover from the song selected by the mix preloader.
+    const previewPlaylistArt = !activeMix || (mixPreload && !preloadNextStation);
 
     return {
         track: track?.songTitle || null,
@@ -513,7 +517,7 @@ function getCurrentState() {
         stationModes: { ...stationModes, changing: stationModeChange?.generation === playbackGeneration },
         coverArt: PandoraAPI.getHighResArt(track?.albumArt),
         coverArtSources: PandoraAPI.getArtUrls(track?.albumArt),
-        upcomingArtwork: stationLoading || streamReclaimed || preloadNextStation ? [] : currentPlaylist
+        upcomingArtwork: stationLoading || streamReclaimed || !previewPlaylistArt ? [] : currentPlaylist
             .slice(currentTrackIndex + 1, currentTrackIndex + 3)
             .map(next => PandoraAPI.getArtUrls(next.albumArt)).filter(sources => sources.length),
         time: 0, // UI will track via audio element

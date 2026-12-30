@@ -6981,6 +6981,42 @@ test('ordinary launch changes the upcoming mode only with preload enabled and ke
     }
 });
 
+test('custom Shuffle exposes only the chosen cover at a natural station change', async () => {
+    const song = (rating, token) => ({ ...track(rating, token),
+        albumArt: [{ url: 'https://fixture.invalid/' + token + '.jpg' }] });
+    for (const smart of [{}, { preferUnrated: true }, { preferUnrated: true, preload: true }]) {
+        const s = await smartMix(smart);
+        const original = s.getCurrentState().stationId;
+        s.api.getPlaylist = async () => ({ tracks: [song(1, 'rated'), song(0, 'fresh'), song(1, 'other')] });
+        const cover = 'https://fixture.invalid/' + (smart.preferUnrated ? 'fresh' : 'rated') + '.jpg';
+        const prepared = await s.prepare();
+        if (smart.preload) {
+            assert.deepEqual(Array.from(prepared.artwork), [cover]);
+            s.invoke('PLAYER:MIX_BUFFER', prepared.id, true);
+        } else assert.equal(prepared, null);
+
+        await s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), natural: true } });
+        const state = s.getCurrentState();
+        assert.notEqual(state.stationId, original);
+        assert.equal(state.coverArt, cover);
+        assert.equal(state.upcomingArtwork.length, 0);
+    }
+});
+
+test('single-station mixes preview queued covers only with preload enabled', async () => {
+    for (const preload of [false, true]) {
+        const s = setup({ getLocalMix: () => ({ mode: 'custom', ids: ['station-1'], smart: { preload } }) });
+        const url = 'https://fixture.invalid/queued.jpg';
+        s.playlists.push({ tracks: [track(0, 'current'), { ...track(0, 'queued'), albumArt: [{ url }] }] });
+        await s.handlers.get('CONTENT:PLAY_SHUFFLE')();
+        const state = s.getCurrentState();
+        assert.equal(state.upcomingArtwork.length, preload ? 1 : 0);
+        if (preload) assert.equal(state.upcomingArtwork[0][0], url);
+        await s.skipTrack();
+        assert.equal(s.getCurrentState().coverArt, url);
+    }
+});
+
 test('smart preferences still select songs with preloading off and no repeat history crosses logout', async () => {
     const s = await smartMix({ avoidRecent: true, preferUnrated: true });
     const same = () => ({ ...track(0, 'same'), musicId: 'S42' });
