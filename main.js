@@ -1808,6 +1808,14 @@ async function readStationPlaylist(stationId, { start = false, startingAtTrackId
     if (start && (localShuffle || restoreMode === MY_STATION_MODE_ID)) {
         before = await api.getStationModes(stationId, { isCurrent });
         if (!isCurrent() || before.streamConflict || before.cancelled) return before;
+        const modeUnknown = offer => !offer.success || (offer.available && offer.currentModeId == null);
+        if (localShuffle && modeUnknown(before) && config.getShuffleReturnMode(stationId) === null) {
+            // Retry before starting the station. A read after a reset would
+            // save My Station in place of the listener's original mode.
+            before = await api.getStationModes(stationId, { isCurrent });
+            if (!isCurrent() || before.streamConflict || before.cancelled) return before;
+            if (modeUnknown(before)) return { error: 'Could not check the station’s previous tune mode. Try Play again.' };
+        }
         if (check) check.beforeStart = shuffleTrace.mode(before, before.currentModeId);
         if (localShuffle && before.success && before.currentModeId != null &&
             (before.currentModeId > MY_STATION_MODE_ID || mixTargetMode(mix.tuneMode, before) !== MY_STATION_MODE_ID) &&

@@ -4094,6 +4094,60 @@ test('preload saves before the write, checks the warmed station on skip and end,
     }
 });
 
+for (const preload of [false, true]) for (const incomplete of [false, true]) {
+    const problem = incomplete ? 'missing mode ID' : 'failed request';
+    test(`a natural Shuffle end retries the mode lookup after a ${problem} (preload ${preload})`, async t => {
+        // Match Artist Only when preloading so no background write has
+        // already saved the original mode before the handoff.
+        const mix = { mode: 'custom', ids: ['station-1', 'station-2'], smart: { preload },
+            tuneMode: preload ? 'Artist Only' : null };
+        const s = await preloadPlayer(t, { getLocalMix: () => mix }, mix.smart);
+        s.api.hasPremiumAccess = () => true;
+        const ready = preload && await s.prepare();
+        if (preload) assert.equal(s.call('PLAYER:MIX_BUFFER', ready.id, true), true);
+
+        const read = s.api.getStationModes;
+        s.api.getStationModes = async id => {
+            assert.equal(id, s.next);
+            s.api.getStationModes = read;
+            return incomplete ? modes(null) : { success: false, error: 'Offline' };
+        };
+        const playlist = s.api.getPlaylist;
+        s.api.getPlaylist = async (id, start, ...args) => {
+            const result = await playlist(id, start, ...args);
+            if (start) s.live.set(id, 0);
+            return result;
+        };
+        await s.advance(true);
+        assert.equal(s.getCurrentState().stationId, s.next);
+        assert.equal(s.started.length, 2);
+        if (preload) assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+        else assert.equal(s.live.get(s.next), 0);
+        await s.playStation(s.next);
+        assert.equal(s.live.get(s.next), 5);
+    });
+}
+
+test('Shuffle stops before a station reset when the original mode cannot be read', async t => {
+    const s = await preloadPlayer(t);
+    const read = s.api.getStationModes;
+    let attempts = 0;
+    s.api.getStationModes = async () => {
+        attempts++;
+        return attempts === 1 ? { success: false, error: 'Offline' } : modes(null);
+    };
+    await s.advance(true);
+    assert.equal(attempts, 2);
+    assert.deepEqual(s.reads, [[s.first.stationId, true, false]]);
+    assert.equal(s.started.length, 1);
+    assert.ok(s.messages.some(m => m.name === 'UI:ERROR'));
+    s.api.getStationModes = read;
+    assert.equal((await s.resumePlayer()).success, true);
+    assert.equal(s.getCurrentState().stationId, s.next);
+    await s.playStation(s.next);
+    assert.equal(s.live.get(s.next), 5);
+});
+
 test('a skip or direct open waits only for a dispatched advance write, then reads the live mode', async t => {
     for (const direct of [false, true]) {
         const s = await preloadPlayer(t);
