@@ -9,16 +9,16 @@ const SESSION_FILE = /^\d{13}-[\da-f-]{36}\.json$/;
 const MAX_SESSIONS = 4;
 const MAX_EVENTS = 60;
 // Two complete 126-station rounds plus room for retries. Memory only.
-const MAX_TRIAL_EVENTS = 300;
+const MAX_TIMING_EVENTS = 300;
 const MAX_FILE_BYTES = 32 * 1024;
 
 // Only enabled for an explicit troubleshooting run. Keep playback out of
 // session files, including on shutdown. Export labels, counts and comparisons
 // only, never a raw API response, station ID, title, artist or play token.
 class ShuffleModeTrace {
-    constructor(tunes, advance = false) {
+    constructor(tunes, timing = false) {
         this.tunes = tunes;
-        this.advance = advance;
+        this.timing = timing;
         this.now = () => performance.now();
         this.clear();
     }
@@ -60,7 +60,7 @@ class ShuffleModeTrace {
         }
         const attempt = { status: 'checking mode' };
         turn.attempts.push(attempt);
-        return { attempt, started: this.now(), turn };
+        return { attempt, started: this.now() };
     }
 
     transition(mix, stationId, generation, trigger, fallback, pauseRevision) {
@@ -185,7 +185,7 @@ class ShuffleModeTrace {
 
     add(event, row) {
         const at = new Date().toISOString();
-        if (this.advance) {
+        if (this.timing) {
             const { station, requested, savedReturnMode, beforeStart, target, reported, trackModeHint,
                 changes, playlist, usedPreloadedAudio, switchToPlayingMs, pausedDuringSwitch, transition } = row;
             this.events.push({ at, event, station, trigger: transition?.trigger ?? 'refill',
@@ -196,13 +196,13 @@ class ShuffleModeTrace {
         } else {
             this.events.push({ at, event, ...row });
         }
-        if (this.events.length > (this.advance ? MAX_TRIAL_EVENTS : MAX_EVENTS)) this.events.shift();
+        if (this.events.length > (this.timing ? MAX_TIMING_EVENTS : MAX_EVENTS)) this.events.shift();
     }
 
     report() {
         const heard = this.events.filter(row => row.event === 'heard');
         const events = this.events.slice();
-        if (!this.advance) return { songsHeard: heard.length, events };
+        if (!this.timing) return { songsHeard: heard.length, events };
         const switches = heard.filter(row => ['skip', 'natural'].includes(row.trigger));
         const warm = switches.filter(row => row.usedPreloadedAudio);
         const cold = switches.filter(row => row.usedPreloadedAudio === false);

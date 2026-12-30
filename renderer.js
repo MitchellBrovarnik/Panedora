@@ -815,7 +815,7 @@ async function editLocalMix(fresh = false) {
             ${smartChoice('mix-unrated', 'Prefer unthumbed songs', 'Per station',
                 'Favors unrated songs. Songs you’ve thumbed up can still play.')}
             ${smartChoice('mix-preload', 'Preload next station', 'Experimental',
-                'Buffers the next song for faster skips and smoother transitions.')}
+                'Sets the next station’s mode on Pandora and buffers audio for faster skips and transitions.')}
           </details></section>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
@@ -993,14 +993,24 @@ async function editLocalMix(fresh = false) {
             const playing = shuffleMix ?? (onDemand ? savedMix.returnMix : null);
             // The picker retains the original preset name during a rename.
             let hint = removedPresets.length ? '' : 'Applies next time you start Shuffle';
+            const modeChanged = tune.value !== (playing?.tuneMode || '');
+            const preloadChanged = choices.preload.checked !== !!playing?.smart?.preload;
             if (custom && picker.value && picker.value === playing?.name &&
-                tune.value !== (playing.tuneMode || '') && window.api.platform !== 'demo') {
-                hint = shuffleMix ? 'Listening mode changes on this mix’s next song.'
-                    : 'Listening mode changes when this mix resumes.';
+                (modeChanged || preloadChanged) && window.api.platform !== 'demo') {
+                if (shuffleMix) {
+                    const changes = [];
+                    if (modeChanged) changes.push('Listening mode changes on this mix’s next song.');
+                    if (preloadChanged) changes.push('Preloading changes when you save.');
+                    hint = changes.join(' ');
+                } else {
+                    const setting = modeChanged && preloadChanged ? 'Listening mode and preloading change' :
+                        modeChanged ? 'Listening mode changes' : 'Preloading changes';
+                    hint = setting + ' when this mix resumes.';
+                }
                 const currentIds = new Set(playing.ids);
                 if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
-                    Object.entries(choices).some(([key, box]) => box.checked !== !!playing.smart?.[key])) {
-                    hint += ' Station and Smarter Shuffle edits apply next time you start Shuffle.';
+                    Object.entries(choices).some(([key, box]) => key !== 'preload' && box.checked !== !!playing.smart?.[key])) {
+                    hint += ' Station and song preference edits apply next time you start Shuffle.';
                 }
             }
             status.textContent = (prefix + hint).trim();

@@ -1668,7 +1668,10 @@ test('the editor distinguishes a returning Shuffle mix from a different saved on
     assert.match(hint(), /when this mix resumes/);
     assert.doesNotMatch(hint(), /next time/);
     node('mix-preload').click();
-    assert.match(hint(), /resumes.*Smarter Shuffle.*next time/);
+    assert.match(hint(), /Listening mode and preloading change when this mix resumes/);
+    assert.doesNotMatch(hint(), /next time/);
+    node('mix-recent').click();
+    assert.match(hint(), /resumes.*song preference edits apply next time/);
 });
 
 test('renaming replaces the selected mix and keeps its chosen Home shortcut', async t => {
@@ -1821,6 +1824,7 @@ test('Custom Local explains the mode fallback and restores tuning per preset on 
         assert.equal(node(box.getAttribute('aria-labelledby')).textContent, name);
         assert.equal(label.querySelector('small').textContent, scope);
         assert.match(help.textContent, explanation);
+        if (id === 'mix-preload') assert.match(help.textContent, /mode.*Pandora|Pandora.*mode/i);
         assert.doesNotMatch(help.textContent, /favorites/i);
         assert.deepEqual(box.getAttribute('aria-describedby').split(' ').map(node), [label.querySelector('small'), help]);
         help.click();
@@ -2350,6 +2354,60 @@ test('idle New Home features the last heard mix without starting playback or cha
     ui.update({ stationId: 'station-2', isShuffle: false, shuffleMix: null, isPlaying: false });
     assert.equal(choose('.radio-feature h1').textContent, 'Station 2');
     assert.equal(choose('.radio-live span').textContent, 'Paused');
+});
+
+test('idle mix covers use saved membership order when every Jump back in tile changes', async t => {
+    const { window, ui, choose, events, stations } = radioHome(t);
+    ui.state.playerState = {};
+    const last = { name: 'All Stations', ids: stations.map(s => s.id).reverse() };
+    const selected = { name: 'Other', ids: ['station-4', 'gone', 'station-4', 'station-1', 'station-5', 'station-2'] };
+    window.api.content.getMix = async () => ({
+        mode: 'custom', activePreset: selected.name, ids: selected.ids, presets: [last, selected],
+        lastShuffle: { mode: 'custom', activePreset: last.name, ids: last.ids }
+    });
+    const covers = selector => Array.from(choose(selector).querySelectorAll('img'), img => img.src);
+    const images = ids => ids.map(i => stations[i].image);
+    const verify = () => {
+        assert.deepEqual(covers('.radio-cover'), images([11, 10, 9, 8]));
+        assert.deepEqual(covers('.radio-stack'), images([4, 1, 5]));
+        assert.match(choose('.radio-source small').textContent, /^4 stations/);
+    };
+    await window.RadioHome.refreshMix();
+    assert.deepEqual(covers('.radio-grid').slice(0, 6), images([0, 1, 2, 3, 4, 5]));
+    verify();
+    const original = choose('.radio-cover img');
+    events.Collection(stations.map((s, i) => ({ ...s, lastUpdated: i >= 6 ? 20000 - i : 0 })));
+    await window.RadioHome.refreshMix();
+    assert.deepEqual(covers('.radio-grid').slice(0, 6), images([6, 7, 8, 9, 10, 11]));
+    assert.equal(choose('.radio-cover img'), original);
+    verify();
+    ui.render('library');
+    ui.render('home');
+    await tick();
+    verify();
+    events.Collection(stations.map((s, i) => ({ ...s, canShuffleStation: i !== 10 && i !== 1 })));
+    assert.deepEqual(covers('.radio-cover'), images([11, 9, 8, 7]));
+    assert.deepEqual(covers('.radio-stack'), images([4, 5, 2]));
+    ui.update({ isPlaying: true, isShuffle: true, stationId: stations[5].id, shuffleMix: {
+        ...last, all: false, stationOrder: [5, 2, 11, 8].map(i => stations[i].id)
+    } });
+    assert.deepEqual(covers('.radio-cover'), images([5, 2, 11, 8]));
+    assert.deepEqual(covers('.radio-stack'), images([4, 5, 2]));
+});
+
+test('an unnamed all-stations mix keeps its artwork when the collection order changes', async t => {
+    const { window, ui, choose, events, stations } = radioHome(t);
+    ui.state.playerState = {};
+    const all = { mode: 'all', ids: [] };
+    window.api.content.getMix = async () => ({ ...all, lastShuffle: all });
+    await window.RadioHome.refreshMix();
+    const covers = selector => Array.from(choose(selector).querySelectorAll('img'), img => img.src);
+    const original = covers('.radio-cover');
+    assert.equal(new Set(original).size, 4);
+    events.Collection([...stations].reverse());
+    await window.RadioHome.refreshMix();
+    assert.deepEqual(covers('.radio-cover'), original);
+    assert.deepEqual(covers('.radio-stack'), original.slice(0, 3));
 });
 
 test('idle Home falls back for unavailable members and supports Pandora Shuffle without local artwork', async t => {

@@ -51,9 +51,10 @@ const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 
 const MY_STATION_MODE_ID = 0;
 // A saved preference is a name. Resolve Pandora's actual mode ID on each station.
 const MIX_TUNES = new Set(['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Faves', 'Artist Only', 'Energy Boost', 'Relax']);
-const advanceMixModes = process.argv.includes('--preload-station-mode');
-const shuffleTrace = advanceMixModes || process.argv.includes('--shuffle-diagnostics') ?
-    new ShuffleModeTrace(MIX_TUNES, advanceMixModes) : null;
+// Both switches control reporting only. Each local mix owns its preload setting.
+const tracePreload = process.argv.includes('--preload-station-mode');
+const shuffleTrace = tracePreload || process.argv.includes('--shuffle-diagnostics') ?
+    new ShuffleModeTrace(MIX_TUNES, tracePreload) : null;
 const WHATS_NEW_RELEASE_VERSION = '2.0.0';
 
 // Current state
@@ -68,7 +69,7 @@ let currentStation = null;
 let activeMix = null;
 const recentSongs = new SmartShuffle.RecentSongs(app.isPackaged ? null :
     selection => sendToUI('UI:SHUFFLE_PICK', selection),
-    shuffleTrace && !advanceMixModes ? (choices, picked, smart) => shuffleTrace.selection(choices, picked, smart) : null);
+    shuffleTrace && !tracePreload ? (choices, picked, smart) => shuffleTrace.selection(choices, picked, smart) : null);
 let historySession = null;
 let mixPreparation = null;
 let mixReplacement = null;
@@ -407,7 +408,6 @@ function sendLoginStatus(isLoggedIn, account) {
     signedOut = !isLoggedIn;
     pendingReplay = null;
     cancelMixPreparation();
-    pendingMixModes.clear();
     resetShuffleHistory();
     accountRevision++;
     currentStations = [];
@@ -443,7 +443,8 @@ function sendLoginStatus(isLoggedIn, account) {
         const { promise, resolve } = Promise.withResolvers();
         const timer = setTimeout(resolve, 1000);
         timer.unref?.();
-        historySession = { id: accountRevision, ready: promise, finish() { clearTimeout(timer); resolve(); } };
+        historySession = { id: accountRevision, accountKey: status.historyKey, ready: promise,
+            finish() { clearTimeout(timer); resolve(); } };
     }
     sendToUI('UI:LOGIN_STATUS', status);
 }
@@ -1466,22 +1467,30 @@ function cancelMixPreparation() {
     releaseMixSlot(mixPreparation);
 }
 
-// Save changes the tuning of future songs without restarting the current
-// track, drawing another station or disturbing the listener's manual queue.
-function updateMixMode(mix, tuneMode) {
-    if (mix.tuneMode === tuneMode) return;
-    mix.tuneMode = tuneMode;
-    mix.modeRevision++;
-    delete mix.fallbackTracks;
-    delete mix.notifiedStations;
+// Apply the controls that can change a live mode as soon as Save succeeds.
+// Keep the current song, station order and the round's other preferences.
+function updateMixPreparation(mix, preset) {
+    const tuneMode = preset.tuneMode ?? null;
+    const tuneChanged = mix.tuneMode !== tuneMode;
+    const preload = !!preset.smart?.preload;
+    const preloadChanged = !!mix.smart?.preload !== preload;
+    if (!tuneChanged && !preloadChanged) return;
+    if (tuneChanged) {
+        mix.tuneMode = tuneMode;
+        mix.modeRevision++;
+        delete mix.fallbackTracks;
+        delete mix.notifiedStations;
+    }
+    if (preloadChanged) mix.smart = SmartShuffle.options({ ...mix.smart, preload }).smart;
+    delete mix.modeAttempt;
     delete mix.preloadReason;
     if (mix !== activeMix) return;
 
     cancelMixPreparation();
-    // A one-station mix can advance within its current Pandora fragment.
-    currentPlaylist.splice(currentTrackIndex + 1);
+    // A preload-only edit must not discard a single station's queued songs.
+    if (tuneChanged) currentPlaylist.splice(currentTrackIndex + 1);
     sendToUI('UI:PLAYER_STATE', { shuffleMix: getCurrentState().shuffleMix,
-        upcomingArtwork: [], playlistLength: currentPlaylist.length });
+        resetMixPreload: true, upcomingArtwork: [], playlistLength: currentPlaylist.length });
 }
 
 // A buffered song still has to pass this check at the actual switch.
@@ -1491,44 +1500,71 @@ function matchesMixMode(mix, offer) {
     return offer.currentModeId === mixTargetMode(mix.tuneMode, offer);
 }
 
-// Only the explicit trial can change a mode before the handoff. Recheck the
-// preview and save the original mode at the last possible point before send.
+// Only one background change per upcoming station and turn, including a
+// last-window retry or replacement buffer. A new mix mode gets a fresh check.
+function triedUpcomingMode(slot) {
+    const previous = slot.mix.modeAttempt;
+    return previous?.stationId === slot.stationId && previous.generation === slot.playbackGeneration &&
+        previous.revision === slot.modeRevision;
+}
+
+// A mode change already sent to Pandora can finish after a quick sign-out
+// and sign-in. Keep only its completion signal, scoped to that account.
+function modeWriteKey(stationId) {
+    return (historySession?.accountKey ?? '') + '/' + stationId;
+}
+
 async function changeUpcomingMode(slot, offer, target, options) {
-    const { stationId, trial: { attempt, turn } } = slot;
-    const started = shuffleTrace.now();
-    turn.triedChange = true;
-    attempt.status = 'checking eligibility';
+    const { stationId, mix, playbackGeneration, modeRevision } = slot;
+    const key = modeWriteKey(stationId);
+    let pending;
+    const attempt = slot.timing?.attempt;
+    const started = attempt && shuffleTrace.now();
+    if (attempt) attempt.status = 'checking eligibility';
     try {
         const reply = await api.setStationMode(stationId, target, {
             ...options, expectedModeId: offer.currentModeId,
             onModeRequest() {
-                if (!options.isCurrent() || pendingMixModes.has(stationId) || pendingLogout) return false;
+                if (!options.isCurrent() || pendingMixModes.has(key) || pendingLogout) return false;
                 if (!rememberShuffleReturnMode(stationId, offer.currentModeId)) {
-                    attempt.change = 'could not save individual mode';
+                    if (attempt) attempt.change = 'could not save individual mode';
                     return false;
                 }
-                pendingMixModes.set(stationId, slot);
-                attempt.sent = true;
-                attempt.status = 'changing mode';
+                // A pause during preflight cancels the read without spending
+                // the turn's one write. Preparing again on resume is safe.
+                mix.modeAttempt = { stationId, generation: playbackGeneration, revision: modeRevision };
+                pending = Promise.withResolvers();
+                pendingMixModes.set(key, pending.promise);
+                if (attempt) {
+                    attempt.sent = true;
+                    attempt.status = 'changing mode';
+                }
                 return true;
             }
         });
-        attempt.reply = shuffleTrace.mode(reply, reply.currentModeId);
         const confirmed = reply.success && reply.currentModeId === target && offeredMode(reply, target);
-        attempt.change ??= confirmed ? 'confirmed' : !attempt.sent ? 'not sent' :
-            reply.modes ? 'rejected' : 'unconfirmed';
-        return reply;
+        if (attempt) {
+            attempt.reply = shuffleTrace.mode(reply, reply.currentModeId);
+            attempt.change ??= confirmed ? 'confirmed' : !attempt.sent ? 'not sent' :
+                reply.modes ? 'rejected' : 'unconfirmed';
+        }
+        return { reply, confirmed };
     } finally {
-        attempt.change ??= attempt.sent ? 'unconfirmed' : 'not sent';
-        attempt.changeMs = shuffleTrace.elapsed(started);
-        if (pendingMixModes.get(stationId) === slot) pendingMixModes.delete(stationId);
+        if (pending) {
+            pendingMixModes.delete(key);
+            pending.resolve();
+        }
+        if (attempt) {
+            attempt.change ??= attempt.sent ? 'unconfirmed' : 'not sent';
+            attempt.changeMs = shuffleTrace.elapsed(started);
+        }
     }
 }
 
 function matchesMixPlayback(slot) {
     // A pending lookup alone doesn't change playback. A successful selection
     // cancels the slot and advances playbackGeneration before switching audio.
-    return slot.mix === activeMix && !slot.mix.preloadBlocked && slot.modeRevision === slot.mix.modeRevision &&
+    return slot.mix === activeMix && slot.mix.smart?.preload && !slot.mix.preloadBlocked && slot.modeRevision === slot.mix.modeRevision &&
         matchesCurrentTrack(slot) && slot.session === api.loginGeneration &&
         !isPaused && !streamReclaimed && !stationLoading && !catalogSession && !songQueue.length &&
         eligibleMixStation(slot.mix, slot.stationId);
@@ -1579,8 +1615,8 @@ async function prepareMix(expected) {
         session: api.loginGeneration, abort: new AbortController(),
         expires: Date.now() + lifetime
     };
-    if (advanceMixModes) slot.trial = shuffleTrace.prepare(slot);
-    const attempt = slot.trial?.attempt;
+    if (tracePreload) slot.timing = shuffleTrace.prepare(slot);
+    const attempt = slot.timing?.attempt;
     if (mixPreparation) mixReplacement = slot;
     else mixPreparation = slot;
     // Carry only a short, fixed reason to the next transition. Raw Pandora
@@ -1612,11 +1648,11 @@ async function prepareMix(expected) {
         return null;
     };
     try {
-        if (pendingMixModes.has(stationId)) return stop('A mode change is pending', true);
+        if (pendingMixModes.has(modeWriteKey(stationId))) return stop('A mode change is pending', true);
         let offer = await api.getStationModes(stationId, options);
         if (!isCurrent()) return stop('Playback changed during the mode check');
         if (attempt) {
-            attempt.checkMs = shuffleTrace.elapsed(slot.trial.started);
+            attempt.checkMs = shuffleTrace.elapsed(slot.timing.started);
             attempt.before = shuffleTrace.mode(offer, offer.currentModeId);
         }
         if (offer.streamConflict) return conflict();
@@ -1626,18 +1662,18 @@ async function prepareMix(expected) {
         if (!matches) {
             if (offer.available && offer.currentModeId == null) return stop('Pandora did not report the current listening mode');
             const target = mixTargetMode(mix.tuneMode, offer);
-            if (!attempt || slot.trial.turn.triedChange || !offeredMode(offer, target) ||
+            if (triedUpcomingMode(slot) || !offeredMode(offer, target) ||
                 !Number.isSafeInteger(offer.currentModeId) || offer.currentModeId < 0) {
                 return stop('The next station needs a listening mode change');
             }
-            attempt.target = shuffleTrace.mode(offer, target);
-            slot.modeWrite = changeUpcomingMode(slot, offer, target, options);
-            offer = await slot.modeWrite;
+            if (attempt) attempt.target = shuffleTrace.mode(offer, target);
+            const { reply, confirmed } = await changeUpcomingMode(slot, offer, target, options);
             if (!isCurrent()) return stop('Playback changed during the mode change');
-            if (offer.streamConflict) return conflict();
-            if (attempt.change !== 'confirmed' || !matchesMixMode(mix, offer)) {
+            if (reply.streamConflict) return conflict();
+            if (!confirmed || !matchesMixMode(mix, reply)) {
                 return stop('Could not confirm the advance mode change');
             }
+            offer = reply;
         } else if (attempt) {
             attempt.change = 'already matched';
         }
@@ -1692,11 +1728,11 @@ async function getStationPlaylist(stationId, generation, options = {}) {
         const revision = mix?.modeRevision;
         const isCurrent = () => generation === playbackGeneration && revision === mix?.modeRevision &&
             (!mix || eligibleMixStation(mix, stationId));
-        const pending = pendingMixModes.get(stationId);
+        const pending = pendingMixModes.get(modeWriteKey(stationId));
         if (pending) {
             // Next, natural end and direct selection can all beat the reply.
             // Even a lost reply requires a fresh read of the live mode below.
-            try { await pending.modeWrite; } catch { /* Recheck in the foreground. */ }
+            await pending;
             if (generation !== playbackGeneration) return { cancelled: true };
             if (!isCurrent()) continue;
         }
@@ -1704,7 +1740,7 @@ async function getStationPlaylist(stationId, generation, options = {}) {
         const result = await readStationPlaylist(stationId, options, isCurrent, check);
         if (options.start && mix?.smart?.avoidRecent && historySession && isCurrent()) await historySession.ready;
         if (check && !result.cancelled && isCurrent() &&
-            (result.streamConflict ? advanceMixModes : result.error)) {
+            (result.streamConflict ? tracePreload : result.error)) {
             if (result.streamConflict) check.conflict = true;
             shuffleTrace.add('failed', check);
         }
@@ -1752,7 +1788,7 @@ async function readStationPlaylist(stationId, { start = false, startingAtTrackId
             !rememberShuffleReturnMode(stationId, before.currentModeId)) return saveError;
         // Validate again at handoff. A mode change, session refresh or stale URL
         // falls through to a normal station start, including its mode fallback.
-        if (localShuffle && prepared && prepared.mix === mix && prepared.modeRevision === mix.modeRevision &&
+        if (mix?.smart?.preload && prepared && prepared.mix === mix && prepared.modeRevision === mix.modeRevision &&
             prepared.stationId === stationId &&
             prepared.session === api.loginGeneration && Date.now() < prepared.expires &&
             before.currentModeId === prepared.mode && matchesMixMode(mix, before)) {
@@ -1871,7 +1907,7 @@ async function playStation(stationId, startingAtTrackId = null, mix = null,
         !rememberShuffleReturnMode(previousStationId, previousMode)) {
         return { error: 'Could not save the current station’s tune mode. Try starting Shuffle again.' };
     }
-    const transition = advanceMixModes && mix ?
+    const transition = tracePreload && mix ?
         shuffleTrace.transition(mix, stationId, playbackGeneration, trigger, preloadReason, pauseRevision) : null;
     const ending = catalogSession && selectionEnd();
     cancelMixPreparation();
@@ -2703,14 +2739,14 @@ ipcMain.handle('PLAYER:MIX_BUFFER', (event, id, ready) => {
     if (!isAppRenderer(event) || !slot?.tracks || slot.id !== id || typeof ready !== 'boolean') return false;
     if (!ready || !preparationCurrent(slot)) {
         slot.mix.preloadReason = ready ? 'Playback changed while buffering' : 'The audio failed to buffer';
-        if (slot.trial) slot.trial.attempt.status = slot.mix.preloadReason;
+        if (slot.timing) slot.timing.attempt.status = slot.mix.preloadReason;
         releaseMixSlot(slot);
         return false;
     }
     slot.ready = true;
-    if (slot.trial) {
-        slot.trial.attempt.readyMs ??= shuffleTrace.elapsed(slot.trial.started);
-        slot.trial.attempt.status = 'ready';
+    if (slot.timing) {
+        slot.timing.attempt.readyMs ??= shuffleTrace.elapsed(slot.timing.started);
+        slot.timing.attempt.status = 'ready';
     }
     if (slot === mixReplacement) releaseMixSlot(mixPreparation);
     return true;
@@ -3199,7 +3235,7 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     if (saved && playingMix?.name) {
         playingMix.name = retainedName(playingMix.name);
         if (activePreset && playingMix.name === activePreset.name) {
-            updateMixMode(playingMix, activePreset.tuneMode ?? null);
+            updateMixPreparation(playingMix, activePreset);
         }
     }
     return saved;

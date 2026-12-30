@@ -70,7 +70,7 @@ test('a shuffle refill keeps artist positions separate from the remaining queue 
     assert.doesNotMatch(JSON.stringify(row), /Secret|private|https:/i);
 });
 
-test('advance trial copies two 126-station rounds, measures playback separately and excludes pauses', t => {
+test('preload timing trace copies two 126-station rounds, measures playback separately and excludes pauses', t => {
     const log = new Diagnostics(directoryFor(t), {});
     const trace = new ShuffleModeTrace(new Set(), true);
     let clock = 0;

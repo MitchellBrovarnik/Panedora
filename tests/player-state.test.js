@@ -4030,8 +4030,8 @@ function modeTracePlayer(t, enabled = true, smart = { preload: true }, config = 
     return { ...s, call, report, heard, diagnostics };
 }
 
-async function advanceTrial(t, config = {}, smart = { preload: true }) {
-    const s = modeTracePlayer(t, 'advance', smart, config);
+async function preloadPlayer(t, config = {}, smart = { preload: true }, trace = 'advance') {
+    const s = modeTracePlayer(t, trace, smart, config);
     const live = new Map(), writes = [], reads = [];
     s.api.getStationModes = async id => {
         const offer = modes(live.get(id) ?? 0);
@@ -4059,9 +4059,9 @@ async function advanceTrial(t, config = {}, smart = { preload: true }) {
     return { ...s, live, writes, reads, first, next, prepare, advance };
 }
 
-test('advance trial saves before the write, checks the warmed station on skip and end, and restores on direct play', async t => {
+test('preload saves before the write, checks the warmed station on skip and end, and restores on direct play', async t => {
     for (const natural of [true, false]) {
-        const s = await advanceTrial(t);
+        const s = await preloadPlayer(t);
         const ready = await s.prepare();
         assert.deepEqual(s.writes, [[s.next, 0, true]]);
         assert.deepEqual(s.reads, [[s.first.stationId, true, false], [s.next, false, true]]);
@@ -4096,7 +4096,7 @@ test('advance trial saves before the write, checks the warmed station on skip an
 
 test('a skip or direct open waits only for a dispatched advance write, then reads the live mode', async t => {
     for (const direct of [false, true]) {
-        const s = await advanceTrial(t);
+        const s = await preloadPlayer(t);
         const write = s.api.setStationMode;
         let complete;
         s.api.setStationMode = async (id, mode, opts) => {
@@ -4127,9 +4127,9 @@ test('a skip or direct open waits only for a dispatched advance write, then read
     }
 });
 
-test('advance trial does not dispatch after cancellation or a failed save and never crosses a manual queue', async t => {
+test('advance mode changes stop on cancellation, failed saves and manual queue edits', async t => {
     for (const action of ['pause', 'queue', 'logout', 'save failure', 'direct']) {
-        const s = await advanceTrial(t, action === 'save failure' ? { setShuffleReturnMode: () => false } : {});
+        const s = await preloadPlayer(t, action === 'save failure' ? { setShuffleReturnMode: () => false } : {});
         const write = s.api.setStationMode;
         let complete;
         s.api.setStationMode = async (...args) => {
@@ -4157,7 +4157,7 @@ test('advance trial does not dispatch after cancellation or a failed save and ne
             assert.equal(row.preload[0].change, 'could not save individual mode');
         }
     }
-    const off = await advanceTrial(t, {}, {});
+    const off = await preloadPlayer(t, {}, {});
     assert.equal(await off.prepare(), null);
     assert.deepEqual(off.writes, []);
 });
@@ -4165,7 +4165,7 @@ test('advance trial does not dispatch after cancellation or a failed save and ne
 test('failed or conflicting advance replies do not buffer unconfirmed songs or change mode twice in background', async t => {
     for (const result of [{ success: false, modeRequestSent: true }, { ...modes(5), success: false },
         { success: false, streamConflict: true }]) {
-        const s = await advanceTrial(t);
+        const s = await preloadPlayer(t);
         let calls = 0;
         const write = s.api.setStationMode;
         s.api.setStationMode = async (id, target, opts) => {
@@ -4189,8 +4189,8 @@ test('failed or conflicting advance replies do not buffer unconfirmed songs or c
     }
 });
 
-test('advance trial keeps the natural end time when the next station is removed during handoff', async t => {
-    const s = await advanceTrial(t);
+test('preload timing keeps the natural end time when the next station is removed during handoff', async t => {
+    const s = await preloadPlayer(t);
     const ready = await s.prepare();
     s.call('PLAYER:MIX_BUFFER', ready.id, true);
     const pause = Promise.withResolvers();
@@ -4211,8 +4211,8 @@ test('advance trial keeps the natural end time when the next station is removed 
     assert.match(row.fallback, /removed/);
 });
 
-test('advance trial discards a stale buffer if the mode changes again before the handoff', async t => {
-    const s = await advanceTrial(t);
+test('preload discards a stale buffer if the mode changes again before the handoff', async t => {
+    const s = await preloadPlayer(t);
     const ready = await s.prepare();
     s.call('PLAYER:MIX_BUFFER', ready.id, true);
     s.live.set(s.next, 1091989);
@@ -4226,6 +4226,123 @@ test('advance trial discards a stale buffer if the mode changes again before the
     assert.equal(row.savedReturnMode, 'Artist Only');
     await s.playStation(s.next);
     assert.equal(s.live.get(s.next), 5);
+});
+
+test('Save toggles advance mode changes on the playing mix without restarting the round', async t => {
+    const s = await preloadPlayer(t, {}, { preload: true, avoidRecent: true }, false);
+    const save = preload => {
+        const preset = { name: 'Private mix', ids: ['station-1', 'station-2'], smart: { preload, avoidRecent: true } };
+        assert.equal(s.call('MIX:SAVE', { mode: 'custom', activePreset: preset.name, ids: preset.ids,
+            smart: preset.smart, presets: [preset] }), true);
+        assert.equal(!!s.getCurrentState().shuffleMix.canPreload, preload);
+        assert.equal(s.messages.at(-1).data.resetMixPreload, true);
+        assert.equal(s.getCurrentState().shuffleMix.smart.avoidRecent, true);
+        assert.deepEqual(s.getCurrentState().shuffleMix.stationOrder, s.first.shuffleMix.stationOrder);
+        assert.equal(s.getCurrentState().trackToken, s.first.trackToken);
+    };
+    const gate = Promise.withResolvers();
+    const write = s.api.setStationMode;
+    s.api.setStationMode = async (...args) => { await gate.promise; return write(...args); };
+    const pending = s.prepare();
+    await tick();
+    save(false);
+    gate.resolve();
+    assert.equal(await pending, null);
+    assert.equal(await s.prepare(), null);
+    assert.deepEqual(s.writes, []);
+    save(true);
+    const prepared = await s.prepare();
+    assert.deepEqual(s.writes, [[s.next, 0, true]]);
+    assert.equal(s.call('PLAYER:MIX_BUFFER', prepared.id, true), true);
+    save(false);
+    assert.equal(s.call('PLAYER:MIX_BUFFER', prepared.id, true), false);
+    await s.advance(true);
+    assert.notEqual(s.getCurrentState().trackToken, prepared.trackToken);
+});
+
+test('resume can preload after a pause cancelled the last mode check before dispatch', async t => {
+    const s = await preloadPlayer(t, {}, { preload: true }, false);
+    const gate = Promise.withResolvers();
+    const write = s.api.setStationMode;
+    s.api.setStationMode = async (...args) => { await gate.promise; return write(...args); };
+    const pending = s.prepare();
+    await tick();
+    await s.pausePlayer();
+    gate.resolve();
+    assert.equal(await pending, null);
+    assert.deepEqual(s.writes, []);
+    await s.resumePlayer();
+    assert.equal((await s.prepare()).stationId, s.next);
+    assert.deepEqual(s.writes, [[s.next, 0, true]]);
+});
+
+test('a sent mode change survives sign-out and serializes direct playback only for the same account', async t => {
+    const { loadModule } = require('./test-helpers');
+    const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'panedora-mode-login-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const config = loadModule(path.join(__dirname, '../config.js'), { electron: {
+        app: { getPath: () => dir }, safeStorage: { isAsyncEncryptionAvailable: async () => false }
+    } });
+    const s = setup(config);
+    const call = (name, ...args) => s.handlers.get(name)({ sender: s.window.webContents }, ...args);
+    const ids = ['station-1', 'station-2'];
+    const first = 'first@example.invalid', second = 'second@example.invalid';
+    const live = new Map([[first, new Map(ids.map(id => [id, 5]))], [second, new Map(ids.map(id => [id, 0]))]]);
+    const pending = Promise.withResolvers();
+    let account;
+    s.api.login = async username => {
+        account = username.trim().toLowerCase();
+        await config.setCredentials(username, 'fixture');
+        return { success: true };
+    };
+    s.api.logout = () => config.clearAll();
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
+    s.api.getStationModes = async id => {
+        const result = modes(live.get(account).get(id));
+        result.modes.find(mode => mode.id === 5).available = true;
+        return result;
+    };
+    s.api.setStationMode = async (id, mode, options) => {
+        const owner = account;
+        if (options.background) {
+            if (!options.onModeRequest()) return { success: false };
+            await pending.promise;
+        }
+        live.get(owner).set(id, mode);
+        return s.api.getStationModes(id);
+    };
+    const login = async username => {
+        await call('AUTH:LOGIN', { username, password: 'fixture' });
+        const status = s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data;
+        call('PLAYER:SHUFFLE_HISTORY', status.historySession, []);
+    };
+    await login(first);
+    const preset = { name: 'Mix', ids, smart: { preload: true } };
+    config.setLocalMix({ mode: 'custom', activePreset: preset.name, presets: [preset], ids, smart: preset.smart });
+    await call('CONTENT:PLAY_SHUFFLE');
+    const source = s.getCurrentState();
+    const next = source.shuffleMix.stationOrder[1];
+    const preparing = call('PLAYER:PREPARE_MIX', { ...source, remaining: 180 });
+    await tick();
+    assert.equal(config.getShuffleReturnMode(next), 5);
+    await call('AUTH:LOGOUT');
+    await login(second);
+    assert.equal(config.getShuffleReturnMode(next), null);
+    await s.playStation(next);
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.equal(live.get(second).get(next), 0);
+    await call('AUTH:LOGOUT');
+    await login(first.toUpperCase());
+    const direct = s.playStation(next);
+    await tick();
+    assert.equal(config.getShuffleReturnMode(next), 5);
+    assert.equal(s.getCurrentState().isPlaying, false);
+    pending.resolve();
+    await direct;
+    assert.equal(await preparing, null);
+    assert.equal(live.get(first).get(next), 5);
+    assert.equal(config.getShuffleReturnMode(next), null);
+    assert.equal(s.getCurrentState().isPlaying, true);
 });
 
 test('shuffle diagnostics report only the heard recording after switching Artist Only to My Station', async t => {
@@ -4274,7 +4391,11 @@ test('shuffle diagnostics distinguish a saved Artist Only restore from the live 
     const s = modeTracePlayer(t);
     const modesByStation = new Map();
     s.api.getStationModes = async id => modes(modesByStation.get(id) ?? 5);
-    s.api.setStationMode = async (id, mode) => { modesByStation.set(id, mode); return modes(mode); };
+    s.api.setStationMode = async (id, mode, options) => {
+        if (options.background && !options.onModeRequest()) return { success: false };
+        modesByStation.set(id, mode);
+        return modes(mode);
+    };
     let reads = 0;
     s.api.getPlaylist = async () => ({ tracks: [track(0, 'private-' + ++reads)] });
     await s.call('CONTENT:PLAY_SHUFFLE');
@@ -4282,14 +4403,15 @@ test('shuffle diagnostics distinguish a saved Artist Only restore from the live 
         const state = s.getCurrentState();
         s.heard(state);
         const pending = await s.call('PLAYER:PREPARE_MIX', { ...state, remaining: 120 });
-        if (i === 0) assert.equal(pending, null);
-        else assert.equal(s.call('PLAYER:MIX_BUFFER', pending.id, true), true);
+        assert.equal(s.call('PLAYER:MIX_BUFFER', pending.id, true), true);
         await s.call('PLAYER:CMD', { action: 'next', value: { ...state, natural: true, elapsed: 180 } });
     }
     s.heard(s.getCurrentState(), true);
     const rows = s.report().shuffleModes.events;
-    assert.deepEqual(rows.map(row => row.savedReturnMode), [null, null, 'Artist Only']);
-    assert.deepEqual(rows.map(row => row.beforeStart), ['Artist Only', 'Artist Only', 'My Station']);
+    assert.deepEqual(rows.map(row => row.savedReturnMode), [null, 'Artist Only', 'Artist Only']);
+    assert.deepEqual(rows.map(row => row.beforeStart), ['Artist Only', 'My Station', 'My Station']);
+    assert.equal(rows[1].preloadMode, 'Artist Only');
+    assert.equal(rows[1].playlist, 'preloaded');
     assert.equal(rows[2].reported, 'My Station');
     assert.equal(rows[2].playlist, 'preloaded');
     assert.equal(rows[2].selection.reason, 'Only eligible song');
@@ -6737,18 +6859,23 @@ test('a local mix recovers its preferred mode when the station offers it again, 
     }
 });
 
-test('a different desired mode waits until the station switch before changing anything', async () => {
-    const s = await smartMix();
-    const next = s.getCurrentState().stationId === 'station-1' ? 'station-2' : 'station-1';
-    await s.api.setStationMode(next, 1091989);
-    s.calls.length = 0;
-    assert.equal(await s.prepare(), null);
-    assert.deepEqual(s.calls, [['getModes', next]]);
-    assert.equal(s.reads.length, 1);
-    await s.skipTrack();
-    assert.ok(s.calls.some(([op, id, mode]) => op === 'setMode' && id === next && mode === 0));
-    assert.match(s.messages.at(-1).data.preloadReason, /listening mode change/);
-    assert.equal(s.getCurrentState().stationId, next);
+test('ordinary launch changes the upcoming mode only with preload enabled and keeps diagnostics off', async t => {
+    for (const preload of [false, true]) {
+        const s = await preloadPlayer(t, {}, { preload }, false);
+        s.live.set(s.next, 1091989);
+        const prepared = await s.prepare();
+        assert.equal(!!prepared, preload);
+        assert.equal(s.live.get(s.next), preload ? 0 : 1091989);
+        if (prepared) assert.equal(s.call('PLAYER:MIX_BUFFER', prepared.id, true), true);
+        await s.advance(true);
+        assert.deepEqual(s.writes, [[s.next, 0, preload]]);
+        assert.equal(s.getCurrentState().stationId, s.next);
+        if (prepared) assert.equal(s.getCurrentState().trackToken, prepared.trackToken);
+        s.heard(s.getCurrentState(), preload);
+        assert.equal(s.report().shuffleModes, undefined);
+        await s.playStation(s.next);
+        assert.equal(s.live.get(s.next), 1091989);
+    }
 });
 
 test('smart preferences still select songs with preloading off and no repeat history crosses logout', async () => {

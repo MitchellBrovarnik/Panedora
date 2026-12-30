@@ -23,7 +23,7 @@ const defaultConfig = {
     csrfToken: null,
     listenerId: null
 };
-const signedOut = { ...defaultConfig, shuffleStation: null, shuffleReturnModes: null };
+const signedOut = { ...defaultConfig, shuffleStation: null };
 const signOutMarker = () => getConfigPath() + '.signed-out';
 
 // Match listening history's account key without keeping a login email after sign-out.
@@ -34,9 +34,14 @@ function accountKey(email) {
 
 const afterPlaybackChoices = new Set(['stop', 'return', 'radio']);
 
-// The two legacy records could belong to different listeners. Never infer
+// Zero means My Station. Only null means there is nothing to restore.
+function validReturnMode(id) {
+    return Number.isSafeInteger(id) && id >= 0;
+}
+
+// The legacy records could belong to different listeners. Never infer
 // ownership from whichever login happens to be active during the upgrade.
-function migratePlayback(stored, afterPlayback, stationRecency) {
+function migratePlayback(stored, afterPlayback, stationRecency, shuffleReturnModes) {
     const choices = accountKey(afterPlayback?.account);
     const stations = accountKey(stationRecency?.account);
     const profiles = { ...stored.playbackByAccount };
@@ -48,6 +53,15 @@ function migratePlayback(stored, afterPlayback, stationRecency) {
         const playedAt = Object.fromEntries(Object.entries(dates).filter(([id, date]) =>
             id && typeof date === 'string' && Number.isFinite(Date.parse(date))));
         profiles[stations] = { playedAt, ...profiles[stations] };
+    }
+    const owner = accountKey(shuffleReturnModes?.account);
+    const modes = shuffleReturnModes?.modes;
+    if (owner && modes && typeof modes === 'object' && !Array.isArray(modes)) {
+        const valid = Object.entries(modes).filter(([stationId, modeId]) => stationId && validReturnMode(modeId));
+        if (valid.length) {
+            const returnModes = { ...Object.fromEntries(valid), ...profiles[owner]?.returnModes };
+            profiles[owner] = { ...profiles[owner], returnModes };
+        }
     }
     stored.playbackByAccount = profiles;
 }
@@ -101,8 +115,10 @@ function readConfig() {
         }
         return { ...defaultConfig, defaultHomeLayout: 'radio' };
     }
-    const { localMix, afterPlayback, stationRecency, ...stored } = data;
-    if (afterPlayback || stationRecency) migratePlayback(stored, afterPlayback, stationRecency);
+    const { localMix, afterPlayback, stationRecency, shuffleReturnModes, ...stored } = data;
+    if (afterPlayback || stationRecency || shuffleReturnModes) {
+        migratePlayback(stored, afterPlayback, stationRecency, shuffleReturnModes);
+    }
     // Migrate the old single mix under its original owner on the next config write.
     const owner = accountKey(localMix?.account);
     if (owner && Array.isArray(localMix.ids)) {
@@ -214,14 +230,12 @@ function setConfig(key, value) {
     return updateConfig({ [key]: value });
 }
 
-function playbackPreferences() {
-    const stored = getConfig();
+function playbackPreferences(stored = getConfig()) {
     const key = accountKey(stored.credentials?.email);
     return (key && stored.playbackByAccount?.[key]) || {};
 }
 
-function savePlaybackPreferences(changes) {
-    const stored = getConfig();
+function savePlaybackPreferences(changes, stored = getConfig()) {
     const key = accountKey(stored.credentials?.email);
     if (!key) return false;
     const profiles = stored.playbackByAccount;
@@ -529,24 +543,17 @@ module.exports = {
         return true;
     },
     getShuffleReturnMode: stationId => {
-        const stored = getConfig();
-        const account = stored.credentials?.email?.trim().toLowerCase();
-        const remembered = stored.shuffleReturnModes;
-        const modeId = account && remembered?.account === account ? remembered.modes?.[stationId] : null;
-        // Zero means My Station. Only null means there is nothing to restore.
-        return Number.isSafeInteger(modeId) && modeId >= 0 ? modeId : null;
+        const modeId = playbackPreferences().returnModes?.[stationId];
+        return validReturnMode(modeId) ? modeId : null;
     },
     setShuffleReturnMode: (stationId, modeId) => {
+        if (!stationId || (modeId !== null && !validReturnMode(modeId))) return false;
+        // The live station can stay tuned after sign-out. Keep its pending
+        // restore with this listener's preferences until direct playback.
         const stored = getConfig();
-        const account = stored.credentials?.email?.trim().toLowerCase();
-        if (!account || !stationId || (modeId !== null && (!Number.isSafeInteger(modeId) || modeId < 0))) return false;
-        const previous = stored.shuffleReturnModes?.account === account ? stored.shuffleReturnModes.modes : {};
-        const modes = { ...previous, [stationId]: modeId };
+        const modes = { ...playbackPreferences(stored).returnModes, [stationId]: modeId };
         if (modeId === null) delete modes[stationId];
-        const next = { ...stored, shuffleReturnModes: Object.keys(modes).length ? { account, modes } : null };
-        if (!writeConfig(next)) return false;
-        configCache = next;
-        return true;
+        return savePlaybackPreferences({ returnModes: modes }, stored);
     },
     // Pandora does not always return Shuffle in the regular station collection.
     getRememberedShuffle: () => {
