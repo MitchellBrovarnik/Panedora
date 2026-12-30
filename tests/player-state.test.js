@@ -7588,6 +7588,46 @@ test('saved rounds keep unfinished stations across preloads, natural ends, skips
     assert.ok([one, two].includes(again.getCurrentState().stationId), 'spacing survives a round boundary');
 });
 
+test('renaming and retuning a saved mix replaces its preload without spending a turn', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    const preset = { name: 'Trip', ids: ['a', 'b', 'c', 'd'], smart: { preload: true } };
+    s.save(preset);
+    const first = await s.play();
+    const [one, two, three, four] = first.shuffleMix.stationOrder;
+    const prepare = () => s.invoke('PLAYER:PREPARE_MIX', { ...s.getCurrentState(), remaining: 120 });
+    const old = await prepare();
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', old.id, true), true);
+
+    const writes = [];
+    const setMode = s.api.setStationMode;
+    s.api.setStationMode = async (id, mode, options) => {
+        if (!options.onModeRequest()) return { success: false, modeRequestSent: false };
+        writes.push([id, mode, options.background]);
+        return setMode(id, mode);
+    };
+    s.save({ ...preset, name: 'Road', tuneMode: 'Energy Boost' }, [], { renamedFrom: preset.name });
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', old.id, true), false);
+    const fresh = await prepare();
+    assert.deepEqual(writes, [[two, 1091989, true]]);
+    assert.equal(fresh.stationId, two);
+    assert.notEqual(fresh.trackToken, old.trackToken);
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', fresh.id, true), true);
+    assert.equal(s.progress('Road').stationId, one);
+    assert.equal(s.progress('Road').completed, 0);
+    assert.equal(s.getCurrentState().trackToken, first.trackToken);
+
+    await s.command('next', { ...first, natural: true });
+    assert.equal(s.getCurrentState().trackToken, fresh.trackToken);
+    assert.equal(s.progress('Road').completed, 1);
+    const reopened = await roundPlayer(profile);
+    await reopened.invoke('CONTENT:PLAY_LAST_SHUFFLE');
+    const resumed = reopened.getCurrentState();
+    assert.equal(resumed.shuffleMix.name, 'Road');
+    assert.equal(resumed.shuffleMix.tuneMode, 'Energy Boost');
+    assert.deepEqual(Array.from(resumed.shuffleMix.stationOrder).slice(0, 3), [two, three, four]);
+});
+
 test('saved rounds retry an unavailable next station without losing a turn to a failed preload', async () => {
     const profile = { reads: 0 };
     const s = await roundPlayer(profile);
