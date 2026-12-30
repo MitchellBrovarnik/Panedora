@@ -72,7 +72,13 @@ Each saved mix remembers its own shuffled order on this computer. Switch mixes o
 
 Open **Edit mix → Round progress** to see how many stations you’ve finished. To start over, choose **Restart round**, confirm, then **Save and play**. **Save** alone leaves playback running and restarts the round the next time you open that mix. Turn off **Remember progress** and save to shuffle from scratch each time.
 
-**Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. Experimental preloading can speed up transitions, but it may use extra data and isn’t required for either preference. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
+**Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
+
+**Preload next station** prepares one station ahead in a local mix. Panedora checks the next station’s listening mode, changes it on Pandora if needed and buffers the next song. This can use extra data. Saving this switch on the playing mix takes effect immediately. Turning it off stops future preparation, but cannot undo a change already sent. With preloading off, Panedora waits until you reach the station to apply the mix’s mode.
+
+Other devices may see the changed mode. When you play the station individually on this computer, Panedora tries to restore its previous mode for that account. You can do this immediately or after quitting or signing out and back in. Restoration depends on the mode still being available.
+
+On New Home, the idle local mix cover follows its saved stations. During playback it shows the current and upcoming stations. Rearranging **Jump back in** leaves the mix artwork alone.
 
 On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available for the first 10 seconds if Pandora allows the preceding song to be replayed. It then switches to **Replay**. To go back later, restart the current song with **Replay**, wait 1.5 seconds, then select **Previous track**.
 
@@ -183,7 +189,7 @@ To package the app locally, run `npm run build`. If the desktop interface change
 
 ## Privacy and local data
 
-- **Sign-in.** Panedora authenticates directly with Pandora. Saved passwords use Electron’s `safeStorage` when available, with an application-level encryption fallback. Sign out from the bottom of the sidebar to end the session. Signing out clears the queue and the current session’s Recently Played list. When you sign back in on this device, Panedora restores your local mixes, station order and **After on-demand playback** setting for that account. Device preferences also survive sign-out.
+- **Sign-in.** Panedora authenticates directly with Pandora. Saved passwords use Electron’s `safeStorage` when available, with an application-level encryption fallback. Sign out from the bottom of the sidebar to end the session. Signing out clears the queue and the current session’s Recently Played list. When you sign back in on this device, Panedora restores your local mixes, pending individual station modes, station order and **After on-demand playback** setting for that account. Device preferences also survive sign-out.
 - **Settings recovery.** Panedora keeps a local backup of preferences and saved mixes. If the main settings file is damaged, Panedora can restore those preferences. The backup excludes saved sign-ins and session tokens, so you may need to sign in again.
 - **Listening history.** The optional archive stores track metadata, ratings and approximate listening time locally. It excludes credentials, stream URLs, playback tokens and audio. Signing out leaves the archive on disk. Anyone with access to the local profile may be able to read it.
 - **External services.** Lyrics requests send the artist and title to LRCLIB. Update checks request the latest public release from GitHub. Neither includes Pandora credentials. Panedora bundles its fonts and includes no analytics or advertising trackers.
@@ -192,6 +198,32 @@ To package the app locally, run `npm run build`. If the desktop interface change
 ## Support
 
 After an interrupted session, Panedora may offer **Review log** on the next launch. You can also open **Settings → Support → Submit diagnostic log**. Review the local report and choose **Copy log** to share it manually. Opening the report does not send it anywhere.
+
+### Measure station preloading
+
+Station preloading works on a normal launch whenever **Preload next station** is on in the mix. For a timing report, fully quit Panedora, including the tray icon. From a desktop checkout with dependencies installed, run `npm start -- --preload-station-mode`. This flag only enables diagnostics.
+
+Play a mix, let a few songs finish naturally and try some skips. **Before quitting or signing out**, use **Settings → Support → Submit diagnostic log → Copy log**. The optional `shuffleModes.summary` covers up to 300 recent events in memory. The report uses station numbers and omits station names, song names, playback tokens and URLs.
+
+- Each `preload` attempt shows the initial mode, any requested change and its outcome. `changeMs` includes the final eligibility check. `readyMs` measures the time from beginning preparation to a usable audio buffer.
+- Compare `beforeStart`, `reported`, `trackModeHint` (when available) and `usedPreloadedAudio`. A ready buffer can still be discarded at the switch. Look for `fallback` on a miss.
+- `switchToPlayingMs` measures from the start of the station switch in Panedora until the audio element reports playback. Pauses during a switch are excluded. The summary separates skips and natural endings, with median, 95th percentile and maximum times in milliseconds.
+
+Start normally with `npm start` to turn off timing reports. The separate command below records song selection details instead.
+
+### Check the listening mode in a local shuffle
+
+From a desktop checkout with dependencies installed, run `npm start -- --shuffle-diagnostics`. Choose **Edit mix → My Station → Save and play**. Let a few songs finish naturally and skip a few others. Open the diagnostic log and copy it **before quitting or signing out**. Opening the station individually can restore its previous mode.
+
+The optional `shuffleModes` section keeps the last 60 events in memory. Station numbers are local to this run. A `heard` event means audio played. A `failed` event records a failed playlist or mode check. Preparing the next song alone adds no song to the log.
+
+- `savedReturnMode` is the mode Panedora had already saved to restore on individual playback. A null value means there was no pending restore when this turn began. Check `beforeStart` for the live mode Pandora reported at the time.
+- Compare `requested`, `beforeStart`, `changes`, `target` and `reported`. The list of changes covers the foreground switch. The mode may have changed earlier during preload, or the station can reset itself when started. **Unknown** means Pandora supplied no usable mode. Optional playlist and track mode hints are separate from the station check.
+- `playlist` describes where the song came from. `usedPreloadedAudio` says whether the buffered audio itself played. `sameAsDiscardedFirstSong` compares recording IDs when Panedora replaced an initial playlist. A null result means there was too little information to compare.
+- `stationArtistPositions` lists every song whose artist matches the station name, allowing a trailing “Radio”. Compare these positions with `pick` in Pandora’s original playlist, counting songs from 1. A missing station name gives a null result. `artistUnknownPositions` flags missing artist names. Renamed stations and multiple seeds can make this comparison misleading.
+- `selection` shows the active preferences, songs considered at playback and how Panedora chose among them. `changedPick` tells you if it passed over the first eligible song. With both preferences enabled, avoiding a repeat from the past 12 hours takes priority over preferring unthumbed songs. Ties keep Pandora’s order. For a queue spanning two playlists, `positionBasis` and `queuePick` identify positions in the remaining queue.
+
+The trace can explain Panedora’s pick, but only Pandora knows why it offered those songs. The trace adds no Pandora requests. It can show which positions were recent or thumbed. It excludes thumb direction, names, recording and station IDs, URLs and playback tokens. A normal launch leaves tracing off.
 
 [Report a bug](https://github.com/MitchellBrovarnik/Panedora/issues) with your operating system, Panedora version, steps to reproduce and what you expected to happen. Use [Discussions](https://github.com/MitchellBrovarnik/Panedora/discussions) for feature ideas.
 

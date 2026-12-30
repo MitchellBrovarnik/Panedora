@@ -1709,7 +1709,7 @@ async function editLocalMix(fresh = false) {
             ${smartChoice('mix-unrated', 'Prefer unthumbed songs', 'Per station',
                 'Favors unrated songs. Songs you’ve thumbed up can still play.')}
             ${smartChoice('mix-preload', 'Preload next station', 'Experimental',
-                'Buffers the next song for faster skips and smoother transitions.')}
+                'Sets the next station’s mode on Pandora and buffers audio for faster skips and transitions.')}
           </details></section>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
@@ -1937,14 +1937,24 @@ async function editLocalMix(fresh = false) {
             const playing = shuffleMix ?? (onDemand ? savedMix.returnMix : null);
             // The picker retains the original preset name during a rename.
             let hint = removedPresets.length ? '' : 'Applies next time you start Shuffle';
+            const modeChanged = tune.value !== (playing?.tuneMode || '');
+            const preloadChanged = choices.preload.checked !== !!playing?.smart?.preload;
             if (custom && picker.value && picker.value === playing?.name &&
-                tune.value !== (playing.tuneMode || '') && window.api.platform !== 'demo') {
-                hint = shuffleMix ? 'Listening mode changes on this mix’s next song.'
-                    : 'Listening mode changes when this mix resumes.';
+                (modeChanged || preloadChanged) && window.api.platform !== 'demo') {
+                if (shuffleMix) {
+                    const changes = [];
+                    if (modeChanged) changes.push('Listening mode changes on this mix’s next song.');
+                    if (preloadChanged) changes.push('Preloading changes when you save.');
+                    hint = changes.join(' ');
+                } else {
+                    const setting = modeChanged && preloadChanged ? 'Listening mode and preloading change' :
+                        modeChanged ? 'Listening mode changes' : 'Preloading changes';
+                    hint = setting + ' when this mix resumes.';
+                }
                 const currentIds = new Set(playing.ids);
                 if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
-                    Object.entries(choices).some(([key, box]) => box.checked !== !!playing.smart?.[key])) {
-                    hint += ' Station and Smarter Shuffle edits apply next time you start Shuffle.';
+                    Object.entries(choices).some(([key, box]) => key !== 'preload' && box.checked !== !!playing.smart?.[key])) {
+                    hint += ' Station and song preference edits apply next time you start Shuffle.';
                 }
             }
             status.textContent = (prefix + hint).trim();
@@ -2892,7 +2902,12 @@ async function openDiagnosticLog() {
         const report = await window.api.diagnostics.report();
         document.getElementById('diagnostics-preview').value = report?.text || '';
         document.getElementById('diagnostics-previous-exit').hidden = !report?.previousInterrupted;
-        document.getElementById('diagnostics-status').textContent = report ? '' : 'The diagnostic log is unavailable.';
+        const count = report?.shuffleSongs;
+        const status = document.getElementById('diagnostics-status');
+        status.textContent = report ? '' : 'The diagnostic log is unavailable.';
+        if (Number.isSafeInteger(count) && count >= 0) {
+            status.textContent = `Shuffle mode trace · ${count} ${count === 1 ? 'song' : 'songs'} in log`;
+        }
         document.getElementById('diagnostics-copy').disabled = !report;
         dialog.showModal();
         document.getElementById('diagnostics-notice').hidden = true;
@@ -5391,6 +5406,7 @@ function initAPIListeners() {
     let currentAudio = null;
     let currentAudioToken = null;
     let currentAudioGeneration = null;
+    let usedPreloadedAudio = false;
     let lastHeard = null;
     let preparation = null;
     let replacementAudio = null;
@@ -5595,10 +5611,15 @@ function initAPIListeners() {
             position: Number.isFinite(currentAudio.currentTime) ? currentAudio.currentTime : 0,
             duration: Number.isFinite(currentAudio.duration) ? currentAudio.duration : 0
         };
-        if (report.playing && report.trackToken && (lastHeard?.trackToken !== report.trackToken ||
-            lastHeard.playbackGeneration !== report.playbackGeneration)) {
-            const heard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration };
-            const tuneMode = AppState.playerState.shuffleMix?.tuneMode;
+        const { shuffleMix, trackIndex, stationLoading } = AppState.playerState;
+        const trace = shuffleMix?.traceModes === true;
+        // A refill can reuse both the token and generation at a new index.
+        if (report.playing && report.trackToken && (!trace || !stationLoading) &&
+            (lastHeard?.trackToken !== report.trackToken || lastHeard.playbackGeneration !== report.playbackGeneration ||
+                (trace && lastHeard.trackIndex !== trackIndex))) {
+            const heard = { trackToken: report.trackToken, playbackGeneration: report.playbackGeneration,
+                ...(trace && { trackIndex, usedPreloadedAudio }) };
+            const tuneMode = shuffleMix?.tuneMode;
             lastHeard = heard;
             window.api.player.heard?.(heard)?.then(message => {
                 const state = AppState.playerState;
@@ -5661,6 +5682,8 @@ function initAPIListeners() {
                 stopRecovery('Playback stalled. Press Play to try again.');
                 return;
             }
+            // If the buffered start never played, the retry loads a new source.
+            usedPreloadedAudio = false;
             currentAudio.load();
             if (stalledAt !== null) currentAudio.currentTime = stalledAt;
             void playAudio(true);
@@ -5965,6 +5988,7 @@ function initAPIListeners() {
                 shufflePlayback = state.preloadTransition ? { retried: false, stalledAt: null } : null;
                 currentAudioToken = state.trackToken;
                 currentAudioGeneration = state.playbackGeneration;
+                usedPreloadedAudio = !!warmed && !state.replayId;
                 discordHasPlayed = discordAudioPlaying = false;
                 lastDiscordPosition = 0;
                 DOM.progressFill.style.width = '0%';
@@ -6458,9 +6482,18 @@ window.RadioHome = (() => {
 
     function mixDetails(settings, stations) {
         const local = settings.mode !== 'pandora';
-        const ids = local ? settings.ids : stations.find(isShuffleCollectionStation)?.shuffleStationIds;
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
-        const members = settings.mode === 'all' ? eligible : eligible.filter(s => ids?.includes(idOf(s)));
+        let members;
+        if (local) {
+            // Home supplies stations in Jump back in order. Idle covers follow
+            // the saved mix instead. Legacy all-station mixes have no saved order.
+            const byId = new Map(eligible.map(station => [idOf(station), station]));
+            const ids = settings.mode === 'all' ? [...byId.keys()].sort() : new Set((settings.ids ?? []).map(String));
+            members = Array.from(ids, id => byId.get(id)).filter(Boolean);
+        } else {
+            const ids = stations.find(isShuffleCollectionStation)?.shuffleStationIds;
+            members = eligible.filter(s => ids?.includes(idOf(s)));
+        }
         const name = shuffleLabel(local, selectedMixName(settings));
         return { name, members, local };
     }

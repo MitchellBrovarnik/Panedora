@@ -107,7 +107,39 @@ test('sign-out retries a failed profile write before an immediate restart', asyn
     await restarted.setCredentials(email, 'new-password');
     assert.equal(restarted.getLocalMix().activePreset, 'Daily');
     assert.equal(restarted.getRememberedShuffle(), null);
+    assert.equal(restarted.getShuffleReturnMode('A'), 3);
+});
+
+test('a failed save cannot authorize a mode change, but consumed modes stay cleared through sign-out', async t => {
+    const { file, open } = profile(t);
+    const config = open();
+    await config.setCredentials(email, 'fixture-password');
+    assert.equal(config.setShuffleReturnMode('A', 0), true);
+    assert.equal(config.setShuffleReturnMode('C', 5), true);
+    let busy = true;
+    const locked = open({
+        renameSync(source, target) {
+            if (busy && target === file) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+            fs.renameSync(source, target);
+        }
+    });
+    assert.equal(locked.setShuffleReturnMode('B', 5), false);
+    for (const profile of [locked, open()]) {
+        assert.equal(profile.getShuffleReturnMode('A'), 0);
+        assert.equal(profile.getShuffleReturnMode('B'), null);
+    }
+    assert.equal(locked.setShuffleReturnMode('A', null), false);
+    assert.equal(open().getShuffleReturnMode('A'), 0);
+    assert.equal(locked.getShuffleReturnMode('A'), null);
+    assert.equal(locked.hasUnsavedProfile(), true);
+    busy = false;
+    assert.equal(locked.clearAll(), true);
+    const restarted = open();
+    assert.equal(await restarted.getCredentials(), null);
+    await restarted.setCredentials(email, 'fixture-password');
     assert.equal(restarted.getShuffleReturnMode('A'), null);
+    assert.equal(restarted.getShuffleReturnMode('B'), null);
+    assert.equal(restarted.getShuffleReturnMode('C'), 5);
 });
 
 test('a locked profile cannot sign the old account back in after restarting', async t => {
@@ -117,6 +149,7 @@ test('a locked profile cannot sign the old account back in after restarting', as
     first.setAuthToken('old-token');
     first.setVolume(42);
     first.setLocalMix(mix);
+    first.setShuffleReturnMode('A', 5);
     const before = read();
     const locked = {
         renameSync(source, destination) {
@@ -131,6 +164,7 @@ test('a locked profile cannot sign the old account back in after restarting', as
     const restarted = open(locked);
     assert.equal(restarted.getAuthToken(), null);
     assert.equal(await restarted.getCredentials(), null);
+    assert.equal(restarted.getShuffleReturnMode('A'), null);
     assert.equal(saved, false);
     const recovered = open();
     assert.equal(await recovered.getCredentials(), null);
@@ -139,6 +173,7 @@ test('a locked profile cannot sign the old account back in after restarting', as
     await recovered.setCredentials(email, 'new-password');
     assert.equal((await open().getCredentials()).password, 'new-password');
     assert.equal(open().getLocalMix().activePreset, 'Daily');
+    assert.equal(open().getShuffleReturnMode('A'), 5);
 });
 
 test('a manual sign-in during recovery supersedes the pending sign-out', async t => {
@@ -313,10 +348,13 @@ test('damaged JSON recovers mix preferences without restoring credentials or ses
     assert.equal(recovered.getVolumeSettings().volume, 36);
     assert.equal(await recovered.getCredentials(), null);
     assert.equal(recovered.getAuthToken(), null);
+    assert.equal(recovered.getShuffleReturnMode('A'), null);
     await recovered.setCredentials('other@example.invalid', 'fixture-password');
     assert.equal(recovered.getLocalMix().mode, 'pandora');
+    assert.equal(recovered.getShuffleReturnMode('A'), null);
     await recovered.setCredentials(email, 'fixture-password');
     assert.equal(open().getLocalMix().activePreset, 'Daily');
+    assert.equal(open().getShuffleReturnMode('A'), 3);
 });
 
 test('startup restores a missing profile from the settings backup before the first session write', async t => {

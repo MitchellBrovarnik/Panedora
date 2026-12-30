@@ -14,7 +14,7 @@ function setupLibrary(t) {
     const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
     window.eval(read('components.js') + '\n' + read('renderer.js') + `
         document.removeEventListener('DOMContentLoaded', init);
-        window.ui = { AppState, renderLibraryPage, editLocalMix };
+        window.ui = { AppState, renderLibraryPage, editLocalMix, openDiagnosticLog };
     `);
     const { AppState } = window.ui;
     AppState.isLoggedIn = true;
@@ -23,6 +23,20 @@ function setupLibrary(t) {
     }));
     return { window, ...window.ui, find: selector => window.document.querySelector(selector) };
 }
+
+test('the diagnostic preview only shows a Shuffle song count when tracing is enabled', async t => {
+    const { window, openDiagnosticLog, find } = setupLibrary(t);
+    window.document.body.innerHTML = `<div id="diagnostics-notice"></div><dialog id="diagnostics-dialog">
+        <textarea id="diagnostics-preview"></textarea><p id="diagnostics-previous-exit"></p>
+        <p id="diagnostics-status"></p><button id="diagnostics-copy"></button></dialog>`;
+    for (const [shuffleSongs, label] of [[0, '0 songs'], [1, '1 song'], [12, '12 songs'], [undefined, '']]) {
+        window.api.diagnostics = { report: async () => ({ text: 'fixture', shuffleSongs }) };
+        await openDiagnosticLog();
+        assert.equal(find('#diagnostics-status').textContent, label ? 'Shuffle mode trace · ' + label + ' in log' : '');
+        assert.equal(find('#diagnostics-preview').value, 'fixture');
+        find('#diagnostics-dialog').close();
+    }
+});
 
 test('Library filters the visible Shuffle Stations shortcut once with or without a saved shuffle row', t => {
     const { AppState, renderLibraryPage, find } = setupLibrary(t);
@@ -57,11 +71,19 @@ test('Save distinguishes next-song tuning from other changes to the playing mix'
         find(selector).dispatchEvent(new window.Event('change', { bubbles: true }));
     };
     assert.doesNotMatch(hint(), /next song/);
+    find('#mix-preload').click();
+    assert.match(hint(), /Preloading changes when you save/);
+    assert.doesNotMatch(hint(), /next song|next time/);
+    find('#mix-preload').click();
     change('#mix-tune', '');
     assert.match(hint(), /next song/);
     assert.doesNotMatch(hint(), /next time/);
     find('#mix-preload').click();
-    assert.match(hint(), /next song.*Smarter Shuffle.*next time/);
+    assert.match(hint(), /next song.*Preloading changes when you save/);
+    assert.doesNotMatch(hint(), /next time/);
+    find('#mix-unrated').click();
+    assert.match(hint(), /song preference edits apply next time/);
+    find('#mix-unrated').click();
     find('#mix-preload').click();
     find('.mix-options input').click();
     assert.match(hint(), /Already saved as/, 'validation takes priority over playback hints');
@@ -218,6 +240,59 @@ function setup({ deferPlay = false, withDiscord = false, volume, heard, prepareM
         fireTimers: () => { for (const timer of [...timers]) { timers.delete(timer); timer.callback(); } }
     };
 }
+
+test('Shuffle mode tracing reports only the audio actually heard at a natural handoff', async () => {
+    for (const outcome of ['ready', 'evicted', 'retry']) {
+        const heard = [];
+        const candidate = { id: 1, stationId: 'next', trackToken: 'song', audioURL: 'https://fixture.invalid/song',
+            expires: Date.now() + 300000 };
+        const s = setup({ heard: value => { heard.push({ ...value }); },
+            prepareMix: async () => candidate, mixBuffer: async () => true });
+        const shuffleMix = { canPreload: true, smart: { preload: true }, traceModes: true };
+        s.state({ isPlaying: true, trackIndex: 0, duration: 240, shuffleMix });
+        const original = s.audio;
+        original.currentTime = 10;
+        original.dispatch('timeupdate');
+        await new Promise(resolve => setImmediate(resolve));
+        const detached = s.audio;
+        assert.notEqual(detached, original);
+        detached.dispatch('loadeddata');
+        if (outcome === 'evicted') detached.readyState = 1;
+        original.paused = original.ended = true;
+        original.dispatch('ended');
+        assert.equal(s.nextRequests.length, 1);
+        const next = { ...candidate, preparedId: 1, isPlaying: true, trackIndex: 0, playbackGeneration: 2,
+            preloadTransition: true, shuffleMix };
+        s.onState(next);
+        const active = outcome === 'evicted' ? original : detached;
+        (active === original ? detached : original).dispatch('playing');
+        if (outcome === 'retry') {
+            active.readyState = 2;
+            s.fireTimers();
+            assert.equal(active.plays, 2);
+            active.readyState = 4;
+        }
+        assert.equal(heard.length, 1, 'preparing and selecting the playlist do not count as playback');
+        active.dispatch('playing');
+        active.dispatch('playing');
+        assert.deepEqual(heard, [
+            { trackToken: 'saved-track', playbackGeneration: 1, trackIndex: 0, usedPreloadedAudio: false },
+            { trackToken: 'song', playbackGeneration: 2, trackIndex: 0, usedPreloadedAudio: outcome === 'ready' }
+        ]);
+        s.onState({ ...next, reloadAudio: true, trackIndex: 1 });
+        active.dispatch('playing');
+        assert.equal(heard.length, 3);
+        assert.deepEqual(heard[2], { trackToken: 'song', playbackGeneration: 2, trackIndex: 1, usedPreloadedAudio: false });
+    }
+});
+
+test('normal Shuffle keeps the original heard message when tracing is off', () => {
+    const heard = [];
+    const s = setup({ heard: value => { heard.push({ ...value }); } });
+    s.state({ isPlaying: true, trackIndex: 0, shuffleMix: {} });
+    s.audio.dispatch('playing');
+    assert.deepEqual(heard, [{ trackToken: 'saved-track', playbackGeneration: 1 }]);
+});
 
 test('a fallback notice appears only once audio plays and expires after four seconds', async () => {
     const message = 'Deep Cuts is unavailable on <Station>. Playing My Station instead.';

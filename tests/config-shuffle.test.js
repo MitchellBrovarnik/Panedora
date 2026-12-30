@@ -185,15 +185,19 @@ test('sign-out preserves station dates and playback preferences only for the sam
     await cfg.setCredentials('One@Example.invalid', 'fixture');
     assert.equal(cfg.setAfterPlayback('return'), true);
     cfg.rememberStationPlayed('shared', morning);
-    cfg.setShuffleReturnMode('shared', 5);
+    assert.equal(cfg.setShuffleReturnMode('shared', 5), true);
     cfg.clearAll();
     const signedOut = reopen();
     assert.equal(signedOut.getAfterPlayback(), 'stop');
+    assert.equal(signedOut.getShuffleReturnMode('shared'), null);
+    assert.equal(signedOut.setShuffleReturnMode('shared', null), false);
     assert.equal(signedOut.setAfterPlayback('radio'), false);
     signedOut.rememberStationPlayed('shared', night);
     assert.deepEqual(Object.keys(signedOut.getStationRecency()), []);
     await signedOut.setCredentials('two@example.invalid', 'fixture');
     assert.equal(signedOut.getAfterPlayback(), 'stop');
+    assert.equal(signedOut.getShuffleReturnMode('shared'), null);
+    assert.equal(signedOut.setShuffleReturnMode('shared', 0), true);
     assert.deepEqual(Object.keys(signedOut.getStationRecency()), []);
     signedOut.rememberStationPlayed('shared', night);
     assert.equal(signedOut.setAfterPlayback('radio'), true);
@@ -203,7 +207,8 @@ test('sign-out preserves station dates and playback preferences only for the sam
     await again.setCredentials(' one@example.invalid ', 'new-password');
     assert.equal(again.getAfterPlayback(), 'return');
     assert.equal(again.getStationRecency().shared, morning);
-    assert.equal(again.getShuffleReturnMode('shared'), null);
+    assert.equal(again.getShuffleReturnMode('shared'), 5);
+    assert.equal(again.setShuffleReturnMode('shared', null), true);
     assert.equal(again.setAfterPlayback('invalid'), false);
     assert.equal(again.getAfterPlayback(), 'return');
     assert.equal(again.setAfterPlayback('stop'), true);
@@ -212,8 +217,10 @@ test('sign-out preserves station dates and playback preferences only for the sam
     await again.setCredentials('two@example.invalid', 'fixture');
     assert.equal(again.getAfterPlayback(), 'radio');
     assert.equal(again.getStationRecency().shared, night);
+    assert.equal(again.getShuffleReturnMode('shared'), 0);
     await again.setCredentials('one@example.invalid', 'fixture');
     assert.equal(reopen().getAfterPlayback(), 'stop');
+    assert.equal(reopen().getShuffleReturnMode('shared'), null);
     assert.deepEqual(Object.keys(reopen().getStationRecency()), []);
 });
 
@@ -223,13 +230,17 @@ test('upgrade keeps legacy playback fields under their recorded owners even on f
     fs.writeFileSync(reopen.file, JSON.stringify({
         credentials: { email: 'new@example.invalid' },
         afterPlayback: { account: 'One@example.invalid', choice: 'radio' },
-        stationRecency: { account: 'two@example.invalid', playedAt: { A: time, B: 'bad date' } }
+        stationRecency: { account: 'two@example.invalid', playedAt: { A: time, B: 'bad date' } },
+        shuffleReturnModes: { account: ' Three@Example.invalid ', modes: { A: 0, B: 5, C: -1, D: '5', E: 1.5 } }
     }));
     const cfg = reopen();
     assert.equal(cfg.getAfterPlayback(), 'stop');
+    assert.equal(cfg.getShuffleReturnMode('A'), null);
     assert.deepEqual(Object.keys(cfg.getStationRecency()), []);
     cfg.clearAll();
-    assert.doesNotMatch(fs.readFileSync(reopen.file, 'utf8'), /@example\.invalid/i);
+    for (const file of [reopen.file, reopen.file + '.bak']) {
+        assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /@example\.invalid|shuffleReturnModes/i);
+    }
     const next = reopen();
     await next.setCredentials('one@example.invalid', 'fixture');
     assert.equal(next.getAfterPlayback(), 'radio');
@@ -237,6 +248,34 @@ test('upgrade keeps legacy playback fields under their recorded owners even on f
     await next.setCredentials('two@example.invalid', 'fixture');
     assert.equal(next.getAfterPlayback(), 'stop');
     assert.deepEqual({ ...next.getStationRecency() }, { A: time });
+    assert.equal(next.getShuffleReturnMode('B'), null);
+    await next.setCredentials('three@example.invalid', 'fixture');
+    assert.equal(next.getShuffleReturnMode('A'), 0);
+    assert.equal(next.getShuffleReturnMode('B'), 5);
+    for (const id of ['C', 'D', 'E']) assert.equal(next.getShuffleReturnMode(id), null);
+    assert.deepEqual(Object.keys(next.getStationRecency()), []);
+});
+
+test('an upgrade merges original modes without replacing newer saved choices or other playback settings', async t => {
+    const reopen = setup(t);
+    const account = 'test@example.invalid';
+    const current = reopen();
+    await current.setCredentials(account, 'fixture');
+    current.setAfterPlayback('return');
+    current.setShuffleReturnMode('A', 0);
+    const data = JSON.parse(fs.readFileSync(reopen.file, 'utf8'));
+    data.shuffleReturnModes = { account, modes: { A: 5, B: 1091989 } };
+    fs.writeFileSync(reopen.file, JSON.stringify(data));
+    const config = reopen();
+    assert.equal(config.getShuffleReturnMode('A'), 0);
+    assert.equal(config.getShuffleReturnMode('B'), 1091989);
+    assert.equal(config.setShuffleReturnMode('B', null), true);
+    config.clearAll();
+    const next = reopen();
+    await next.setCredentials(account, 'fixture');
+    assert.equal(next.getShuffleReturnMode('A'), 0);
+    assert.equal(next.getShuffleReturnMode('B'), null);
+    assert.equal(next.getAfterPlayback(), 'return');
 });
 
 test('both legacy playback fields migrate together without losing later edits', async t => {
