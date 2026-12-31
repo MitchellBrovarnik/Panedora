@@ -4640,10 +4640,10 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 }
 
 /* The outer app already provides the backdrop, sidebar, player and update banner. */
-.main-content:has(#radio-home) { background: none; border: 0; backdrop-filter: none; }
-.main-scroll:has(#radio-home) { padding: 0; }
-#page-content:has(#radio-home) { height: 100%; }
-#radio-home {
+.main-content:has(#radio-home, #catalog-album) { background: none; border: 0; backdrop-filter: none; }
+.main-scroll:has(#radio-home, #catalog-album) { padding: 0; }
+#page-content:has(#radio-home, #catalog-album) { height: 100%; }
+#radio-home, #catalog-album {
     --pad: clamp(18px, 1.95vw, 44px);
     --space: clamp(10px, .85vw, 20px);
     --light: color-mix(in srgb, var(--accent) 35%, white);
@@ -4675,7 +4675,7 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
     font-size: clamp(19px, 1.45vw, 36px);
     letter-spacing: -.045em;
 }
-#radio-home :focus-visible, .radio-pin:focus-visible, .radio-link:focus-visible {
+#radio-home :focus-visible, #catalog-album :focus-visible, .radio-pin:focus-visible, .radio-link:focus-visible {
     outline: 2px solid var(--light, var(--accent));
     outline-offset: 3px;
 }
@@ -5201,7 +5201,7 @@ body[data-stage] #np-archive { display: none; }
     body:not([data-stage]) .radio-player .np-artwork { width: min(28vw, 100cqh - 153px); }
 }
 @media (prefers-reduced-motion: reduce) {
-    #radio-home *, .radio-pin { transition: none; }
+    #radio-home *, #catalog-album *, .radio-pin { transition: none; }
 }
 
 /* Queue controls are present only for Pandora Premium. */
@@ -5304,3 +5304,124 @@ body:is(.mini-mode, [data-stage]) #queue-button { display: none; }
 #song-queue .queue-track { flex: 1; min-width: 0; text-align: left; background: none; }
 #song-queue :is(strong, small) { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #song-queue :is(p, small) { color: var(--text-2); margin-top: 4px; }
+
+/* Album browser. The record stays visible while a long track list scrolls. */
+.adaptive-plus #catalog-album {
+    --light: color-mix(in srgb, var(--palette-b) 30%, white);
+    --glass-border: #ffffff10;
+    --glass-border-hover: #ffffff29;
+}
+.adaptive-plus #catalog-album .radio-feature {
+    background:
+        radial-gradient(ellipse 80% 66% at 42% 36%, color-mix(in srgb, var(--palette-b) 44%, transparent), transparent 96%),
+        radial-gradient(ellipse 75% 75% at 0 0, color-mix(in srgb, var(--palette-a) 28%, transparent), transparent),
+        linear-gradient(145deg, color-mix(in srgb, var(--palette-b) 16%, #17152a), #17152a 80%);
+}
+#album-back { font-size: clamp(13px, 1vw, 17px); color: inherit; }
+.album-body {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+}
+.album-body .radio-art { flex: 0 1 min(24vw, 42vh); width: 100%; }
+.album-body .radio-sleeve { --sleeve-size: min(68cqw, 88cqh); }
+.album-body .radio-heading { max-width: 100%; margin-block: clamp(12px, 2.7vh, 36px) clamp(18px, 3vh, 40px); }
+.album-body h1 { font-size: clamp(24px, min(3.1vw, 4.75vh), 58px); letter-spacing: -.045em; }
+.album-body .radio-artist { color: inherit; margin-top: 8px; }
+.album-meta { margin-top: 10px; color: var(--text-2); font-size: clamp(13px, 1vw, 18px); white-space: pre-wrap; }
+.album-body .radio-action { font-size: clamp(14px, 1vw, 19px); height: clamp(38px, 5.35vh, 58px); }
+#album-play { background: color-mix(in srgb, var(--accent) 9%, white); }
+#album-play:hover { background: white; }
+#album-shuffle, #album-repeat { color: inherit; background: var(--glass); border: 1px solid var(--glass-border-hover); }
+#album-shuffle:hover, #album-shuffle.is-current, #album-repeat:hover { background: var(--glass-active); border-color: var(--light); }
+#album-repeat { aspect-ratio: 1; padding: 0; }
+#album-repeat[aria-pressed="true"] { background: var(--light); color: #151125; }
+#catalog-album button:disabled { opacity: .56; cursor: default; transform: none; }
+#catalog-album .radio-browse {
+    --queue-width: clamp(36px, 8cqw, 66px);
+    --columns: clamp(32px, 8.5cqw, 80px) minmax(0, 1fr) clamp(50px, 10cqw, 90px);
+    gap: 0;
+    font-variant-numeric: tabular-nums;
+}
+#catalog-album .radio-browse:not(:has(.queue-add)) { --queue-width: 0px; }
+#catalog-album h2 { font-size: clamp(20px, 1.9vw, 34px); letter-spacing: -.035em; margin: 0 0 1vh 10px; }
+#album-retry { align-self: center; }
+.album-columns, .album-track {
+    display: grid;
+    grid-template-columns: var(--columns);
+    align-items: center;
+    color: var(--text-2);
+    font: inherit;
+    text-align: left;
+}
+.album-columns {
+    padding-right: var(--queue-width);
+    height: clamp(32px, 4.8vh, 52px);
+    border-bottom: 1px solid var(--glass-border-hover);
+    font-weight: 550;
+}
+.album-columns > *, .album-track > :not(.album-label) { justify-self: center; }
+#album-tracks {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    padding-top: 4px;
+    overflow-y: auto;
+    list-style: none;
+}
+.album-row {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--queue-width);
+    flex: 1 0 44px;
+    max-height: clamp(52px, 7.5vh, 76px);
+    border-radius: var(--r-sm);
+    font-size: clamp(14px, 1.2vw, 21px);
+}
+.album-row::after {
+    content: '';
+    position: absolute;
+    inset: auto 15px 0;
+    height: 1px;
+    background: var(--glass-border);
+}
+.album-row:has(+ .is-current)::after, .album-row.is-current::after, .album-row:last-child::after { display: none; }
+.album-row:has(button:enabled:hover) { background: var(--glass-hover); }
+.album-track { padding: 0; font-size: .92em; border-radius: inherit; }
+#catalog-album .album-track:focus-visible { outline-offset: -2px; }
+.album-label { display: flex; align-items: center; gap: 12px; color: var(--text-1); font-size: 1.09em; font-weight: 550; }
+.album-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-label small { font-weight: 450; color: var(--text-2); }
+.album-label svg { display: none; flex: none; }
+.album-row .queue-add { place-self: center; width: 32px; height: 32px; border: 0; }
+.album-row .queue-add:not(:hover, [aria-pressed="true"]) { color: var(--text-2); background: transparent; }
+.album-row.is-current {
+    background: linear-gradient(106deg, color-mix(in srgb, var(--accent) 18%, transparent),
+        color-mix(in srgb, var(--light) 10%, transparent));
+    box-shadow: inset 0 0 0 1px var(--glass-border-hover);
+}
+.album-row.is-current::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    align-self: center;
+    width: 3px;
+    height: 50%;
+    border-radius: 3px;
+    background: var(--plus-controls, var(--accent-grad));
+}
+.album-row.is-current :is(.album-track, .album-label) { color: var(--light); font-weight: 660; }
+.album-row.is-current .album-label svg { display: block; }
+@media (max-width: 1060px) {
+    .album-body .radio-actions { gap: 6px; }
+    .album-body .radio-action { font-size: 13px; gap: 6px; height: 38px; padding-inline: 10px; }
+}
+@media (max-width: 800px) {
+    #catalog-album { height: auto; grid-template-columns: minmax(0, 1fr); --pad: 14px; }
+    #catalog-album .radio-browse { container-type: inline-size; }
+    .album-body .radio-art { flex-basis: min(50vw, 240px); }
+    #album-tracks { flex: auto; }
+}

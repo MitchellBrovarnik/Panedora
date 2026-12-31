@@ -42,6 +42,40 @@ function streamViolation(item) {
     return item?.type === 'SimStreamViolation' || item?.type === 'SimStreamViolationItem';
 }
 
+function albumTracks(item) {
+    if (!Array.isArray(item?.tracks) || !item.tracks.length ||
+        !item.tracks.every(id => typeof id === 'string' && TRACK.test(id))) {
+        throw new Error('Pandora did not supply the track list for this selection.');
+    }
+    return item.tracks;
+}
+
+// Keep album slots separate from playback positions. A recording can occur
+// in more than one slot, and the album view always stays in release order.
+function albumOrder(album, { startIndex, shuffle, trackId, repeat = false }) {
+    const { tracks } = album;
+    if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex >= tracks.length ||
+        typeof repeat !== 'boolean' || typeof shuffle !== 'boolean' || (shuffle && (startIndex !== 0 || trackId !== undefined)) ||
+        (trackId !== undefined && tracks[startIndex].id !== trackId)) {
+        throw new Error('Reopen the album and choose a track again.');
+    }
+    if ((trackId !== undefined || startIndex !== 0) && !tracks[startIndex].playable) {
+        throw new Error('This recording is unavailable for on-demand playback.');
+    }
+    const slots = tracks.map((_, i) => i).filter(i => tracks[i].playable);
+    if (!slots.length) throw new Error('This album is unavailable for on-demand playback.');
+    if (shuffle) {
+        for (let i = slots.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [slots[i], slots[j]] = [slots[j], slots[i]];
+        }
+    } else {
+        const offset = slots.findIndex(index => index >= startIndex);
+        if (offset > 0) slots.push(...slots.splice(0, offset));
+    }
+    return { albumId: album.id, ids: slots.map(i => tracks[i].id), slots, shuffle, repeat };
+}
+
 function playbackError(err) {
     if (err?.cancelled) return err;
     if (streamViolation(err?.item) || /STREAM_VIOLATION|SIMULTANEOUS/.test(err?.errorString || '')) {
@@ -133,15 +167,40 @@ class PandoraCatalog {
         return reply.annotations || reply;
     }
 
-    async selection(id, isCurrent) {
+    async album(id, isCurrent) {
+        if (typeof id !== 'string' || !ALBUM.test(id)) throw new Error('Select a Pandora album.');
+        const annotations = { ...await this.annotate([id], isCurrent) };
+        const item = annotations[id];
+        const ids = albumTracks(item);
+        // Keep browsing independent of playback. Only fetch the public
+        // display fields for missing tracks, in bounded catalog batches.
+        const missing = [...new Set(ids.filter(key => !annotations[key]))];
+        for (let i = 0; i < missing.length; i += 50) {
+            Object.assign(annotations, await this.annotate(missing.slice(i, i + 50), isCurrent));
+        }
+        const image = catalogArtwork(item);
+        const year = Number(item.releaseYear || String(item.releaseDate || '').match(/^\d{4}(?=-|$)/)?.[0]);
+        const tracks = ids.map((key, index) => {
+            const song = annotations[key];
+            return { id: key, title: song?.name || 'Track ' + (index + 1),
+                artist: song?.artistName || item.artistName || '', image: catalogArtwork(song) || image,
+                duration: Number.isFinite(song?.duration) && song.duration > 0 ? song.duration : 0,
+                playable: !!song && item.rightsInfo?.hasInteractive !== false && song.rightsInfo?.hasInteractive !== false };
+        });
+        return { id, name: item.name || '', artist: item.artistName || '', image,
+            year: Number.isInteger(year) && year >= 1000 && year <= 9999 ? year : null, tracks };
+    }
+
+    async selection(id, isCurrent, albumOptions) {
+        if (albumOptions) return albumOrder(await this.album(id, isCurrent), albumOptions);
         if (!TRACK.test(id) && !ALBUM.test(id)) throw new Error('Select a song or album from Search.');
         const item = (await this.annotate([id], isCurrent))[id];
         if (!item || item.rightsInfo?.hasInteractive === false) {
             throw new Error('This selection is unavailable for on-demand playback.');
         }
         const albumId = TRACK.test(id) ? item.albumId : id;
-        const ids = TRACK.test(id) ? [id] : item.tracks;
-        if (!ALBUM.test(albumId) || !Array.isArray(ids) || !ids.length || !ids.every(key => TRACK.test(key))) {
+        const ids = TRACK.test(id) ? [id] : albumTracks(item);
+        if (!ALBUM.test(albumId)) {
             throw new Error('Pandora did not supply the track list for this selection.');
         }
         return { albumId, ids };

@@ -479,6 +479,7 @@ function sendStations(stations) {
 
 function getCurrentState() {
     const track = currentPlaylist[currentTrackIndex];
+    const album = catalogSession?.selection.album ? catalogSession.selection : null;
     const currentFeedback = feedbackForTrack(track);
     const trackEnded = !!catalogSession?.finished || !!pendingTrackEnd();
     const canReplay = !trackEnded || !!api?.hasPremiumAccess?.();
@@ -501,7 +502,10 @@ function getCurrentState() {
         onDemandSource: catalogSession?.source ?? null,
         trackEnded,
         catalogCanSeek: !!track?.interactions?.includes('SEEK'),
-        albumPlayback: !!catalogSession?.selection.album,
+        albumPlayback: !!album,
+        albumId: album?.albumId ?? null,
+        albumIndex: album ? album.slots?.[catalogSession.position] ?? catalogSession.position : null,
+        albumShuffle: !!album?.shuffle,
         catalogCanPrevious: !!catalogSession && catalogSession.position > 0 && !!track?.interactions?.includes('PREVIOUS'),
         stationCanPrevious: !!previousStationSong(),
         canRestart: !!track && canReplay && (catalogSession ? !!track.interactions?.includes('SEEK') :
@@ -1104,18 +1108,45 @@ async function continueAfterCatalog(session, track, continuation) {
     await playStation(radio.stationId);
 }
 
-// Only IDs and display text live in the session queue. Resolve stream rights and
-// audio URLs through the normal Premium selection path at playback time.
+// A pass ends at the last *chosen* slot, which can be anywhere on the album.
+// Repeat starts the same order again, including when Up next interrupts it.
+function nextCatalogPosition(selection, position) {
+    if (position + 1 < selection.ids.length) return position + 1;
+    return selection.repeat ? 0 : null;
+}
+
+function followsCatalogCursor(selection, position, next, step, track) {
+    if (next !== position + step) return false;
+    const slots = selection.slots;
+    if (!slots) return true;
+    // A repeated recording can put Pandora on a different occurrence of
+    // the same track ID than the slot the listener selected.
+    return track.sourceIndex === slots[position] && slots[next] === slots[position] + step;
+}
+
+function repeatableAlbum() {
+    return catalogSession?.selection.album ? catalogSession.selection : catalogSession?.returnAlbum?.selection;
+}
+
+function pendingAlbum(bookmark) {
+    // The listener can turn Repeat off while a queued song is playing
+    // between passes. A bookmark within a pass is unaffected.
+    return bookmark?.position === 0 && !bookmark.selection.repeat ? null : bookmark;
+}
+
 function canSkipCatalog(track) {
     return !!catalogSession && (!catalogSession.finished || !!pendingTrackEnd()) && !streamReclaimed &&
         !!track?.interactions?.includes('SKIP') && (songQueue.length > 0 ||
-        catalogSession.position + 1 < catalogSession.selection.ids.length || !!catalogSession.returnAlbum ||
+        nextCatalogPosition(catalogSession.selection, catalogSession.position) !== null || !!pendingAlbum(catalogSession.returnAlbum) ||
         !!catalogContinuation(catalogSession, track));
 }
 
 function queueState() {
     const track = currentPlaylist[currentTrackIndex];
+    const album = repeatableAlbum();
     return {
+        repeatAlbumId: album?.albumId ?? null,
+        albumRepeat: !!album?.repeat,
         queue: songQueue.slice(),
         catalogCanSkip: canSkipCatalog(track)
     };
@@ -1134,6 +1165,17 @@ function playbackBlocked() {
     return !!pendingLogout || signedOut;
 }
 
+ipcMain.handle('CONTENT:REPEAT_ALBUM', (event, id, enabled) => {
+    const album = repeatableAlbum();
+    if (playbackBlocked() || !isAppRenderer(event) || !api?.hasPremiumAccess() || stationLoading ||
+        !album || album.albumId !== id || typeof enabled !== 'boolean') return false;
+    album.repeat = enabled;
+    sendQueueState();
+    return true;
+});
+
+// Only IDs and display text live in the session queue. Resolve stream rights and
+// audio URLs through the normal Premium selection path at playback time.
 ipcMain.handle('CONTENT:QUEUE', (event, action, item) => {
     if (playbackBlocked() || !isAppRenderer(event) || !api?.hasPremiumAccess?.()) return false;
     if (action === 'get') return queueState();
@@ -1223,7 +1265,7 @@ async function playQueued(item, position = {}, { skipDisliked = false, retryAfte
     }
 }
 
-async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
+async function changeCatalogTrack(action, { id, elapsed, queued, albumOptions } = {}) {
     const requestRevision = selectionRevision;
     const initialGeneration = playbackGeneration;
     const initialPause = pauseRevision;
@@ -1233,11 +1275,11 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
     if (action === 'select') {
         // Direct song choices consume the matching row without taking on queue playback
         // semantics. Capture it before lookup so removing and re-adding it wins.
-        queueItem = queued?.item ?? songQueue.find(item => item.id === id);
+        queueItem = queued?.item ?? songQueue.find(item => item.id === (albumOptions?.trackId ?? id));
         const selected = () => requestRevision === selectionRevision && pauseRevision === initialPause &&
             (!queued || playbackGeneration === initialGeneration);
         try {
-            requestedSelection = { ...await api.catalog.selection(id, selected), album: id.startsWith('AL:') };
+            requestedSelection = { ...await api.catalog.selection(id, selected, albumOptions), album: id.startsWith('AL:') };
         } catch (error) {
             if (selected()) sendToUI('UI:ERROR', { message: error.message || 'Could not find this recording.' });
             return { success: false };
@@ -1312,8 +1354,9 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
             // Bookmark only the album order and next index, never an old audio URL.
             // More queued songs keep the bookmark. A direct choice replaces it.
             if (!queued && action === 'select') returnAlbum = null;
-            else if (previous && position + 1 < selection.ids.length) {
-                returnAlbum = { selection, position: position + 1 };
+            else if (previous) {
+                const next = nextCatalogPosition(selection, position);
+                if (next !== null) returnAlbum = { selection, position: next };
             }
             if (previous && (ending || action !== 'select') && !previous.finished) {
                 // The request may already reach Pandora before a newer
@@ -1347,14 +1390,15 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
             if (action === 'resume' && track.trackToken === oldTrack.trackToken) track.audioURL = oldTrack.audioURL;
         } else if (action === 'restart') {
             // Play restarts the album or retries a failed return.
-            continuePlayback = previous.finished && !!returnAlbum;
+            continuePlayback = previous.finished && !!pendingAlbum(returnAlbum);
             if (!continuePlayback) {
                 if (previous.finished) position = 0;
                 track = await api.catalog.start(selection, position, isCurrent);
             }
         } else {
-            const nextPosition = position + (action === 'previous' ? -1 : 1);
-            const finished = nextPosition === selection.ids.length;
+            const step = action === 'previous' ? -1 : 1;
+            const nextPosition = step < 0 ? position - 1 : nextCatalogPosition(selection, position);
+            const finished = nextPosition === null;
             if (action === 'ended') {
                 // The audio is over even if Pandora advances its cursor but
                 // fails to load the next item. Save the album position for
@@ -1362,8 +1406,22 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
                 previous.finished = true;
                 if (!finished) previous.returnAlbum = { selection, position: nextPosition };
             }
-            track = await api.catalog.event(selection, oldTrack, action, elapsed ?? previous.elapsed,
-                isCurrent, finished ? undefined : nextPosition);
+            // Pandora's cursor follows the release order. At a wrap, shuffle
+            // jump or unavailable slot, acknowledge the outgoing track once
+            // and request the exact next recording with fresh playback rights.
+            const jump = !finished && !followsCatalogCursor(selection, position, nextPosition, step, oldTrack);
+            const event = jump && action === 'previous' ? 'pause' : action;
+            track = await api.catalog.event(selection, oldTrack, event, elapsed ?? previous.elapsed,
+                isCurrent, finished || jump ? undefined : nextPosition);
+            if (jump) {
+                if (action === 'next') {
+                    previous.finished = true;
+                    previous.returnAlbum = { selection, position: nextPosition };
+                }
+                while (newerChoicePending()) await pendingSelection.promise;
+                if (!isCurrent()) return { success: false };
+                track = await api.catalog.start(selection, nextPosition, isCurrent);
+            }
             if (finished) {
                 while (newerChoicePending()) await pendingSelection.promise;
                 if (!isCurrent()) return { success: false };
@@ -1373,6 +1431,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
             } else position = nextPosition;
         }
         if (continuePlayback) {
+            returnAlbum = pendingAlbum(returnAlbum);
             // Up next can change during the end report or while looking up
             // the return station. A newer selection or Pause still wins.
             const queueReady = () => (action === 'ended' || action === 'continue') && canAdvanceQueue();
@@ -3026,7 +3085,10 @@ async function playUri(event, payload) {
         (['song', 'track', 'TR'].includes(type) && api.hasPremiumAccess())) {
         if (!isAppRenderer(event) || !api.hasPremiumAccess()) return { error: 'On-demand playback requires Pandora Premium.' };
         sendToUI('UI:LOADING', { isLoading: false });
-        return changeCatalogTrack('select', { id });
+        const albumOptions = type === 'album' && metadata.startIndex !== undefined
+            ? { startIndex: metadata.startIndex, shuffle: metadata.shuffle, trackId: metadata.trackId,
+                repeat: metadata.repeat } : undefined;
+        return changeCatalogTrack('select', { id, albumOptions });
     }
     const song = ['song', 'TR', 'track'].includes(type);
     if (type !== 'station' && !song && type !== 'artist' && type !== 'song-radio') {
@@ -3504,6 +3566,20 @@ ipcMain.handle('CONTENT:CATALOG_ARTIST', async (event, id) => {
     if (!isAppRenderer(event) || !api.hasPremiumAccess()) return { error: 'On-demand playback requires Pandora Premium.' };
     try { return await api.catalog.artist(id); }
     catch (err) { return { error: err.message || 'Could not load this artist.' }; }
+});
+
+ipcMain.handle('CONTENT:CATALOG_ALBUM', async (event, id) => {
+    if (playbackBlocked() || !isAppRenderer(event) || !api?.hasPremiumAccess()) {
+        return { error: 'On-demand playback requires Pandora Premium.' };
+    }
+    const account = accountRevision;
+    const current = () => account === accountRevision && !playbackBlocked() && api?.hasPremiumAccess();
+    try {
+        const album = await api.catalog.album(id, current);
+        return current() ? album : null;
+    } catch (err) {
+        return current() ? { error: err.message || 'Could not load this album.' } : null;
+    }
 });
 
 ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {

@@ -740,6 +740,48 @@ test('Premium search and artist pages use catalog IDs and preserve the returned 
     assert.equal(calls.filter(c => c.url.includes('/auth/login')).length, 1);
 });
 
+test('album browsing preserves original slots, batches missing metadata and never requests a stream', async () => {
+    const ids = Array.from({ length: 52 }, (_, i) => 'TR:' + (i + 1));
+    const album = { name: 'Record', artistName: 'Artist', releaseDate: '2024-10-03',
+        artUrl: 'images/record.jpg', tracks: [...ids, ids[0]] };
+    const { api, calls } = setup([premium(), catalogOK({ annotations: {
+        'AL:42': album, 'TR:1': { name: 'Intro', duration: 61, trackToken: 'private', audioUrl: 'private' }
+    } }), catalogOK(Object.fromEntries(ids.slice(1, 51).map(id => [id, { name: id }]))),
+    catalogOK({ annotations: { 'TR:52': { name: 'Finale', artistName: 'Guest', rightsInfo: { hasInteractive: false } } } })]);
+    await api.login('test', 'test');
+    const result = await api.catalog.album('AL:42');
+    assert.equal(result.year, 2024);
+    assert.equal(result.tracks.length, 53);
+    assert.deepEqual(result.tracks[0], { id: 'TR:1', title: 'Intro', artist: 'Artist', duration: 61,
+        image: 'https://content-images.p-cdn.com/images/record.jpg', playable: true });
+    assert.equal(result.tracks[51].artist, 'Guest');
+    assert.equal(result.tracks[51].playable, false);
+    assert.deepEqual(result.tracks[52], result.tracks[0]);
+    assert.deepEqual(calls.slice(1).map(c => JSON.parse(c.body).pandoraIds), [['AL:42'], ids.slice(1, 51), ['TR:52']]);
+    assert.ok(calls.slice(1).every(c => c.url.endsWith('/catalog/annotateObjects')));
+});
+
+test('album choices respect account access, missing and restricted items, and stale track numbers', async () => {
+    const plus = setup([paid()]);
+    await plus.api.login('test', 'test');
+    await assert.rejects(plus.api.catalog.album('AL:42'), /Premium/);
+    assert.equal(plus.calls.length, 1);
+    const annotations = { 'AL:42': { tracks: ['TR:1', 'TR:2', 'TR:3', 'TR:4'] },
+        'TR:1': { rightsInfo: { hasInteractive: false } }, 'TR:2': { name: 'A' }, 'TR:4': { name: 'B' } };
+    const fixtures = () => [catalogOK(annotations), catalogOK({})];
+    const { api, calls } = setup([premium(), ...fixtures(), ...fixtures(), ...fixtures(), ...fixtures(),
+        catalogOK({ 'AL:42': { tracks: ['TR:4'], rightsInfo: { hasInteractive: false } }, 'TR:4': { name: 'B' } })]);
+    await api.login('test', 'test');
+    const choose = (startIndex, trackId) => api.catalog.selection('AL:42', undefined, { startIndex, trackId, shuffle: false });
+    await assert.rejects(api.catalog.album('TR:4'), /album/);
+    assert.deepEqual(Array.from((await choose(0)).slots), [1, 3]);
+    assert.deepEqual(Array.from((await choose(3, 'TR:4')).ids), ['TR:4', 'TR:2']);
+    await assert.rejects(choose(0, 'TR:1'), /unavailable/);
+    await assert.rejects(choose(1, 'TR:4'), /Reopen/);
+    await assert.rejects(choose(0), /unavailable/);
+    assert.ok(calls.slice(1).every(c => c.url.endsWith('/catalog/annotateObjects')));
+});
+
 test('catalog artwork resolves relative CDN paths before searching or browsing an artist can play anything', async () => {
     const cover = 'images/b3/a9/46/6c/75054460b58f2a55e151db9a/';
     const annotations = {

@@ -7547,6 +7547,222 @@ async function roundPlayer(profile) {
     return { ...s, invoke, save, play, progress };
 }
 
+// Model Pandora's release-order cursor independently of Panedora's album order.
+// A non-adjacent transition has to request a specific recording.
+function albumFixture(s, { duplicate = false } = {}) {
+    const { PandoraCatalog } = require('../pandora-catalog');
+    const ids = Array.from({ length: 10 }, (_, i) => 'TR:' + (i + 1));
+    if (duplicate) ids[4] = ids[1];
+    const annotations = { 'AL:42': { tracks: ids }, 'TR:99': { albumId: 'AL:99', name: 'Queued' } };
+    for (const id of ids) annotations[id] = { albumId: 'AL:42', name: id };
+    const events = [];
+    let cursor;
+    const item = () => ({ item: { type: 'Track', sourceId: annotations[cursor].albumId, pandoraId: cursor,
+        trackToken: cursor, audioUrl: 'https://fixture.invalid/' + cursor, index: Math.max(0, ids.indexOf(cursor)),
+        interactions: ['SKIP', 'PREVIOUS', 'SEEK'] } });
+    const transport = {
+        hasPremiumAccess: s.api.hasPremiumAccess,
+        async request(path, body) {
+            if (path === '/v4/catalog/annotateObjects') return { annotations };
+            events.push([path, cursor, body.itemId]);
+            if (path === '/v1/playback/source') {
+                cursor = body.itemId;
+                return item();
+            }
+            if (path === '/v1/playback/current') return item();
+            if (['/v1/event/ended', '/v1/action/skip', '/v1/action/previous'].includes(path)) {
+                cursor = ids[body.index + (path.endsWith('previous') ? -1 : 1)];
+                if (!cursor || body.sourceId === 'AL:99') return { errorString: 'SOURCE_ENDED' };
+            }
+            return {};
+        }
+    };
+    s.api.catalog = new PandoraCatalog(transport, () => 'fixture');
+    const play = (startIndex, shuffle = false, repeat = false) => s.select({ uri: 'album:AL:42', startIndex, shuffle,
+        trackId: shuffle ? undefined : ids[startIndex], repeat });
+    const end = async () => {
+        const outgoing = { ...s.position(180), natural: true };
+        await s.command('next', outgoing);
+        await s.command('next', outgoing);
+    };
+    return { play, end, events, transport };
+}
+
+test('rotated and shuffled albums finish once, then resume the weighted round and its preloader', async () => {
+    for (const shuffle of [false, true]) for (const preload of [false, true]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const album = albumFixture(s);
+        s.save({ name: 'Trip', ids: ['a', 'b', 'c', 'd'], weights: { a: 3, b: 2 }, smart: { preload } });
+        const first = await s.play();
+        // Artwork lists unique stations only. A weighted turn may repeat.
+        const [, two, three] = JSON.parse(profile.json).rounds[0].remaining;
+        const prepare = async state => {
+            const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...state, remaining: 120 });
+            if (preload) {
+                assert.equal(ready.stationId, state.shuffleMix.stationOrder[1]);
+                assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+            } else assert.equal(ready, null);
+            return ready;
+        };
+        await prepare(first);
+        const preview = await s.invoke('CONTENT:CATALOG_ALBUM', 'AL:42');
+        assert.equal(preview.tracks.length, 10);
+        assert.equal(s.getCurrentState().trackToken, first.trackToken);
+        assert.equal(album.events.length, 0);
+        if (!shuffle) editQueue(s, 'add', 'TR:5');
+        assert.equal((await album.play(shuffle ? 0 : 4, shuffle)).success, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
+        const seen = [];
+        for (let i = 0; i < 10; i++) {
+            const state = s.getCurrentState();
+            assert.equal(state.albumId, 'AL:42');
+            assert.equal(state.albumShuffle, shuffle);
+            assert.equal(state.trackToken, 'TR:' + (state.albumIndex + 1));
+            seen.push(state.albumIndex + 1);
+            if (i === 2) editQueue(s, 'add', 'TR:99');
+            await album.end();
+            if (i === 2) {
+                assert.equal(s.getCurrentState().trackToken, 'TR:99');
+                assert.equal(s.getCurrentState().albumId, null);
+                await album.end();
+            }
+        }
+        if (!shuffle) assert.deepEqual(seen, [5, 6, 7, 8, 9, 10, 1, 2, 3, 4]);
+        assert.deepEqual(seen.sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert.equal(album.events.filter(([path]) => path.endsWith('/ended')).length, 11);
+        const returned = s.getCurrentState();
+        assert.equal(returned.stationId, two);
+        s.invoke('PLAYER:HEARD', returned);
+        assert.equal(s.progress('Trip').completed, 1);
+        assert.equal(s.progress('Trip').total, 7);
+        const ready = await prepare(returned);
+        await album.end();
+        const next = s.getCurrentState();
+        assert.equal(next.stationId, three);
+        if (preload) assert.equal(next.trackToken, ready.trackToken);
+        const restarted = await roundPlayer(profile);
+        assert.equal((await restarted.play()).stationId, three);
+    }
+});
+
+test('Repeat album loops the chosen order until turned off, including with a queue at the boundary', async () => {
+    for (const shuffle of [false, true]) {
+        const s = await roundPlayer({ reads: 0 });
+        const album = albumFixture(s);
+        s.save({ name: 'Trip', ids: ['a', 'b', 'c'], weights: { a: 2 }, smart: { preload: true } });
+        const next = (await s.play()).shuffleMix.stationOrder[1];
+        const repeat = enabled => s.invoke('CONTENT:REPEAT_ALBUM', 'AL:42', enabled);
+        assert.equal(repeat(true), false);
+        await album.play(shuffle ? 0 : 4, shuffle, shuffle);
+        const first = s.getCurrentState();
+        assert.equal(first.albumRepeat, shuffle);
+        assert.equal(s.invoke('CONTENT:REPEAT_ALBUM', 'AL:23', true), false);
+        assert.equal(repeat('yes'), false);
+        if (!shuffle) assert.equal(repeat(true), true);
+        assert.equal(s.getCurrentState().playbackGeneration, first.playbackGeneration);
+        const order = [];
+        for (let turn = 0; turn < 20; turn++) {
+            const current = s.getCurrentState();
+            assert.equal(current.albumRepeat, turn < 11);
+            if (turn < 10) order.push(current.albumIndex);
+            else assert.equal(current.albumIndex, order[turn - 10]);
+            if (turn === 9) editQueue(s, 'add', 'TR:99');
+            if (turn === 10) assert.equal(repeat(false), true);
+            await album.end();
+            if (turn === 9) {
+                assert.equal(s.getCurrentState().trackToken, 'TR:99');
+                assert.equal(s.getCurrentState().repeatAlbumId, 'AL:42');
+                await album.end();
+            }
+        }
+        assert.equal(s.getCurrentState().stationId, next);
+        assert.equal(s.getCurrentState().repeatAlbumId, null);
+        assert.equal(s.progress('Trip').completed, 1);
+    }
+});
+
+test('turning repeat off between passes cancels the loop while Up next finishes', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+    const album = albumFixture(s);
+    await album.play(4, false, true);
+    for (let i = 0; i < 9; i++) await album.end();
+    assert.equal(s.getCurrentState().catalogCanSkip, true);
+    editQueue(s, 'add', 'TR:99');
+    await album.end();
+    assert.equal(s.getCurrentState().trackToken, 'TR:99');
+    assert.equal(s.handlers.get('CONTENT:REPEAT_ALBUM')({ sender: s.window.webContents }, 'AL:42', false), true);
+    assert.equal(s.getCurrentState().catalogCanSkip, false);
+    await album.end();
+    assert.equal(s.getCurrentState().trackEnded, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:99');
+});
+
+test('song radio uses the final song of the chosen pass', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'radio', getRememberedShuffle: () => null });
+    const album = albumFixture(s);
+    const radio = [];
+    s.api.createStation = async id => { radio.push(id); return { stationId: 'radio' }; };
+    s.api.getStations = async () => [{ stationId: 'radio' }];
+    await album.play(4);
+    for (let i = 0; i < 9; i++) await album.end();
+    assert.deepEqual(radio, []);
+    await album.end();
+    assert.deepEqual(radio, ['TR:4']);
+    assert.equal(s.getCurrentState().stationId, 'radio');
+});
+
+test('a late album read cannot cross sign-out', async () => {
+    const s = catalogPlayer();
+    const pending = Promise.withResolvers();
+    s.api.catalog.album = () => pending.promise;
+    const read = s.handlers.get('CONTENT:CATALOG_ALBUM')({ sender: s.window.webContents }, 'AL:42');
+    await s.handlers.get('AUTH:LOGOUT')();
+    pending.resolve({ id: 'AL:42' });
+    assert.equal(await read, null);
+});
+
+test('selecting a repeated recording keeps the chosen album slot even when Pandora starts its first copy', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+    const album = albumFixture(s, { duplicate: true });
+    await album.play(4);
+    assert.equal(s.getCurrentState().trackToken, 'TR:2');
+    for (const index of [4, 5, 6, 7, 8, 9, 0, 1, 2, 3]) {
+        assert.equal(s.getCurrentState().albumIndex, index);
+        await album.end();
+    }
+    assert.equal(s.getCurrentState().trackEnded, true);
+});
+
+test('a failed wrap retries only the missing recording, and transport follows the rotated order', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+    const album = albumFixture(s);
+    await album.play(9);
+    const request = album.transport.request;
+    album.transport.request = async (path, body) => {
+        if (body.itemId === 'TR:1') return { errorString: 'NO_ENTITLEMENTS' };
+        return request(path, body);
+    };
+    await album.end();
+    assert.equal(s.getCurrentState().isPlaying, false);
+    album.transport.request = request;
+    await s.command('play');
+    assert.equal(s.getCurrentState().albumIndex, 0);
+    assert.equal(album.events.filter(([path]) => path.endsWith('/ended')).length, 1);
+    await s.command('prev', s.position(1));
+    assert.equal(s.getCurrentState().albumIndex, 9);
+    await s.command('next', s.position(5));
+    assert.equal(s.getCurrentState().albumIndex, 0);
+    await s.command('pause', s.position(37));
+    await s.command('play');
+    assert.equal(s.getCurrentState().albumIndex, 0);
+    for (let i = 0; i < 9; i++) await album.end();
+    assert.equal(s.getCurrentState().albumIndex, 8);
+    assert.equal(s.getCurrentState().trackEnded, true);
+    await s.command('play');
+    assert.equal(s.getCurrentState().albumIndex, 9);
+});
+
 test('saved rounds keep unfinished stations across preloads, natural ends, skips and restarts', async () => {
     const profile = { reads: 0 };
     const s = await roundPlayer(profile);
