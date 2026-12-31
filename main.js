@@ -1508,14 +1508,16 @@ function scheduleMixWake() {
     const now = Date.now();
     let next = Infinity;
     for (const until of Object.values(mix.snoozes)) {
-        if (until > now) next = Math.min(next, until);
+        // An early callback can cross the deadline while updating the UI.
+        // Recheck any expired entries still present. Zero is a manual wake.
+        if (until > 0) next = Math.min(next, until);
     }
     if (!Number.isFinite(next)) return;
     mixWakeTimer = setTimeout(() => {
         if (mix !== activeMix) return;
         updateMixSnoozes(mix, mix.snoozes);
         scheduleMixWake();
-    }, Math.min(next - now, 2147483647));
+    }, Math.max(1, Math.min(next - now, 2147483647)));
     mixWakeTimer?.unref?.();
 }
 
@@ -3452,6 +3454,8 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     if (renamedFrom !== undefined && (options.mode !== 'custom' || !previous.has(renamedFrom) ||
         previous.has(options.activePreset) || options.presets.some(item => item?.name === renamedFrom))) return false;
     const eligible = new Set(mixCandidates(null));
+    // During on-demand playback the interrupted round lives on the return station.
+    const playingMix = activeMix ?? catalogSession?.returnStation?.mix;
     const presets = [];
     const rounds = [];
     let restart = false;
@@ -3490,6 +3494,14 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         if (before && !item.resetRound && preset.rememberProgress !== false) {
             const old = prior.rounds?.find(entry => entry?.name === original);
             const round = SmartShuffle.reconcileRound(old, preset.ids, preset.weights, before.weights ?? null);
+            if (round && preset.snoozes && name === options.activePreset && playingMix?.name === original) {
+                // The live rotation defers snoozed turns behind the awake ones.
+                // Save that order now, in case a station wakes before another
+                // draw checkpoints it. Leave the unfinished song in place.
+                const upcoming = round.remaining.splice(round.remaining[0] === playingMix.currentId ? 1 : 0);
+                const sleeping = id => Object.hasOwn(preset.snoozes, id);
+                round.remaining.push(...upcoming.filter(id => !sleeping(id)), ...upcoming.filter(sleeping));
+            }
             if (round) rounds.push({ ...round, name });
         }
         presets.push(preset);
@@ -3534,8 +3546,6 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         });
         return true;
     }
-    // During on-demand playback the interrupted round lives on the return station.
-    const playingMix = activeMix ?? catalogSession?.returnStation?.mix;
     if (saved && playingMix?.name) {
         playingMix.name = retainedName(playingMix.name);
         if (activePreset && playingMix.name === activePreset.name) {

@@ -64,7 +64,7 @@ On the Shuffle Stations card, choose **Edit mix → Custom · Local** to save na
 
 **Even** is the default shuffle style. Each station gets one turn per round. Choose **Weighted** in **Edit mix** to give selected stations **1×**, **2×** or **3×** turns. A mix with weights 3×, 2× and 1× plays six songs per round. Panedora spreads the extra turns out and avoids back-to-back stations when possible. With two stations at 3× and 1×, some consecutive turns are unavoidable.
 
-**Save** keeps the current rotation playing. Your new weights apply the next time you start that mix. **Save and play** applies them immediately. Finished turns still count up to the new limit for each station. If you leave the playing mix unchanged or only snooze or wake stations, **Save and play** keeps the current song and resumes it if paused.
+**Save** and **Save and play** are available when you have changes to save. **Save** keeps the current rotation playing. Your new weights apply the next time you start that mix. **Save and play** applies them immediately. Finished turns still count up to the new limit for each station. If you only snooze or wake stations in the playing mix, **Save and play** keeps the current song and resumes it if paused.
 
 Choose **Snooze** beside a selected station to skip it in this mix for 1 hour, 6 hours, 24 hours, 7 days or until you choose **Wake now**. Save to apply the change. The current song can finish. Other mixes and individual station playback stay available.
 

@@ -2056,11 +2056,22 @@ async function editLocalMix(fresh = false) {
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
     let pendingImport = null;
     let saving = false;
-    function conflict(title, ids) {
+    function snoozesDiffer(item, ids) {
+        const now = Date.now();
+        return ids.some(id => {
+            const saved = item?.snoozes?.[id];
+            const draft = snoozes.get(id);
+            // A new timed snooze starts on save. "Until I wake it" is always zero.
+            if (draft?.hours) return true;
+            const until = draft?.hours ?? draft?.until;
+            return until !== (saved === 0 || saved > now ? saved : undefined);
+        });
+    }
+    function checkPreset(title, ids) {
         const original = presets.find(item => item.name === picker.value);
         const others = presets.filter(item => item !== original);
         if (title !== original?.name && others.some(item => item.name.toLowerCase() === title.toLowerCase())) {
-            return 'That mix name is taken. Choose a different name.';
+            return { issue: 'That mix name is taken. Choose a different name.' };
         }
         // Hidden members survive edits. Compare the entire mix, regardless of station order.
         const members = new Set(ids);
@@ -2069,9 +2080,14 @@ async function editLocalMix(fresh = false) {
             (round.hidden || (item.rememberProgress !== false) === remember.checked) &&
             Object.entries(choices).every(([key, box]) => !!item.smart?.[key] === box.checked) &&
             item.ids.length === members.size && item.ids.every(id => members.has(id));
-        // Existing duplicates from older versions must still be playable and removable.
-        const duplicate = original && matches(original) ? null : others.find(matches);
-        return duplicate ? 'Already saved as “' + duplicate.name + '”. Change stations or settings.' : '';
+        // Compare the draft with the saved selection, independent of playback
+        // and round progress. Temporary snoozes don't define a duplicate mix.
+        if (original && matches(original)) {
+            return { unchanged: original.name === selectedMixName(savedMix) && title === original.name &&
+                !snoozesDiffer(original, ids) };
+        }
+        const duplicate = others.find(matches);
+        return duplicate ? { issue: 'Already saved as “' + duplicate.name + '”. Change stations or settings.' } : {};
     }
     function updateActions() {
         if (pendingImport) return;
@@ -2079,13 +2095,18 @@ async function editLocalMix(fresh = false) {
         const ids = checkedIds(), title = name.value.trim();
         const awake = ids.filter(id => !snoozes.has(id));
         let issue = '';
+        let unchanged = !removedPresets.length && select.value === savedMix.mode;
         if (custom) {
             if (!picker.value && presets.length >= 50) issue = 'You have 50 saved mixes. Remove a mix to add another.';
             else if (!title && !ids.length) issue = 'Enter a mix name and select at least one station.';
             else if (!title) issue = ids.length + ' selected · Enter a mix name to save.';
             else if (!ids.length) issue = 'Select at least one station to save.';
             else if (!awake.length) issue = 'All selected stations are snoozed. Wake one or select another station.';
-            else issue = conflict(title, ids);
+            else {
+                const check = checkPreset(title, ids);
+                issue = check.issue;
+                unchanged = unchanged && !!check.unchanged;
+            }
         }
         if (issue) status.textContent = issue;
         else {
@@ -2106,11 +2127,7 @@ async function editLocalMix(fresh = false) {
             let hint = removedPresets.length ? '' : 'Applies next time you start Shuffle';
             const modeChanged = tune.value !== (playing?.tuneMode || '');
             const preloadChanged = choices.preload.checked !== !!playing?.smart?.preload;
-            const snoozesChanged = ids.some(id => {
-                const current = playing?.snoozes?.[id];
-                const draft = snoozes.get(id);
-                return draft?.hours !== undefined || draft?.until !== (current === 0 || current > Date.now() ? current : undefined);
-            });
+            const snoozesChanged = snoozesDiffer(playing, ids);
             if (custom && picker.value && picker.value === playing?.name &&
                 (modeChanged || preloadChanged || snoozesChanged) && !demo) {
                 if (shuffleMix) {
@@ -2137,11 +2154,11 @@ async function editLocalMix(fresh = false) {
                 }
             }
             if (custom && confirming) hint = 'Confirm restart to save and play a new round now.';
+            else if (unchanged) hint = 'No changes to save.';
             status.textContent = (prefix + hint).trim();
         }
         restart.disabled = saving || (confirming && !!issue);
-        find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
-        return !issue;
+        find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue || unchanged;
     }
     function update() {
         pendingImport = null;
@@ -2194,7 +2211,9 @@ async function editLocalMix(fresh = false) {
     find('#mix-save').onclick = () => submitMix('save');
     find('#mix-play').onclick = () => submitMix('play');
     async function submitMix(action) {
-        if (saving || pendingImport || !dialog.open || request !== mixRequest || !updateActions()) return;
+        if (saving || pendingImport || !dialog.open || request !== mixRequest) return;
+        updateActions();
+        if (action === 'restart' ? restart.disabled : find('#mix-save').disabled) return;
         const ids = checkedIds();
         const activePreset = select.value === 'custom' ? name.value.trim() : null;
         if (action === 'restart' && (!activePreset || !confirming || !remember.checked)) return;

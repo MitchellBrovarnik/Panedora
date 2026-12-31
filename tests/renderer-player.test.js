@@ -167,6 +167,59 @@ test('Weighted Shuffle saves turns per selected station and restores them on reo
     assert.equal(starts, 1);
 });
 
+test('both save buttons require a change to the saved mix and disable again on revert', async t => {
+    const { window, AppState, editLocalMix, find } = setupLibrary(t);
+    const daily = { name: 'Daily', ids: ['1', '0', 'missing'], weights: { 0: 2, missing: 3 },
+        snoozes: { 1: 0 }, smart: { preload: true }, progress: { completed: 1, total: 2, stationId: '0' } };
+    const other = { name: 'Night', ids: ['1'] };
+    AppState.playerState.shuffleMix = other;
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: daily.ids,
+        activePreset: daily.name, presets: [daily, other] });
+    let saves = 0;
+    window.api.content.saveMix = async () => { saves++; return true; };
+    const disabled = expected => {
+        for (const id of ['#mix-save', '#mix-play']) assert.equal(find(id).disabled, expected, id);
+    };
+    const change = (selector, value, event = 'change') => {
+        const field = find(selector);
+        field.value = value;
+        field.dispatchEvent(new window.Event(event, { bubbles: true }));
+    };
+    await editLocalMix();
+    disabled(true);
+    change('#mix-filter', 'first', 'input');
+    change('.mix-presets input', '  Daily ', 'input');
+    find('#mix-restart').click();
+    disabled(true);
+    assert.equal(find('#mix-restart').disabled, false);
+    find('#mix-keep').click();
+    find('#mix-play').click();
+    find('#mix-save').click();
+    assert.equal(saves, 0);
+    assert.equal(find('#mix-editor').open, true);
+    for (const selector of ['#mix-preload', '#mix-unrated', '#mix-recent', '#mix-remember', '.mix-options input[value="1"]']) {
+        find(selector).click();
+        disabled(false);
+        find(selector).click();
+        disabled(true);
+    }
+    for (const [selector, edit, revert, event] of [
+        ['.mix-presets input', 'Trip', 'Daily', 'input'],
+        ['#mix-tune', 'Discovery', ''],
+        ['#mix-distribution', 'even', 'weighted'],
+        ['.mix-weight', '3', '2'],
+        ['[aria-label="Snooze Second Radio"]', '', '0'],
+        ['[aria-label="Snooze Second Radio"]', '6', '0'],
+        ['.mix-presets select', 'Night', 'Daily'],
+        ['[aria-label="Shuffle source"]', 'pandora', 'custom']
+    ]) {
+        change(selector, edit, event);
+        disabled(false);
+        change(selector, revert, event);
+        disabled(true);
+    }
+});
+
 test('Save and play requests continuity for the playing preset unless its listening mode changes', async t => {
     const { window, AppState, editLocalMix, find } = setupLibrary(t);
     const daily = { name: 'Daily', ids: ['0', '1'], tuneMode: 'Discovery' };
@@ -176,9 +229,10 @@ test('Save and play requests continuity for the playing preset unless its listen
     window.api.content.saveMix = async () => true;
     const requests = [];
     window.api.content.playShuffle = async name => requests.push(name);
-    for (const edit of ['unchanged', 'snooze', 'mode', 'other']) {
+    for (const edit of ['preload', 'snooze', 'mode', 'other']) {
         if (edit === 'other') AppState.playerState.shuffleMix = { ...daily, name: 'Weekend' };
         await editLocalMix();
+        if (edit === 'preload' || edit === 'other') find('#mix-preload').click();
         if (edit === 'snooze' || edit === 'mode') {
             const field = find(edit === 'snooze' ? '.mix-snooze' : '#mix-tune');
             field.value = edit === 'snooze' ? '1' : '';
@@ -267,7 +321,8 @@ test('open editor wakes expired stations and preserves hidden snoozes through fi
     assert.equal(find('#mix-save').disabled, true);
     now += 5000;
     wake();
-    assert.equal(find('#mix-save').disabled, false);
+    assert.equal(find('.mix-snooze').classList.contains('is-snoozed'), false);
+    assert.equal(find('#mix-save').disabled, true, 'automatic expiry is not an edit');
     const filter = find('#mix-filter');
     filter.value = 'first';
     filter.dispatchEvent(new window.Event('input'));
@@ -275,8 +330,10 @@ test('open editor wakes expired stations and preserves hidden snoozes through fi
     assert.equal(find('#mix-save').disabled, true);
     find('#mix-import').click();
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(find('#mix-save').disabled, false);
+    assert.equal(find('#mix-save').disabled, true, 'import restored the original visible stations');
     find('.mix-presets input').value = 'Updated';
+    find('.mix-presets input').dispatchEvent(new window.Event('input'));
+    assert.equal(find('#mix-save').disabled, false);
     find('#mix-save').click();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(draft.renamedFrom, 'Daily');

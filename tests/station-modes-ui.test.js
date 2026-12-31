@@ -1436,7 +1436,7 @@ test('new custom mixes need a name and stations, and removing the last mix never
         assert.equal(node('mix-save').disabled, disabled);
         assert.equal(node('mix-play').disabled, disabled);
     };
-    actions(false);
+    actions(true);
     source.value = 'custom';
     source.dispatchEvent(new window.Event('change'));
     assert.equal(name.required, true);
@@ -1602,6 +1602,7 @@ test('a rename saved while switching to mini mode updates the active mix and its
     choose('.radio-edit').click();
     await tick();
     choose('.mix-presets input').value = 'Renamed';
+    choose('.mix-presets input').dispatchEvent(new window.Event('input'));
     node('mix-play').click();
     events.MiniMode({ isMini: true });
     assert.equal(node('mix-editor').open, false);
@@ -1627,6 +1628,7 @@ test('a late save cannot rename a different account’s active mix or shortcuts'
     choose('.radio-edit').click();
     await tick();
     choose('.mix-presets input').value = 'Renamed';
+    choose('.mix-presets input').dispatchEvent(new window.Event('input'));
     node('mix-save').click();
     events.LoginStatus({ isLoggedIn: false });
     events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
@@ -1643,6 +1645,12 @@ test('failed mix saves restore the option to cancel or retry', async t => {
     window.api.content.saveMix = async () => false;
     choose('.radio-edit').click();
     await tick();
+    const source = choose('#mix-editor select');
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    const picker = choose('.mix-presets select');
+    picker.value = 'Focus';
+    picker.dispatchEvent(new window.Event('change'));
     node('mix-save').click();
     await tick();
     assert.match(choose('#mix-editor [role=status]').textContent, /Could not save/);
@@ -1727,7 +1735,9 @@ test('the mix limit blocks only new entries and a removed name can be reused in 
     const pick = choose('.mix-presets select');
     const title = choose('.mix-presets input');
     const select = value => { pick.value = value; pick.dispatchEvent(new window.Event('change')); };
-    assert.equal(node('mix-save').disabled, false);
+    assert.equal(node('mix-save').disabled, true);
+    node('mix-preload').click();
+    assert.equal(node('mix-save').disabled, false, 'an existing mix can still be edited at the limit');
     select('');
     title.value = 'One too many';
     node('mix-all').click();
@@ -1835,6 +1845,9 @@ test('an unconfirmed restart cannot clear a round and Remember progress is opt-o
     await tick();
     choose('.mix-round summary').click();
     node('mix-restart').click();
+    assert.equal(node('mix-save').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    node('mix-preload').click();
     node('mix-save').click();
     await tick();
     assert.equal(draft.presets[0].resetRound, undefined);
@@ -2115,6 +2128,8 @@ test('the shuffle editor reopens on the active named preset, including older sav
     assert.equal(dialog.querySelector('[aria-label="Saved mixes"]').value, 'Test 1');
     assert.equal(dialog.querySelector('[aria-label="Mix name"]').value, 'Test 1');
     assert.equal(dialog.querySelector('input[type="checkbox"]').checked, true);
+    assert.equal(s.node('mix-save').disabled, true);
+    s.node('mix-preload').click();
     s.node('mix-save').click();
     await tick();
     assert.equal(settings.activePreset, 'Test 1');
