@@ -2800,8 +2800,8 @@ test('screen correction waits for drag release or a settled move and never moves
     assert.deepEqual(state.bounds, { ...fullBounds, x: -300, y: -50 });
 });
 
-function catalogPlayer(config) {
-    const s = setup(config);
+function catalogPlayer(config, timers) {
+    const s = setup(config, timers);
     s.api.hasPremiumAccess = () => true;
     const ids = ['TR:21', 'TR:22'];
     function song(id) {
@@ -7523,13 +7523,13 @@ test('a natural Shuffle end survives two failed song choices but respects a newe
 
 // A fresh main process sees only the serialized mix settings. Each playlist
 // request returns different audio, including after restoring the same station.
-async function roundPlayer(profile) {
+async function roundPlayer(profile, timers) {
     const s = catalogPlayer({
         getAfterPlayback: () => 'return',
         getRememberedShuffle: () => null,
         getLocalMix: () => profile.json && JSON.parse(profile.json),
         setLocalMix: mix => { profile.json = JSON.stringify(mix); return true; }
-    });
+    }, timers);
     const ids = ['a', 'b', 'c', 'd', 'e'];
     s.api.getStations = async () => ids.map(stationId => ({ stationId }));
     await s.loadStations();
@@ -7605,6 +7605,175 @@ test('weights belong to the saved mix, reject invalid counts and survive a stale
     assert.deepEqual(s.invoke('MIX:GET').presets[0].weights, trip.weights);
     assert.deepEqual((await s.play()).shuffleMix.weights, trip.weights);
     assert.equal(s.progress('Trip').total, 3);
+});
+
+test('station snoozes are validated, scoped to the saved mix and survive a stale Home selection', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    const day = { name: 'Day', ids: ['a', 'b'], snoozes: { b: 0 } };
+    const night = { ...day, name: 'Night', snoozes: { a: 0 } };
+    s.save(day, [night]);
+    const original = profile.json;
+    for (const snoozes of [null, [], true, { a: -1 }, { a: '0' }, { a: Infinity }, { c: 0 }, { a: 0, b: 0 }]) {
+        assert.equal(s.invoke('MIX:SAVE', {
+            mode: 'custom', ids: day.ids, activePreset: day.name, presets: [{ ...day, snoozes }, night]
+        }), false);
+        assert.equal(profile.json, original);
+    }
+    assert.equal((await s.play()).stationId, 'a');
+    await s.playStation('b');
+    assert.equal(s.getCurrentState().stationId, 'b', 'individual playback stays available');
+    s.save({ ...night, snoozes: {} }, [day], { selectOnly: true });
+    assert.equal((await s.play()).stationId, 'b');
+    assert.deepEqual(JSON.parse(profile.json).presets.map(p => p.snoozes), [day.snoozes, night.snoozes]);
+});
+
+test('snoozing the next station retires its pending or ready preload without cutting off the current song', async () => {
+    for (const pending of [true, false]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const preset = { name: 'Trip', ids: ['a', 'b', 'c', 'd'], smart: { preload: true } };
+        s.save(preset);
+        const first = await s.play();
+        const [current, target, replacement] = first.shuffleMix.stationOrder;
+        const gate = Promise.withResolvers();
+        const getPlaylist = s.api.getPlaylist;
+        s.api.getPlaylist = async () => { await gate.promise; return getPlaylist(); };
+        const prepare = () => s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 90 });
+        const old = prepare();
+        await tick();
+        if (!pending) {
+            gate.resolve();
+            assert.equal(s.invoke('PLAYER:MIX_BUFFER', (await old).id, true), true);
+        }
+        s.save({ ...preset, snoozes: { [target]: 0 } });
+        gate.resolve();
+        if (pending) assert.equal((await old)?.trackToken, undefined);
+        else assert.equal(s.invoke('PLAYER:MIX_BUFFER', (await old).id, true), false);
+        const ready = await prepare();
+        assert.equal(ready.stationId, replacement);
+        assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+        s.save({ ...preset, snoozes: { [current]: 0, [target]: 0 } });
+        assert.equal(s.getCurrentState().trackToken, first.trackToken);
+        assert.equal(s.getCurrentState().isPlaying, true);
+        await s.command('next', { ...first, natural: true });
+        assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+        s.save(preset);
+        assert.equal(s.progress('Trip').completed, 1, 'only the station that played spent a turn');
+        assert.ok(JSON.parse(profile.json).rounds[0].remaining.includes(target));
+    }
+});
+
+test('weighted snoozes keep deferred turns through natural ends, restart and manual wake', async () => {
+    for (const preload of [false, true]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const pair = { name: 'Pair', ids: ['a', 'b'], weights: { a: 3, b: 2 }, smart: { preload } };
+        s.save({ ...pair, snoozes: { b: 0 } });
+        const first = await s.play();
+        assert.equal(first.stationId, 'a');
+        assert.equal(s.progress('Pair').total, 3);
+        assert.equal(await s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 90 }), null);
+        const end = { ...first, natural: true, elapsed: 180 };
+        await s.command('next', end);
+        await s.command('next', end);
+        assert.notEqual(s.getCurrentState().trackToken, first.trackToken);
+        assert.equal(s.progress('Pair').completed, 1);
+
+        const reopened = await roundPlayer(profile);
+        assert.equal((await reopened.play()).stationId, 'a');
+        assert.equal(reopened.progress('Pair').total, 3);
+        reopened.save(pair);
+        const played = [];
+        for (let turn = 1; turn < 5; turn++) {
+            const current = reopened.getCurrentState();
+            played.push(current.stationId);
+            assert.equal(reopened.progress('Pair').completed, turn);
+            assert.equal(reopened.progress('Pair').total, 5);
+            await reopened.command('next', { ...current, natural: true });
+        }
+        assert.deepEqual(played, ['a', 'b', 'a', 'b']);
+        assert.equal(reopened.progress('Pair').completed, 0);
+    }
+});
+
+test('waking a spent station keeps the next round’s eligible preloaded song', async () => {
+    const s = await roundPlayer({ reads: 0 }, {
+        Math: Object.assign(Object.create(Math), { random: () => 0 }), setTimeout, clearTimeout
+    });
+    const trip = { name: 'Trip', ids: ['a', 'b', 'c'], smart: { preload: true } };
+    s.save(trip);
+    const first = await s.play();
+    for (let i = 0; i < 2; i++) await s.command('next', { ...s.getCurrentState(), natural: true });
+    const last = s.getCurrentState();
+    s.save({ ...trip, snoozes: { [first.stationId]: 0 } });
+    const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...last, remaining: 140 });
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+    s.save(trip);
+    await s.command('next', { ...last, natural: true });
+    assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+    assert.equal(s.progress('Trip').completed, 0);
+    assert.equal(s.progress('Trip').total, 3);
+});
+
+test('the next snooze timer updates the live mix and is cancelled on individual station playback', async () => {
+    let now = Date.now();
+    const timers = new Map();
+    const s = await roundPlayer({ reads: 0 }, {
+        Date: class extends Date { static now() { return now; } },
+        setTimeout(fn, delay) { timers.set(fn, delay); return fn; },
+        clearTimeout(fn) { timers.delete(fn); }
+    });
+    const timerFor = delay => [...timers].find(([, ms]) => ms === delay)?.[0];
+    const hour = 3600000;
+    s.save({ name: 'Trip', ids: ['a', 'b', 'c', 'd'], smart: { preload: true },
+        snoozes: { b: now + hour, c: now + 6 * hour, d: 0 } });
+    const first = await s.play();
+    assert.equal(first.stationId, 'a');
+    assert.equal(first.shuffleMix.canPreload, false);
+    const wake = timerFor(hour);
+    assert.ok(wake);
+    now += hour;
+    wake();
+    const live = s.messages.at(-1).data.shuffleMix;
+    assert.equal(live.canPreload, true);
+    assert.deepEqual(Array.from(live.stationOrder), ['a', 'b']);
+    assert.equal(s.getCurrentState().trackToken, first.trackToken);
+    const later = timerFor(5 * hour);
+    assert.ok(later);
+    await s.playStation('d');
+    assert.equal(timers.has(later), false);
+    const count = s.messages.length;
+    now += 5 * hour;
+    later();
+    assert.equal(s.messages.length, count, 'a stale timer cannot publish the old mix');
+});
+
+test('a natural end checks expired snoozes even before a delayed timer can run', async () => {
+    let now = Date.now();
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile, {
+        Date: class extends Date { static now() { return now; } }, setTimeout, clearTimeout
+    });
+    const wake = now + 3600000;
+    s.save({ name: 'Trip', ids: ['a', 'b', 'c', 'd', 'e'], weights: { a: 3 },
+        smart: { preload: true }, snoozes: { a: wake } });
+    const first = await s.play();
+    assert.equal(s.progress('Trip').total, 4);
+    now = wake - 1000;
+    const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 30 });
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+    now = wake;
+    await s.command('next', { ...first, natural: true });
+    assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+    assert.equal(s.progress('Trip').total, 7);
+    assert.equal(s.progress('Trip').completed, 1);
+    const heard = [first.stationId, ready.stationId];
+    for (let i = 2; i < 7; i++) {
+        await s.command('next', { ...s.getCurrentState(), natural: true });
+        heard.push(s.getCurrentState().stationId);
+    }
+    assert.deepEqual(heard.sort(), ['a', 'a', 'a', 'b', 'c', 'd', 'e']);
 });
 
 test('changing weights preserves completed and unfinished turns without replacing the playing round', async () => {

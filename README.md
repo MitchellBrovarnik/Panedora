@@ -72,6 +72,8 @@ On the Shuffle Stations card, choose **Edit mix** to save named mixes on this co
 
 **Save** keeps the current rotation playing. Your new weights apply the next time you start that mix. **Save and play** applies them immediately. Finished turns still count up to the new limit for each station. Choose **Restart round** for a fresh order.
 
+Choose **Snooze** beside a selected station to skip it in this mix for 1 hour, 6 hours, 24 hours, 7 days or until you choose **Wake now**. Save to apply the change. The current song can finish. Other mixes and individual station playback stay available. Keep at least one station awake. Snoozes survive restarts and signing back into the same account. The round counts only awake stations, and waking a station restores any turns it still has due in the current round.
+
 Each saved mix remembers its own shuffled order on this computer. Switch mixes or quit halfway through a song and you’ll return to the unfinished station. Pandora may play a different song. Finishing a song, skipping it or giving it a thumbs-down advances the round. Preloading a station leaves its turn available. After the last turn, Panedora shuffles again.
 
 Open **Edit mix → Round progress** to see how many turns you’ve finished. To start over, choose **Restart round**, confirm, then **Save and play**. **Save** alone leaves playback running and restarts the round the next time you open that mix. Turn off **Remember progress** and save to shuffle from scratch each time.

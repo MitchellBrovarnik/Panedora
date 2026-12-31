@@ -4468,20 +4468,33 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 #mix-editor .mix-station { display: flex; align-items: center; gap: 8px; }
 #mix-editor .mix-station:has(label[hidden]) { display: none; }
 #mix-editor .mix-station label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-#mix-editor select.mix-weight {
+#mix-editor .mix-station label small:not(:empty) {
+    display: block;
+    margin-top: 2px;
+    color: var(--text-2);
+    font-size: 12px;
+}
+#mix-editor select:is(.mix-weight, .mix-snooze) {
     flex: none;
     width: 72px;
-    margin-right: 5px;
     padding: 4px 10px;
     min-height: 32px;
     font-size: 13px;
     font-weight: 600;
 }
+#mix-editor select.mix-snooze {
+    width: 108px;
+    margin-right: 5px;
+    color: var(--text-2);
+}
+#mix-editor .mix-snooze.is-snoozed,
 #mix-editor .mix-weight:has(option:checked:not([value="1"])) {
+    color: var(--text-1);
     border-color: var(--accent);
     background: var(--accent-soft);
 }
 #mix-editor .mix-weight::picker(select) { min-width: 80px; }
+#mix-editor .mix-snooze::picker(select) { min-width: 168px; }
 #mix-editor label { display: flex; gap: 12px; align-items: center; padding: 8px 2px; cursor: pointer; }
 #mix-editor input[type="checkbox"] { accent-color: var(--accent); flex: none; width: 17px; height: 17px; }
 

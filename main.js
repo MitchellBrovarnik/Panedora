@@ -67,6 +67,7 @@ let signedOut = false;
 let signOutUnsaved = false;
 let currentStation = null;
 let activeMix = null;
+let mixWakeTimer;
 const recentSongs = new SmartShuffle.RecentSongs(app.isPackaged ? null :
     selection => sendToUI('UI:SHUFFLE_PICK', selection),
     shuffleTrace && !tracePreload ? (choices, picked, smart) => shuffleTrace.selection(choices, picked, smart) : null);
@@ -483,8 +484,8 @@ function getCurrentState() {
     const trackEnded = !!catalogSession?.finished || !!pendingTrackEnd();
     const canReplay = !trackEnded || !!api?.hasPremiumAccess?.();
     const mixPreload = activeMix?.smart?.preload;
-    const preloadNextStation = mixPreload && peekMixStation(activeMix) !== currentStation?.stationId &&
-        mixCandidates(activeMix.all ? null : activeMix.ids).length > 1;
+    const upcoming = mixPreload && peekMixStation(activeMix);
+    const preloadNextStation = !!upcoming && upcoming !== currentStation?.stationId;
     // Consecutive turns on one station use its existing playlist. A station
     // change gets its cover from the song selected by the mix preloader.
     const previewPlaylistArt = !activeMix || (mixPreload && !preloadNextStation);
@@ -510,6 +511,7 @@ function getCurrentState() {
         isShuffle: !!activeMix || isShuffleStation(currentStation),
         shuffleMix: activeMix ? { name: activeMix.name, ids: activeMix.ids, all: activeMix.all,
             ...(activeMix.weights && { weights: activeMix.weights }),
+            ...(activeMix.snoozes && { snoozes: activeMix.snoozes }),
             ...(shuffleTrace && { traceModes: true }),
             stationOrder: mixStationOrder(activeMix, stationLoading ? null : track?.replayStationId),
             canPreload: preloadNextStation && !activeMix.preloadBlocked,
@@ -805,7 +807,7 @@ async function resumePlayer({ replayStation = false } = {}) {
         return { success: !streamReclaimed && !isPaused };
     }
     const deferred = deferredStationStarts.has(currentPlaylist[currentTrackIndex]);
-    if (activeMix && (deferred || (ended && !replayStation)) && !mixCandidates(activeMix.all ? null : activeMix.ids).length) {
+    if (activeMix && (deferred || (ended && !replayStation)) && !playableMixIds(activeMix).length) {
         sendToUI('UI:ERROR', { message:'No stations left in your local mix. Edit Shuffle Stations.' });
         return { success: false };
     }
@@ -1016,20 +1018,30 @@ async function loadStations(current = () => true, createdId = null) {
 }
 
 function publishStations(stations) {
-    const previousNext = activeMix && peekMixStation(activeMix);
     const couldSkip = catalogSession && canSkipCatalog(currentPlaylist[currentTrackIndex]);
     currentStations = stations;
-    if (activeMix) syncMixRounds(activeMix);
-    const next = activeMix && peekMixStation(activeMix);
-    // Once a handoff starts, the preview is for the following turn. Its
-    // removal cannot invalidate the audio already being handed to the player.
-    const resetMixPreload = (!stationLoading && previousNext !== next) ||
-        (!!mixPreparation && (!preparationCurrent(mixPreparation) || mixPreparation.stationId !== next));
-    if (resetMixPreload) cancelMixPreparation();
+    const resetMixPreload = activeMix && refreshMixOrder(activeMix);
     sendStations(currentStations);
     if (activeMix) sendToUI('UI:PLAYER_STATE', { shuffleMix: getCurrentState().shuffleMix, resetMixPreload });
     // The return station or the last member of a return mix may have disappeared.
     if (catalogSession && couldSkip !== canSkipCatalog(currentPlaylist[currentTrackIndex])) sendQueueState();
+}
+
+function refreshMixOrder(mix) {
+    const previousNext = peekMixStation(mix);
+    syncMixRounds(mix);
+    if (mix !== activeMix) return false;
+    const next = peekMixStation(mix);
+    // Once a handoff starts, the preview is for the following turn. Its
+    // removal cannot invalidate the audio already being handed to the player.
+    const resetMixPreload = (!stationLoading && previousNext !== next) ||
+        (!!mixPreparation && (!preparationCurrent(mixPreparation) || mixPreparation.stationId !== next));
+    if (resetMixPreload) {
+        cancelMixPreparation();
+        delete mix.modeAttempt;
+        delete mix.preloadReason;
+    }
+    return resetMixPreload;
 }
 
 function matchesCurrentTrack(expected) {
@@ -1057,7 +1069,7 @@ function catalogContinuation(session, track) {
     if (choice === 'radio' && track?.catalogId && api?.hasPremiumAccess?.()) return 'radio';
     const station = session?.returnStation;
     if (choice === 'return' && station?.mix) {
-        return mixCandidates(station.mix.all ? null : station.mix.ids).length ? 'return' : null;
+        return playableMixIds(station.mix).length ? 'return' : null;
     }
     if (choice === 'return' && station && (station.shuffle ||
         currentStations.some(item => item.stationId === station.id))) return 'return';
@@ -1422,7 +1434,7 @@ async function changeCatalogTrack(action, { id, elapsed, queued } = {}) {
         unresolvedEnd = null;
         catalogSelectionSource = null;
         catalogSession = { selection, source, position, elapsed: resumeAt, finished: false, returnStation, returnAlbum };
-        activeMix = null;
+        setActiveMix(null);
         currentStation = null;
         currentPlaylist = [track];
         currentTrackIndex = 0;
@@ -1478,6 +1490,42 @@ function releaseMixSlot(slot) {
 function cancelMixPreparation() {
     releaseMixSlot(mixReplacement);
     releaseMixSlot(mixPreparation);
+}
+
+// Only the playing mix needs a timer. Every draw and restored checkpoint also
+// checks wall time, including after sleep or a detour through the queue.
+function setActiveMix(mix) {
+    activeMix = mix;
+    scheduleMixWake();
+}
+
+function scheduleMixWake() {
+    clearTimeout(mixWakeTimer);
+    const mix = activeMix;
+    if (!mix?.snoozes) return;
+    const now = Date.now();
+    let next = Infinity;
+    for (const until of Object.values(mix.snoozes)) {
+        if (until > now) next = Math.min(next, until);
+    }
+    if (!Number.isFinite(next)) return;
+    mixWakeTimer = setTimeout(() => {
+        if (mix !== activeMix) return;
+        updateMixSnoozes(mix, mix.snoozes);
+        scheduleMixWake();
+    }, Math.min(next - now, 2147483647));
+    mixWakeTimer?.unref?.();
+}
+
+function updateMixSnoozes(mix, snoozes) {
+    if (!snoozes && !mix.snoozes) return;
+    const active = activeSnoozes(snoozes, mix.ids);
+    if (active) mix.snoozes = active;
+    else delete mix.snoozes;
+    const resetMixPreload = refreshMixOrder(mix);
+    if (mix === activeMix) {
+        sendToUI('UI:PLAYER_STATE', { shuffleMix: getCurrentState().shuffleMix, resetMixPreload });
+    } else if (catalogSession) sendQueueState();
 }
 
 // Apply the controls that can change a live mode as soon as Save succeeds.
@@ -1949,7 +1997,7 @@ async function playStation(stationId, startingAtTrackId = null, mix = null,
     }
     const previousMode = stationModes.status === 'ready' ? stationModes.currentModeId : null;
     if (mix && !activeMix && previousMode != null && (previousMode > MY_STATION_MODE_ID || mix.tuneMode) &&
-        mixCandidates(mix.all ? null : mix.ids).includes(previousStationId) &&
+        eligibleMixStation(mix, previousStationId) &&
         !rememberShuffleReturnMode(previousStationId, previousMode)) {
         return { error: 'Could not save the current station’s tune mode. Try starting Shuffle again.' };
     }
@@ -1957,7 +2005,7 @@ async function playStation(stationId, startingAtTrackId = null, mix = null,
         shuffleTrace.transition(mix, stationId, playbackGeneration, trigger, preloadReason, pauseRevision) : null;
     const ending = catalogSession && selectionEnd();
     cancelMixPreparation();
-    activeMix = mix;
+    setActiveMix(mix);
     const generation = ++playbackGeneration;
     const pauseAtStart = pauseRevision;
     const selected = currentStations.find(station => station.stationId === stationId);
@@ -2761,7 +2809,7 @@ async function logout() {
     // yielding. Media keys and late audio events must not find a live player.
     const pause = reportLogoutPause(accountRevision);
     catalogSession = null;
-    activeMix = null;
+    setActiveMix(null);
     currentPlaylist = [];
     currentStation = null;
     streamReclaimed = false;
@@ -3079,8 +3127,24 @@ function mixCandidates(ids) {
         (!selected || selected.has(s.stationId))).map(s => s.stationId);
 }
 
+// Keep membership and weights intact. Zero means until manually woken;
+// positive deadlines are absolute so closing Panedora never pauses a snooze.
+function activeSnoozes(snoozes, ids) {
+    if (!snoozes) return;
+    const now = Date.now();
+    const active = ids.filter(id => snoozes[id] === 0 || snoozes[id] > now);
+    if (active.length) return Object.fromEntries(active.map(id => [id, snoozes[id]]));
+}
+
+function playableMixIds(mix) {
+    const candidates = mixCandidates(mix.all ? null : mix.ids);
+    if (!mix.snoozes) return candidates;
+    const now = Date.now();
+    return candidates.filter(id => mix.snoozes[id] !== 0 && !(mix.snoozes[id] > now));
+}
+
 function eligibleMixStation(mix, id) {
-    return mixCandidates(mix.all ? null : mix.ids).includes(id);
+    return playableMixIds(mix).includes(id);
 }
 
 // A refresh can add or remove stations while the editor is open. Use the
@@ -3096,10 +3160,10 @@ function updatePresetMembers(previous, visible, editable, checked) {
 
 // The bag is consumed from the end. Project the last few unplayed turns
 // into the history so a preview at the boundary is safe to preload.
-function shuffleRound(candidates, mix) {
+function shuffleRound(candidates, mix, prepared) {
     if (mix.weights && Object.keys(mix.weights).length) {
         const previous = mix.bag[0] ?? mix.currentId ?? mix.recentIds?.[0] ?? currentStation?.stationId;
-        return SmartShuffle.weightedOrder(candidates, mix.weights, previous).reverse();
+        return SmartShuffle.weightedOrder(candidates, mix.weights, previous, prepared).reverse();
     }
     const gap = Math.floor(candidates.size / 2);
     const recent = mix.recentIds ?? [mix.currentId ?? currentStation?.stationId];
@@ -3116,7 +3180,8 @@ function shuffleRound(candidates, mix) {
     // Each turn releases one old station. Draw uniformly from the choices
     // available now, removing each pick so every station gets exactly one turn.
     for (let turn = 0; turn < candidates.size; turn++) {
-        const pick = Math.floor(Math.random() * pool.length);
+        const ready = turn === 0 && prepared ? pool.indexOf(prepared) : -1;
+        const pick = ready >= 0 ? ready : Math.floor(Math.random() * pool.length);
         bag.push(pool[pick]);
         pool[pick] = pool[pool.length - 1];
         pool.pop();
@@ -3128,7 +3193,7 @@ function shuffleRound(candidates, mix) {
 // Keep enough of the next round for four distinct covers, even during a replay.
 // Only playback advances the order. A collection refresh can prune missing IDs.
 function syncMixRounds(mix, draw = false) {
-    const eligible = new Set(mixCandidates(mix.all ? null : mix.ids));
+    const eligible = new Set(playableMixIds(mix));
     // An empty collection cannot supply a replacement. Leave the selected
     // station and remaining turns intact for Play to retry after a refresh.
     if (draw && !eligible.size) return;
@@ -3172,7 +3237,12 @@ function syncMixRounds(mix, draw = false) {
     }
     const previous = mix.bag[0] ?? mix.currentId ?? currentStation?.stationId;
     if (mix.nextBag && (!SmartShuffle.matchesRound(mix.nextBag, eligible, mix.weights) ||
-        (eligible.size > 1 && mix.nextBag.at(-1) === previous))) mix.nextBag = null;
+        (eligible.size > 1 && mix.nextBag.at(-1) === previous))) {
+        // Snoozing or waking a station already heard this round changes the
+        // next round's membership. Keep a usable first song if spacing allows.
+        const prepared = !mix.bag.length && mixPreparation?.mix === mix && mixPreparation.stationId;
+        mix.nextBag = prepared && eligible.has(prepared) ? shuffleRound(eligible, mix, prepared) : null;
+    }
     if (draw) {
         if (!mix.bag.length) {
             mix.bag = mix.nextBag ?? shuffleRound(eligible, mix);
@@ -3210,7 +3280,7 @@ function nextMixStation(mix) {
 function savedRound(saved, preset) {
     if (!preset || preset.rememberProgress === false) return null;
     const round = saved.rounds?.find(item => item?.name === preset.name);
-    const eligible = mixCandidates(preset.ids);
+    const eligible = playableMixIds(preset);
     const playable = SmartShuffle.reconcileRound(round, eligible, preset.weights);
     if (playable && eligible.length < preset.ids.length) {
         const available = new Set(eligible);
@@ -3280,9 +3350,14 @@ ipcMain.handle('MIX:GET', event => {
     const { rounds, ...settings } = saved;
     const playing = activeMix ?? catalogSession?.returnStation?.mix;
     settings.presets = (saved.presets || []).map(preset => {
+        if (preset.snoozes) {
+            const { snoozes, ...rest } = preset;
+            const active = activeSnoozes(snoozes, preset.ids);
+            preset = active ? { ...rest, snoozes: active } : rest;
+        }
         let round = savedRound(saved, preset);
         if (!round && playing?.name === preset.name && !playing.discardRound && playing.currentId) {
-            round = SmartShuffle.captureRound(playing, new Set(mixCandidates(playing.ids)));
+            round = SmartShuffle.captureRound(playing, new Set(playableMixIds(playing)));
         }
         if (!round) return preset;
         return { ...preset, progress: { completed: round.completed.length,
@@ -3293,7 +3368,8 @@ ipcMain.handle('MIX:GET', event => {
     const mix = catalogSession?.returnStation?.mix;
     if (mix?.name && catalogContinuation(catalogSession) === 'return') {
         settings.returnMix = { name: mix.name, ids: mix.ids, tuneMode: mix.tuneMode,
-            ...(mix.weights && { weights: mix.weights }), ...SmartShuffle.options(mix.smart) };
+            ...(mix.weights && { weights: mix.weights }), ...(mix.snoozes && { snoozes: mix.snoozes }),
+            ...SmartShuffle.options(mix.smart) };
     }
     return settings;
 });
@@ -3358,6 +3434,14 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
             ...SmartShuffle.options(item.smart) };
         if (!SmartShuffle.validWeights(item.weights, preset.ids)) return false;
         if (item.weights) preset.weights = { ...item.weights };
+        if (item.snoozes !== undefined) {
+            const members = new Set(preset.ids);
+            if (Object.prototype.toString.call(item.snoozes) !== '[object Object]' ||
+                Object.entries(item.snoozes).some(([id, until]) => !members.has(id) ||
+                    !Number.isSafeInteger(until) || until < 0 || until > 8640000000000000)) return false;
+            const snoozes = activeSnoozes(item.snoozes, preset.ids);
+            if (snoozes) preset.snoozes = snoozes;
+        }
         if (item.tuneMode) preset.tuneMode = item.tuneMode;
         if (item.rememberProgress === false) preset.rememberProgress = false;
         if (item.resetRound) resets.add(name);
@@ -3372,7 +3456,7 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     }
     // Older unnamed selections can still be read, but new local saves must
     // match a named preset and its playable stations.
-    if (options.mode === 'custom' && !activePreset) return false;
+    if (options.mode === 'custom' && (!activePreset || !playableMixIds(activePreset).length)) return false;
     // Playback filters against current eligibility each time it draws a station.
     const tuneMode = activePreset ? activePreset.tuneMode : options.tuneMode;
     const mix = { mode: options.mode, ids: activePreset?.ids ?? ids, presets, activePreset: activePreset?.name ?? null };
@@ -3403,6 +3487,8 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         // playing, but its next transition must not undo the listener's reset.
         if (resets.has(playingMix.name)) playingMix.discardRound = true;
         if (activePreset && playingMix.name === activePreset.name) {
+            updateMixSnoozes(playingMix, activePreset.snoozes);
+            if (playingMix === activeMix) scheduleMixWake();
             updateMixPreparation(playingMix, activePreset);
         }
     }
@@ -3468,6 +3554,7 @@ function playLocalShuffle(saved) {
         const profile = config.getLocalMix();
         const preset = profile.presets?.find(item => item.name === name);
         if (preset?.weights && SmartShuffle.validWeights(preset.weights, preset.ids)) mix.weights = preset.weights;
+        if (preset?.snoozes) mix.snoozes = activeSnoozes(preset.snoozes, preset.ids);
         const round = savedRound(profile, preset);
         if (round) {
             // Unavailable turns were saved at the end. If their station
@@ -3599,7 +3686,13 @@ app.whenReady().then(() => {
         platform: process.platform, osRelease: os.release(), architecture: process.arch
     });
     powerMonitor.on('suspend', () => diagnostics.record('Computer suspended'));
-    powerMonitor.on('resume', () => diagnostics.record('Computer resumed'));
+    powerMonitor.on('resume', () => {
+        diagnostics.record('Computer resumed');
+        if (activeMix?.snoozes) {
+            updateMixSnoozes(activeMix, activeMix.snoozes);
+            scheduleMixWake();
+        }
+    });
     powerMonitor.on('shutdown', () => diagnostics.close());
     if (process.platform === 'win32') app.setAppUserModelId(app.isPackaged ? 'com.panedora.app' : process.execPath);
     songNotifications = new SongNotifications({
