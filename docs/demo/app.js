@@ -1955,7 +1955,7 @@ async function editLocalMix(fresh = false) {
         smart.removeAttribute('name');
         round.open = smart.open = true;
     }
-    let progress, restartChoice, progressRequest;
+    let progress, confirming = false, progressRequest;
     async function refreshRoundProgress() {
         // A returning station may have already spent some of its turns. Ask
         // the player for the new counts without replacing the editor draft.
@@ -1970,46 +1970,46 @@ async function editLocalMix(fresh = false) {
     }
     function showRound() {
         if (round.hidden) return;
-        const confirming = restartChoice === 'confirm';
-        const reset = restartChoice === 'reset';
         const station = progress && AppState.stations.find(item => item.stationId === progress.stationId);
         const meter = round.querySelector('progress');
-        meter.hidden = !progress || reset;
+        meter.hidden = !progress;
         if (!meter.hidden) {
             meter.max = progress.total;
             meter.value = progress.completed;
         }
-        find('#mix-round-count').textContent = reset ? 'Restart on save' :
-            progress ? progress.completed + ' of ' + progress.total + (weighted() ? ' turns completed' : ' completed') :
+        find('#mix-round-count').textContent = progress ?
+            progress.completed + ' of ' + progress.total + (weighted() ? ' turns completed' : ' completed') :
                 remember.checked ? 'New round' : 'Off';
         keep.hidden = !confirming;
         restart.hidden = !progress || !remember.checked;
-        restart.textContent = reset ? 'Undo restart' : confirming ? 'Confirm restart' : 'Restart round';
+        restart.textContent = confirming ? 'Confirm restart' : 'Restart round';
         find('#mix-round-help').textContent = !remember.checked
             ? 'Each start shuffles the stations again. Saving clears any saved progress.'
-            : confirming ? 'Start a new round next time you play this mix?'
-            : reset ? 'Save to restart next time, or choose Save and play to restart now.'
+            : confirming ? 'Confirming saves your edits and starts this mix immediately in a new random order.'
             : station ? 'Current station · ' + station.name + '. The song may change when you resume.'
             : 'Keep your place in this mix when you switch mixes or close Panedora.';
     }
     function selectRound(preset) {
         progress = preset?.progress;
         remember.checked = !round.hidden && preset?.rememberProgress !== false;
-        restartChoice = null;
+        confirming = false;
         showRound();
     }
     remember.onchange = () => {
-        restartChoice = null;
+        confirming = false;
         showRound();
         updateActions();
     };
     restart.onclick = () => {
-        restartChoice = restartChoice === 'reset' ? null : restartChoice === 'confirm' ? 'reset' : 'confirm';
+        if (confirming) return submitMix('restart');
+        confirming = true;
         showRound();
+        updateActions();
     };
     keep.onclick = () => {
-        restartChoice = null;
+        confirming = false;
         showRound();
+        updateActions();
         restart.focus();
     };
     const listPresets = () => {
@@ -2136,8 +2136,10 @@ async function editLocalMix(fresh = false) {
                     hint += ' Weights apply next time you start Shuffle.';
                 }
             }
+            if (custom && confirming) hint = 'Confirm restart to save and play a new round now.';
             status.textContent = (prefix + hint).trim();
         }
+        restart.disabled = saving || (confirming && !!issue);
         find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
         return !issue;
     }
@@ -2189,10 +2191,13 @@ async function editLocalMix(fresh = false) {
         }
         update();
     }
-    for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
+    find('#mix-save').onclick = () => submitMix('save');
+    find('#mix-play').onclick = () => submitMix('play');
+    async function submitMix(action) {
         if (saving || pendingImport || !dialog.open || request !== mixRequest || !updateActions()) return;
         const ids = checkedIds();
         const activePreset = select.value === 'custom' ? name.value.trim() : null;
+        if (action === 'restart' && (!activePreset || !confirming || !remember.checked)) return;
         const renamedFrom = activePreset && picker.value && picker.value !== activePreset ? picker.value : undefined;
         setSaving(true);
         // Round snapshots can already be stale. Save preferences and explicit resets only.
@@ -2207,10 +2212,15 @@ async function editLocalMix(fresh = false) {
         if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds, ...snoozeOptions(keepMember),
             ...(weighted() ? { weights: Object.fromEntries([...weights].filter(([id]) => keepMember(id))) } : {}),
             ...(!round.hidden && !remember.checked ? { rememberProgress: false } : {}),
-            ...(restartChoice === 'reset' ? { resetRound: true } : {}) });
+            ...(action === 'restart' ? { resetRound: true } : {}) });
         const draft = { mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset, renamedFrom,
             removedPresets: [...removedPresets] };
-        const playingName = AppState.playerState.shuffleMix?.name;
+        const playing = AppState.playerState.shuffleMix;
+        const playingName = playing?.name;
+        // An explicit mode change on Save and play should start that mode now.
+        // The player checks the live membership and weights after saving.
+        const continuePreset = playingName === picker.value && (playing?.tuneMode || '') === tune.value
+            ? activePreset : null;
         // Mini mode dismisses the dialog, but the committed rename still
         // belongs to this account. Login changes invalidate the save itself.
         const save = pendingMixSave = window.api.content.saveMix(draft).catch(() => false);
@@ -2236,11 +2246,11 @@ async function editLocalMix(fresh = false) {
         void window.RadioHome?.refreshMix();
         if (request !== mixRequest || !dialog.open) return;
         dialog.close();
-        if (id === '#mix-play') {
-            const result = await window.api.content.playShuffle().catch(() => ({ error: 'Could not start Shuffle.' }));
+        if (action === 'play') {
+            const result = await window.api.content.playShuffle(continuePreset).catch(() => ({ error: 'Could not start Shuffle.' }));
             if (result?.error && request === mixRequest) showErrorToast(result.error);
         }
-    };
+    }
     dialog.onclose = () => {
         clearTimeout(expiryTimer);
         dialog.remove();

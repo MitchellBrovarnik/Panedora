@@ -167,6 +167,30 @@ test('Weighted Shuffle saves turns per selected station and restores them on reo
     assert.equal(starts, 1);
 });
 
+test('Save and play requests continuity for the playing preset unless its listening mode changes', async t => {
+    const { window, AppState, editLocalMix, find } = setupLibrary(t);
+    const daily = { name: 'Daily', ids: ['0', '1'], tuneMode: 'Discovery' };
+    AppState.playerState.shuffleMix = daily;
+    const settings = { mode: 'custom', ids: daily.ids, activePreset: daily.name, presets: [daily] };
+    window.api.content.getMix = async () => structuredClone(settings);
+    window.api.content.saveMix = async () => true;
+    const requests = [];
+    window.api.content.playShuffle = async name => requests.push(name);
+    for (const edit of ['unchanged', 'snooze', 'mode', 'other']) {
+        if (edit === 'other') AppState.playerState.shuffleMix = { ...daily, name: 'Weekend' };
+        await editLocalMix();
+        if (edit === 'snooze' || edit === 'mode') {
+            const field = find(edit === 'snooze' ? '.mix-snooze' : '#mix-tune');
+            field.value = edit === 'snooze' ? '1' : '';
+            field.dispatchEvent(new window.Event('change'));
+        }
+        find('#mix-play').click();
+        await new Promise(resolve => setImmediate(resolve));
+        find('#mix-editor').dispatchEvent(new window.Event('close'));
+    }
+    assert.deepEqual(requests, ['Daily', 'Daily', null, null]);
+});
+
 test('station snoozes begin on save, preserve weights and wake independently in each mix', async t => {
     const { window, AppState, editLocalMix, find } = setupLibrary(t);
     let now = Date.UTC(2026, 11, 31, 12);

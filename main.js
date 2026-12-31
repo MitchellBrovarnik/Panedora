@@ -3329,7 +3329,7 @@ function savedRound(saved, preset) {
 }
 
 function rememberRound(mix, finished = false) {
-    if (!mix?.name || mix.discardRound || !config.setLocalMix) return;
+    if (!mix?.name || !config.setLocalMix) return;
     const saved = config.getLocalMix?.();
     const preset = saved?.presets?.find(item => item.name === mix.name);
     if (!preset || preset.rememberProgress === false || (preset.ids.length < 2 && !preset.weights)) return;
@@ -3395,7 +3395,7 @@ ipcMain.handle('MIX:GET', event => {
             preset = active ? { ...rest, snoozes: active } : rest;
         }
         let round = savedRound(saved, preset);
-        if (!round && playing?.name === preset.name && !playing.discardRound && playing.currentId) {
+        if (!round && playing?.name === preset.name && playing.currentId) {
             round = SmartShuffle.captureRound(playing, new Set(playableMixIds(playing)));
         }
         if (!round) return preset;
@@ -3454,7 +3454,7 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     const eligible = new Set(mixCandidates(null));
     const presets = [];
     const rounds = [];
-    const resets = new Set();
+    let restart = false;
     let activePreset = null;
     for (const item of options.presets) {
         if (typeof item?.name !== 'string' || !item.name.trim() || item.name.length > 40 ||
@@ -3483,7 +3483,10 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         }
         if (item.tuneMode) preset.tuneMode = item.tuneMode;
         if (item.rememberProgress === false) preset.rememberProgress = false;
-        if (item.resetRound) resets.add(name);
+        if (item.resetRound) {
+            if (options.mode !== 'custom' || name !== options.activePreset || playbackBlocked()) return false;
+            restart = true;
+        }
         if (before && !item.resetRound && preset.rememberProgress !== false) {
             const old = prior.rounds?.find(entry => entry?.name === original);
             const round = SmartShuffle.reconcileRound(old, preset.ids, preset.weights, before.weights ?? null);
@@ -3518,13 +3521,23 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         if (!lastShuffleSettings(mix)) delete mix.lastShuffle;
     }
     const saved = config.setLocalMix(mix);
+    if (saved && restart) {
+        // Confirm restart is one action. Draw and checkpoint the fresh opener
+        // before returning to the editor, even if it closes during the save.
+        // Don't hold the modal open while awaiting playback or a stream prompt.
+        const start = trackSelection(playLocalShuffle(mix));
+        const revision = selectionRevision;
+        void start.catch(() => ({ error: 'Could not start Shuffle.' })).then(result => {
+            if (result?.error && revision === selectionRevision && !playbackBlocked()) {
+                sendToUI('UI:ERROR', { message: result.error });
+            }
+        });
+        return true;
+    }
     // During on-demand playback the interrupted round lives on the return station.
     const playingMix = activeMix ?? catalogSession?.returnStation?.mix;
     if (saved && playingMix?.name) {
         playingMix.name = retainedName(playingMix.name);
-        // A reset applies at the next launch. The old song may still be
-        // playing, but its next transition must not undo the listener's reset.
-        if (resets.has(playingMix.name)) playingMix.discardRound = true;
         if (activePreset && playingMix.name === activePreset.name) {
             savePlayingSnoozes(playingMix, activePreset);
             updateMixPreparation(playingMix, activePreset);
@@ -3609,7 +3622,32 @@ function playLocalShuffle(saved) {
     return playStation(id, null, mix);
 }
 
-ipcMain.handle('CONTENT:PLAY_SHUFFLE', () => playbackBlocked() ? { success: false } : trackSelection(playShuffle()));
+// Save already applied the live controls, including snoozes. Only a change
+// that still needs a different rotation or song selection requires a new start.
+function canContinueSavedMix(name) {
+    if (!name || activeMix?.name !== name) return false;
+    const saved = config.getLocalMix();
+    if (saved?.mode !== 'custom' || saved.activePreset !== name) return false;
+    const preset = saved.presets.find(item => item.name === name);
+    if (!preset || !!activeMix.weights !== !!preset.weights ||
+        activeMix.tuneMode !== (preset.tuneMode ?? null) ||
+        ['avoidRecent', 'preferUnrated', 'preload'].some(key => !!activeMix.smart?.[key] !== !!preset.smart?.[key])) {
+        return false;
+    }
+    const members = new Set(activeMix.ids);
+    return members.size === preset.ids.length && preset.ids.every(id =>
+        members.has(id) && (activeMix.weights?.[id] ?? 1) === (preset.weights?.[id] ?? 1));
+}
+
+ipcMain.handle('CONTENT:PLAY_SHUFFLE', (event, continuePreset) => {
+    if (playbackBlocked()) return { success: false };
+    if (canContinueSavedMix(continuePreset)) {
+        // A natural handoff may already be fetching the next song.
+        if (stationLoading) return { success: true };
+        return resumePlayer();
+    }
+    return trackSelection(playShuffle());
+});
 ipcMain.handle('CONTENT:PLAY_LAST_SHUFFLE', event => {
     if (playbackBlocked()) return { success: false };
     const saved = isAppRenderer(event) && lastShuffleSettings(config.getLocalMix());
