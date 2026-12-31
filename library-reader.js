@@ -88,20 +88,28 @@ function rating(row, stationId, positive) {
 function pages({ load, list, total, size, limit = 50, normalize, category }) {
     const rows = new Map();
     let offset = 0, reported, version, page = 0;
-    const result = { rows, category, complete: false, next };
+    const result = { rows, category, complete: false, changedDuringRead: false, next };
     async function next() {
         const reply = await load(offset, size);
         if (!reply) return false;
         const start = category ? reply.offset : reply.startIndex;
         if (start != null && count(start) !== offset) return false;
         if (category && reply.version != null) {
-            if (!scalar(reply.version) || (version !== undefined && version !== String(reply.version))) return false;
+            if (!scalar(reply.version)) return false;
+            if (version !== undefined && version !== String(reply.version)) {
+                result.changedDuringRead = true;
+                return false;
+            }
             version = String(reply.version);
             result.version = version;
         }
         if (reply[total] != null) {
             const n = count(reply[total]);
-            if (n === null || (reported !== undefined && n !== reported)) return false;
+            if (n === null) return false;
+            if (reported !== undefined && n !== reported) {
+                result.changedDuringRead = true;
+                return false;
+            }
             reported = n;
         }
         // Only the collection endpoints omit the array on confirmed empty.
@@ -264,8 +272,10 @@ async function readAfterEdit(category, refresh, reader, song, adding, version, d
         const retry = song && attempt < delays.length;
         try {
             while (await list.next()) reader.check();
-            if (!retry || !list.complete || list.rows.has(song) === adding ||
-                compareVersions(list.version, version) > 0) return list;
+            if (!retry) return list;
+            if (!list.changedDuringRead) {
+                if (!list.complete || list.rows.has(song) === adding || compareVersions(list.version, version) > 0) return list;
+            }
         } catch (error) {
             if (!retry || !(error instanceof Stop) || error.message !== 'stale') throw error;
         }

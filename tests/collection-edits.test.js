@@ -377,6 +377,34 @@ test('song writes settle through delayed listings without resending the edit or 
     }
 });
 
+test('a song change landing between pages restarts the listing without mixing old and new pages', async () => {
+    const others = Array.from({ length: 41 }, (_, i) => ({ pandoraId: 'TR:' + (i + 100) }));
+    for (const adding of [true, false]) {
+        for (const mismatch of ['count', 'revision']) {
+            let writes = 0;
+            const offsets = [];
+            const api = { request: async (route, { request }) => {
+                if (route.endsWith('Item')) {
+                    writes++;
+                    return { [adding ? 'added' : 'removed']: [track] };
+                }
+                if (request.typePrefixes[0] !== 'TR') return list([]);
+                offsets.push(request.offset);
+                const first = offsets.length === 1;
+                const rows = (first ? !adding : adding) ? [track, ...others] : others;
+                const { offset, limit } = request;
+                return { offset, items: rows.slice(offset, offset + limit), totalCount: rows.length,
+                    version: first && mismatch === 'revision' ? 99 : 100 };
+            } };
+            const result = await changeCollection(api, { id: 'TR:10', collected: adding, delayMs: 0 });
+            assert.equal(writes, 1);
+            assert.deepEqual(offsets, [0, 40, 0, 40]);
+            assert.deepEqual(result.lists.songs.map(row => row.id),
+                (adding ? [track, ...others] : others).map(row => row.pandoraId));
+        }
+    }
+});
+
 test('a persistent disagreement is bounded and sign-out or a rate limit stops rechecking immediately', async () => {
     for (const stop of ['sign-out', 'rate limit', 'persistent']) {
         const cancel = new AbortController();
