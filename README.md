@@ -52,13 +52,7 @@ With **New Home** enabled, **Your Library** shows pinned stations just below **S
 
 On New Home, **Jump back in** shows up to eight of your newest pins (six in smaller windows). It skips the featured station and fills any open spots with recent stations.
 
-| Action | How it works |
-| --- | --- |
-| Preview the layout | When upgrading to 2.1.x, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
-| Keep the preview | Choose **Use New Home** to save the layout and dismiss **What’s new**. |
-| End the preview | Click **Exit preview** or press **Esc** on Home to return to Classic and reopen **What’s new**. |
-| Dismiss the update | **Got it** closes **What’s new** without changing your layout. |
-| Switch layouts | Choose **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes. |
+To switch layouts, open **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes.
 
 ## Listening features
 
@@ -173,7 +167,9 @@ npm start
 
 The first launch downloads the Electron binary. To prepare for offline development, run `npx install-electron` after `npm ci` while online. Installed builds include Electron and need no separate Node.js installation.
 
-Run `npm start -- --preview-whats-new` to inspect the upgrade dialog without writing the installed-version marker. Source runs skip automatic update checks.
+Panedora 2.1 uses [GitHub release notes](https://github.com/MitchellBrovarnik/Panedora/releases) and skips the automatic **What’s new** dialog. Run `npm start -- --preview-whats-new` to preview it without changing the saved dismissal. Source runs skip automatic update checks.
+
+For a future announcement, update the highlights in `index.html` and set `WHATS_NEW_RELEASE_VERSION` in `main.js` to the release version. Leave it `null` to skip the dialog.
 
 ### Test coverage
 

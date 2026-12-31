@@ -55,7 +55,9 @@ const MIX_TUNES = new Set(['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Fa
 const tracePreload = process.argv.includes('--preload-station-mode');
 const shuffleTrace = tracePreload || process.argv.includes('--shuffle-diagnostics') ?
     new ShuffleModeTrace(MIX_TUNES, tracePreload) : null;
-const WHATS_NEW_RELEASE_VERSION = '2.1.0';
+// Opt in to an announcement by setting its release version, e.g. '3.0.0'.
+// Leave null for releases that only use GitHub release notes.
+const WHATS_NEW_RELEASE_VERSION = null;
 
 // Current state
 let currentStations = [];
@@ -2724,11 +2726,12 @@ ipcMain.handle('DISCORD:PLAYBACK', (event, report) => {
 
 // Older installed builds have a profile but no version marker. A brand-new
 // install gets a baseline immediately. Upgrades wait for the visible player.
-function prepareWhatsNew() {
+function prepareWhatsNew(version = WHATS_NEW_RELEASE_VERSION) {
     if (!app.isPackaged) return { version: null, pending: process.argv.includes('--preview-whats-new') };
     // Stable patches share the original announcement, including its dismissal marker and notes.
-    const version = WHATS_NEW_RELEASE_VERSION;
-    const [major, minor] = parseVersion(version).parts;
+    const announcement = parseVersion(version);
+    if (!announcement || announcement.prerelease) return null;
+    const [major, minor] = announcement.parts;
     const installed = parseVersion(app.getVersion());
     if (!installed || installed.prerelease || installed.parts[0] !== major || installed.parts[1] !== minor) return null;
     if (!config.hasProfile()) {
