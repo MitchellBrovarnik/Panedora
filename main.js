@@ -1517,6 +1517,28 @@ function scheduleMixWake() {
     mixWakeTimer?.unref?.();
 }
 
+function savePlayingSnoozes(mix, preset) {
+    if (!mix.snoozes && !preset.snoozes) return;
+    // Save defers membership changes. Unchecking a station must not wake it
+    // in the rotation that still contains it. Explicit Wake stays immediate.
+    const selected = new Set(preset.ids);
+    const retained = Object.entries(mix.snoozes || {}).filter(([id]) => !selected.has(id));
+    const snoozes = { ...Object.fromEntries(retained), ...preset.snoozes };
+    if (!playableMixIds({ ids: mix.ids, snoozes }).length) {
+        // The only awake choices may be additions in this same edit. Let
+        // them join now so the current song has somewhere to hand off.
+        const additions = playableMixIds(preset);
+        mix.ids = mix.ids.concat(additions);
+        if (mix.weights) {
+            mix.weights = { ...mix.weights };
+            for (const id of additions) if (preset.weights?.[id]) mix.weights[id] = preset.weights[id];
+        }
+        mix.deferred = [...(mix.deferred || []), ...SmartShuffle.turnsFor(additions, mix.weights)];
+    }
+    updateMixSnoozes(mix, snoozes);
+    if (mix === activeMix) scheduleMixWake();
+}
+
 function updateMixSnoozes(mix, snoozes) {
     if (!snoozes && !mix.snoozes) return;
     const active = activeSnoozes(snoozes, mix.ids);
@@ -2097,6 +2119,9 @@ function skipTrack(recovering = false, ending = null) {
             // Unequal weights can give this station consecutive turns. Leave
             // the next one in the bag until its song is available. A failed
             // refill or a detour through Up next still belongs to this song.
+            // The system wake timer can be late. Recheck before deciding
+            // that another song from this playlist is needed.
+            if (activeMix.weights && activeMix.snoozes) syncMixRounds(activeMix);
             if (activeMix.weights && peekMixStation(activeMix) === currentStation?.stationId) {
                 if (operation.ending) rememberRound(activeMix, true);
                 return advanceTrack(operation, recovering, activeMix);
@@ -2262,6 +2287,21 @@ async function advanceTrack(operation, recovering, repeatedTurn = null) {
             return skipTrack(recovering, operation.ending);
         }
     }
+    if (repeatedTurn) {
+        // A different station may wake during the refill. Only commit a
+        // repeated turn if its playlist is usable and it is still next.
+        const available = nextIndex < currentPlaylist.length;
+        if (!available) syncMixRounds(repeatedTurn);
+        const next = available ? nextMixStation(repeatedTurn, currentStation.stationId) : peekMixStation(repeatedTurn);
+        if (next !== currentStation.stationId) {
+            skipOperation = null;
+            if (requestedPauseRevision !== pauseRevision) {
+                if (operation.ending) pauseAtTrackEnd(operation.ending);
+                return getCurrentState();
+            }
+            return skipTrack(recovering, operation.ending);
+        }
+    }
     if (nextIndex >= currentPlaylist.length) {
         // Play should retry the refill, not resume the ended media element.
         if (operation.ending) rememberTrackEnd(operation.ending);
@@ -2269,14 +2309,6 @@ async function advanceTrack(operation, recovering, repeatedTurn = null) {
         sendToUI('UI:ERROR', { message: result?.error || 'No more tracks available. Please try playing the station again.' });
         sendPlayerState({ ...getCurrentState(), pausePlayback: true });
         return getCurrentState();
-    }
-    if (repeatedTurn) {
-        // Eligibility may have changed while the playlist was loading.
-        if (peekMixStation(repeatedTurn) !== currentStation.stationId) {
-            skipOperation = null;
-            return skipTrack(recovering, operation.ending);
-        }
-        nextMixStation(repeatedTurn);
     }
     const previous = currentPlaylist[currentTrackIndex];
     recentSongs.prioritize(currentPlaylist, nextIndex, activeMix?.smart);
@@ -3167,11 +3199,14 @@ function shuffleRound(candidates, mix, prepared) {
     }
     const gap = Math.floor(candidates.size / 2);
     const recent = mix.recentIds ?? [mix.currentId ?? currentStation?.stationId];
-    const newest = [...mix.bag, ...recent].filter(id => candidates.has(id)).slice(0, gap);
+    // A station snoozed during its song still separates recent plays,
+    // but must never be released back into the pool for this round.
+    const newest = [...mix.bag, ...recent].filter(id =>
+        candidates.has(id) || (mix.turnStarted && id === mix.currentId)).slice(0, gap);
     const blocked = new Set();
     const release = [];
     newest.forEach((id, age) => {
-        if (blocked.has(id)) return;
+        if (!candidates.has(id) || blocked.has(id)) return;
         blocked.add(id);
         release[gap - age - 1] = id;
     });
@@ -3192,7 +3227,7 @@ function shuffleRound(candidates, mix, prepared) {
 
 // Keep enough of the next round for four distinct covers, even during a replay.
 // Only playback advances the order. A collection refresh can prune missing IDs.
-function syncMixRounds(mix, draw = false) {
+function syncMixRounds(mix, draw = false, requiredStation) {
     const eligible = new Set(playableMixIds(mix));
     // An empty collection cannot supply a replacement. Leave the selected
     // station and remaining turns intact for Play to retry after a refresh.
@@ -3216,7 +3251,7 @@ function syncMixRounds(mix, draw = false) {
     if (eligible.size && mix.currentId != null && !eligible.has(mix.currentId)) {
         const recent = mix.recentIds.filter(id => eligible.has(id));
         if (draw) mix.recentIds = recent;
-        if (!mix.weights && mix.bag.length && mix.bag.at(-1) === recent[0] && eligible.size > 1) {
+        if (!mix.turnStarted && !mix.weights && mix.bag.length && mix.bag.at(-1) === recent[0] && eligible.size > 1) {
             const repeat = mix.bag.pop();
             // If only the repeat was left, let a newly eligible station
             // open the next round instead.
@@ -3249,6 +3284,7 @@ function syncMixRounds(mix, draw = false) {
             mix.nextBag = null;
             if (mix.name) mix.deferred = SmartShuffle.turnsFor(mix.ids.filter(id => !eligible.has(id)), mix.weights);
         }
+        if (requiredStation != null && mix.bag.at(-1) !== requiredStation) return;
         mix.currentId = mix.bag.pop();
         mix.turnStarted = false;
         if (mix.currentId != null) {
@@ -3269,8 +3305,8 @@ function peekMixStation(mix) {
     return mix.bag.at(-1) ?? mix.nextBag?.at(-1);
 }
 
-function nextMixStation(mix) {
-    const id = syncMixRounds(mix, true);
+function nextMixStation(mix, requiredStation) {
+    const id = syncMixRounds(mix, true, requiredStation);
     // Only an actual draw changes the checkpoint. Peeking, background reads,
     // retries and Previous all leave this turn unfinished.
     if (id != null) rememberRound(mix);
@@ -3487,8 +3523,7 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         // playing, but its next transition must not undo the listener's reset.
         if (resets.has(playingMix.name)) playingMix.discardRound = true;
         if (activePreset && playingMix.name === activePreset.name) {
-            updateMixSnoozes(playingMix, activePreset.snoozes);
-            if (playingMix === activeMix) scheduleMixWake();
+            savePlayingSnoozes(playingMix, activePreset);
             updateMixPreparation(playingMix, activePreset);
         }
     }

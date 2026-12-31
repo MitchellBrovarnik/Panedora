@@ -236,6 +236,33 @@ test('open editor wakes expired stations and preserves hidden snoozes through fi
     assert.deepEqual(draft.presets[0].snoozes, { 1: 0, unavailable: preset.snoozes.unavailable });
 });
 
+test('a timed wake refreshes the open round meter without overwriting the draft', async t => {
+    const { window, editLocalMix, find } = setupLibrary(t);
+    let now = Date.now(), wake;
+    const until = now + 3000;
+    window.Date.now = () => now;
+    const setTimeout = window.setTimeout;
+    window.setTimeout = (fn, delay) => {
+        if (delay === 3000) { wake = fn; return; }
+        return setTimeout(fn, delay);
+    };
+    const ids = ['0', '1'];
+    window.api.content.getMix = async () => ({ mode: 'custom', activePreset: 'Drive', ids,
+        presets: [{ name: 'Drive', ids, weights: { 0: 3, 1: 2 }, snoozes: now < until ? { 0: until } : {},
+            progress: { completed: 1, total: now < until ? 2 : 5, stationId: '1' } }] });
+    await editLocalMix();
+    assert.equal(find('.mix-round progress').max, 2);
+    find('.mix-presets input').value = 'Renamed';
+    find('#mix-restart').click();
+    now = until;
+    wake();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(find('.mix-round progress').max, 5);
+    assert.equal(find('#mix-round-count').textContent, '1 of 5 turns completed');
+    assert.equal(find('.mix-presets input').value, 'Renamed');
+    assert.equal(find('#mix-restart').textContent, 'Confirm restart');
+});
+
 test('station snoozing is absent from the sample editor', async t => {
     const { window, editLocalMix, find } = setupLibrary(t);
     window.api.platform = 'demo';

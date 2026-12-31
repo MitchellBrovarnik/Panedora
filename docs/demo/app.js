@@ -1792,6 +1792,7 @@ async function editLocalMix(fresh = false) {
     }
     function scheduleExpiry() {
         clearTimeout(expiryTimer);
+        const previous = snoozes.size;
         const now = Date.now();
         let next = Infinity;
         for (const [id, { until }] of snoozes) {
@@ -1799,6 +1800,7 @@ async function editLocalMix(fresh = false) {
             if (until <= now) snoozes.delete(id);
             else next = Math.min(next, until);
         }
+        if (snoozes.size !== previous) void refreshRoundProgress();
         if (next < Infinity) expiryTimer = setTimeout(() => {
             if (!dialog.open) return;
             scheduleExpiry();
@@ -1928,7 +1930,19 @@ async function editLocalMix(fresh = false) {
     const round = find('.mix-round'), remember = find('#mix-remember');
     const restart = find('#mix-restart'), keep = find('#mix-keep');
     round.hidden = smart.hidden;
-    let progress, restartChoice;
+    let progress, restartChoice, progressRequest;
+    async function refreshRoundProgress() {
+        // A returning station may have already spent some of its turns. Ask
+        // the player for the new counts without replacing the editor draft.
+        const selected = picker.value;
+        const pending = progressRequest = window.api.content.getMix().catch(() => null);
+        const latest = await pending;
+        if (!dialog.open || request !== mixRequest || pending !== progressRequest || selected !== picker.value) return;
+        const preset = latest?.presets?.find(item => item.name === selected);
+        if (!preset) return;
+        progress = preset.progress;
+        showRound();
+    }
     function showRound() {
         if (round.hidden) return;
         const confirming = restartChoice === 'confirm';
@@ -2087,7 +2101,10 @@ async function editLocalMix(fresh = false) {
                     if (snoozesChanged) hint = (hint + ' Snoozes apply when this mix resumes.').trim();
                 }
                 const currentIds = new Set(playing.ids);
-                if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
+                if (snoozesChanged && awake.length && awake.every(id => !currentIds.has(id)) &&
+                    boxes.every(box => !currentIds.has(box.value) || snoozes.has(box.value))) {
+                    hint += ' Only new stations are awake, so they join on save.';
+                } else if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
                     Object.entries(choices).some(([key, box]) => key !== 'preload' && box.checked !== !!playing.smart?.[key])) {
                     hint += ' Station and song preference edits apply next time you start Shuffle.';
                 } else if (!sameDistribution(playing)) {
