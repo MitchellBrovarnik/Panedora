@@ -15,6 +15,11 @@ function setup(t, initial = {}) {
     t.after(() => dom.window.close());
     const { window } = dom;
     const { document } = window;
+    window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    window.HTMLDialogElement.prototype.close = function () {
+        this.open = false;
+        this.dispatchEvent(new window.Event('close'));
+    };
     window.eval(script);
     const one = selector => document.querySelector(selector);
     const all = selector => [...document.querySelectorAll(selector)];
@@ -45,7 +50,7 @@ function setup(t, initial = {}) {
         select.dispatchEvent(new window.Event('change', { bubbles: true }));
     }
     update({});
-    return { window, document, one, all, control, update, choose, calls, library: state.library };
+    return { window, document, one, all, control, update, choose, calls, library: state.library, handlers, view };
 }
 
 test('Library tab navigation wraps, ignores modified keys and preserves the shared filter', t => {
@@ -123,6 +128,102 @@ test('ratings keep opposite votes separate and expose every source station witho
     assert.equal(one('.lv-name strong').textContent, 'Anchor');
     update({ query: 'missing' });
     assert.match(one('.lv-empty').textContent, /No matches/);
+});
+
+test('Plus removes a dislike only after confirmation and leaves the opposite likes alone', async t => {
+    const { one, document, control, update, calls, handlers, library } = setup(t, { tab: 'liked', premium: false });
+    handlers.removeRating = payload => {
+        calls.push({ ...payload });
+        update({ library: { ...library, disliked: [] } });
+        return { success: true };
+    };
+    control('Disliked 1').click();
+    control('Remove dislike for Anchor').click();
+    const dialog = one('dialog[open]');
+    assert.match(dialog.textContent, /Anchor.*Focus.*Pandora/);
+    assert.equal(document.activeElement, control('Cancel'));
+    control('Cancel').click();
+    assert.equal(one('dialog'), null);
+    assert.deepEqual(calls, []);
+    control('Remove dislike for Anchor').click();
+    control('Remove dislike').click();
+    await Promise.resolve();
+    assert.deepEqual(calls, [{ stationId: '3', recordingId: 'TR:1', positive: false }]);
+    assert.equal(one('dialog'), null);
+    assert.equal(document.activeElement, control('Disliked 0'));
+    control('Liked 2').click();
+    assert.equal(one('.lv-badge').textContent, '+1');
+});
+
+test('a multi-station rating requires a choice and cannot submit twice while sync replaces the rows', async t => {
+    const { one, control, choose, update, handlers, calls, library, window } = setup(t, { tab: 'liked' });
+    const request = Promise.withResolvers();
+    handlers.removeRating = payload => {
+        calls.push({ ...payload });
+        return request.promise;
+    };
+    control('Remove like for Anchor').click();
+    const confirm = control('Remove like');
+    assert.equal(confirm.disabled, true);
+    choose('Station to update', '2');
+    update({ library: { ...library }, status: { running: true } });
+    assert.equal(control('Station to update').value, '2');
+    confirm.click();
+    assert.equal(control('Cancel').disabled, true);
+    assert.equal(one('dialog').dispatchEvent(new window.Event('cancel', { cancelable: true })), false);
+    assert.equal(control('Station to update').disabled, true);
+    update({ library: { ...library }, status: {} });
+    control('Remove like for Anchor').click();
+    confirm.click();
+    assert.deepEqual(calls, [{ stationId: '2', recordingId: 'TR:1', positive: true }]);
+    assert.equal(one('.lv-badge').textContent, '+1');
+    request.resolve({ success: true });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(one('dialog'), null);
+    // Only snapshots from main change ratings, never a local optimistic edit.
+    assert.equal(one('.lv-badge').textContent, '+1');
+    update({ library: { ...library, liked: [{ ...song, stationIds: ['1'] }] } });
+    assert.equal(one('.lv-station').textContent, 'Beach');
+    control('Disliked 1').click();
+    assert.equal(one('.lv-station').textContent, 'Focus');
+});
+
+test('removal respects the station filter and safely handles failed and stale requests', async t => {
+    const { one, control, choose, update, handlers, calls, library } = setup(t, { tab: 'liked', query: 'Anchor' });
+    handlers.removeRating = payload => {
+        calls.push({ ...payload });
+        return { success: false, error: 'Please retry <img src=x>' };
+    };
+    choose('Filter ratings by station', '2');
+    control('Remove like for Anchor').click();
+    assert.equal(control('Station to update'), null);
+    assert.match(one('dialog').textContent, /Drive/);
+    control('Remove like').click();
+    await Promise.resolve();
+    assert.equal(one('dialog [role=status]').textContent, 'Please retry <img src=x>');
+    assert.equal(one('dialog img'), null);
+    assert.equal(control('Filter ratings by station').value, '2');
+    update({ library: { ...library, liked: [{ ...song, stationIds: ['1'] }] } });
+    control('Remove like').click();
+    assert.match(one('dialog [role=status]').textContent, /rating changed/);
+    assert.deepEqual(calls, [{ stationId: '2', recordingId: 'TR:1', positive: true }]);
+    assert.equal(control('Filter ratings by station').value, '2');
+    assert.match(one('.lv-empty').textContent, /No matches/);
+});
+
+test('leaving the tab or changing accounts retires an open rating confirmation', async t => {
+    const { one, control, update, handlers, calls, view } = setup(t, { tab: 'liked' });
+    handlers.removeRating = payload => calls.push(payload);
+    control('Remove like for Zephyr').click();
+    update({ tab: 'stations' });
+    assert.equal(one('dialog'), null);
+    update({ tab: 'liked' });
+    control('Remove like for Zephyr').click();
+    const submit = control('Remove like');
+    view.destroy();
+    submit.click();
+    assert.equal(one('dialog'), null);
+    assert.deepEqual(calls, []);
 });
 
 test('mix choices respect weights, progress, missing stations, edit, new and shuffle actions', t => {

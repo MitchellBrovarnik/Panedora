@@ -8468,3 +8468,205 @@ test('a History thumb during a foreground Shuffle playlist request survives the 
     assert.equal(now.feedback, 'thumbUp');
     assert.equal(now.history.at(-1).feedback, 'liked');
 });
+
+async function libraryRemoval(t) {
+    const { s, sync, invoke } = await libraryPlayer(t);
+    const session = s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data.historySession;
+    const target = { stationId: '12', recordingId: 'TR:42', positive: false };
+    const remove = (rating = target, owner = session) => invoke('LIBRARY:REMOVE_RATING', owner, rating);
+    const snapshot = () => sync.store.snapshot();
+    const song = { id: target.recordingId, name: 'Shared recording' };
+    const replies = (rating = target) => ({ total: 1, feedback: [{ musicId: 'S42',
+        stationId: rating.stationId, positive: rating.positive, feedbackId: 'fresh-id' }] });
+    const requests = [];
+    s.api.request = async (route, params, options) => {
+        requests.push({ route, params, background: options.background });
+        return replies(params);
+    };
+    return { s, sync, invoke, session, target, remove, song, snapshot, requests, replies };
+}
+
+for (const positive of [true, false]) {
+    test('remove ' + (positive ? 'like' : 'dislike') + ' verifies the exact station and leaves other ratings and playback intact', async t => {
+        const { s, sync, target, remove, song, snapshot, requests } = await libraryRemoval(t);
+        target.positive = positive;
+        sync.rate('12', song, positive);
+        sync.rate('13', song, positive);
+        sync.rate('14', song, !positive);
+        s.seed([{ ...track(positive ? 1 : -1, 'here'), musicId: 'S42', feedbackId: 'old-id' }], { stationId: '12' });
+        const before = s.getCurrentState();
+        const result = await remove({ ...target, feedbackId: 'untrusted-id' });
+        assert.equal(result.success, true);
+        assert.deepEqual(requests, [{ route: '/v1/station/getStationFeedback', background: true,
+            params: { stationId: '12', positive, startIndex: 0, pageSize: 100 } }]);
+        assert.deepEqual(s.calls, [['deleteFeedback', 'fresh-id']]);
+        assert.equal(JSON.stringify(result).includes('fresh-id'), false);
+        const after = s.getCurrentState();
+        assert.equal(after.feedback, null);
+        assert.equal(after.history.at(-1).feedbackId, null);
+        assert.equal(after.trackToken, before.trackToken);
+        assert.equal(after.isPlaying, before.isPlaying);
+        assert.deepEqual(snapshot()[positive ? 'liked' : 'disliked'][0].stationIds, ['13']);
+        assert.deepEqual(snapshot()[positive ? 'disliked' : 'liked'][0].stationIds, ['14']);
+        await sync.store.flush();
+        const data = fs.readFileSync(sync.store.file, 'utf8');
+        assert.doesNotMatch(data, /fresh-id|old-id|untrusted-id/);
+        assert.deepEqual(Object.keys(JSON.parse(data).stations), ['13', '14']);
+        assert.equal((await remove()).success, false);
+        assert.equal(requests.length, 1);
+    });
+}
+
+test('Library cannot remove a stale, unlisted, wrong-sign or unverified rating', async t => {
+    const { s, sync, session, target, remove, song, snapshot, requests } = await libraryRemoval(t);
+    sync.rate('12', song, false);
+    assert.equal((await s.handlers.get('LIBRARY:REMOVE_RATING')({ sender: {} }, session, target)).success, false);
+    assert.equal((await remove(target, session + 1)).success, false);
+    for (const patch of [{ recordingId: 'TR:1' }, { positive: true }, { positive: 'false' }, { stationId: '13' }]) {
+        assert.equal((await remove({ ...target, ...patch })).success, false);
+    }
+    assert.equal(requests.length, 0);
+    s.api.request = async () => ({ total: 0, feedback: [] });
+    assert.equal((await remove()).success, false);
+    assert.deepEqual(s.calls, []);
+    assert.deepEqual(snapshot().disliked[0].stationIds, ['12']);
+});
+
+test('a failed removal keeps the cached rating and hides remote error details', async t => {
+    const { s, sync, remove, song, snapshot } = await libraryRemoval(t);
+    sync.rate('12', song, false);
+    s.api.deleteFeedback = async () => ({ success: false, error: 'private' });
+    const result = await remove();
+    assert.equal(result.success, false);
+    assert.doesNotMatch(JSON.stringify(result), /private|fresh-id/);
+    assert.equal(snapshot().disliked.length, 1);
+});
+
+test('removing a Library rating while syncing clears an unheard preloaded song on natural handoff', async t => {
+    const { s, sync, invoke, remove, song, snapshot, target } = await libraryRemoval(t);
+    s.playlists.push({ tracks: [{ ...track(1, 'first'), musicId: 'S42' }] },
+        { tracks: [{ ...track(-1, 'prepared'), musicId: 'S42', feedbackId: 'old' }] });
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    const first = s.getCurrentState();
+    const slot = await invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 60 });
+    assert.equal(invoke('PLAYER:MIX_BUFFER', slot.id, true), true);
+    assert.notEqual(first.stationId, slot.stationId);
+    target.stationId = slot.stationId;
+    sync.rate(slot.stationId, song, false);
+    sync.rate(first.stationId, song, true);
+    const gate = Promise.withResolvers();
+    sync.read = async (_, { onStation }) => {
+        await gate.promise;
+        onStation(slot.stationId, [{ ...song, positive: false }]);
+        return { complete: true };
+    };
+    assert.ok(sync.start());
+    assert.equal((await remove()).success, true);
+    assert.equal(s.getCurrentState().feedback, 'thumbUp');
+    assert.equal(s.started.length, 1);
+    await invoke('PLAYER:CMD', { action: 'next', value: { ...first, natural: true } });
+    gate.resolve();
+    await sync.pending;
+    const next = s.getCurrentState();
+    assert.equal(next.trackToken, slot.trackToken);
+    assert.equal(next.feedback, null);
+    assert.equal(next.history.at(-1).feedbackId, null);
+    assert.equal(next.history.at(-2).feedback, 'liked');
+    assert.equal(s.started.length, 2);
+    assert.deepEqual(snapshot().liked[0].stationIds, [first.stationId]);
+    assert.equal(snapshot().disliked.length, 0);
+});
+
+test('a pending removal blocks duplicate edits for that station and recording but lets other songs be rated', async t => {
+    const { s, sync, remove, song, snapshot, replies } = await libraryRemoval(t);
+    sync.rate('12', song, false);
+    s.seed([{ ...track(-1, 'one'), musicId: 'S42' }], { stationId: '12' });
+    const gate = Promise.withResolvers();
+    s.api.request = () => gate.promise;
+    const removing = remove();
+    assert.equal((await remove()).success, false);
+    assert.equal((await s.thumbUp('one')).success, false);
+    s.seed([{ ...track(0, 'two'), musicId: 'S42' }], { stationId: '13' });
+    assert.equal((await s.thumbUp('two')).success, true);
+    gate.resolve(replies());
+    assert.equal((await removing).success, true);
+    assert.equal(s.getCurrentState().feedback, 'thumbUp');
+    assert.deepEqual(snapshot().liked[0].stationIds, ['13']);
+    assert.deepEqual(s.calls, [['addFeedback'], ['deleteFeedback', 'fresh-id']]);
+});
+
+test('logging out while resolving a Library removal never deletes feedback on the next account', async t => {
+    const { s, sync, remove, song, replies } = await libraryRemoval(t);
+    sync.rate('12', song, false);
+    const gate = Promise.withResolvers();
+    let signal;
+    s.api.request = (_, __, options) => {
+        signal = options.signal;
+        return gate.promise;
+    };
+    const pending = remove();
+    await tick();
+    await s.handlers.get('AUTH:LOGOUT')();
+    assert.equal(signal.aborted, true);
+    gate.resolve(replies());
+    assert.equal((await pending).success, false);
+    assert.ok(!s.calls.some(([name]) => name === 'deleteFeedback'));
+});
+
+test('a station mode playlist already in flight cannot restore a thumb just removed from the Library', async t => {
+    const { s, sync, remove, song, snapshot } = await libraryRemoval(t);
+    sync.rate('12', song, false);
+    s.seed([{ ...track(0, 'first'), musicId: 'S43' }], { stationId: '12' });
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    s.api.getPlaylist = async () => {
+        started.resolve();
+        await gate.promise;
+        return { tracks: [{ ...track(-1, 'late'), musicId: 'S42', feedbackId: 'old-id' }] };
+    };
+    await s.loadStationModes('12');
+    const tuning = s.changeStationMode('12', 1091989);
+    await started.promise;
+    assert.equal((await remove()).success, true);
+    gate.resolve();
+    assert.equal((await tuning).success, true);
+    assert.equal(snapshot().disliked.length, 0);
+    assert.equal(s.getCurrentState().trackToken, 'late');
+    assert.equal(s.getCurrentState().feedback, null);
+    assert.equal(s.getCurrentState().history.at(-1).feedbackId, null);
+});
+
+for (const seen of ['before dispatch', 'after dispatch', 'opposite rating']) {
+    test('a concurrent sync updates the Library during removal, ' + seen, async t => {
+        const { s, sync, remove, song, snapshot } = await libraryRemoval(t);
+        sync.rate('12', song, false);
+        s.seed([{ ...track(-1, 'first'), musicId: 'S42', feedbackId: 'old-id' }], { stationId: '12' });
+        const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+        let sent = false;
+        s.api.deleteFeedback = async (_, options) => {
+            entered.resolve();
+            if (seen === 'before dispatch') await resume.promise;
+            if (!options.isCurrent()) return { success: false };
+            options.beforeRequest?.();
+            sent = true;
+            await resume.promise;
+            return { success: options.isCurrent() };
+        };
+        sync.read = async (_, { onStation }) => {
+            await entered.promise;
+            onStation('12', seen === 'opposite rating' ? [{ ...song, positive: true }] : []);
+            return { complete: true };
+        };
+        assert.ok(sync.start());
+        const pending = remove();
+        await sync.pending;
+        resume.resolve();
+        const result = await pending;
+        assert.equal(sent, seen !== 'before dispatch');
+        assert.equal(result.success, sent);
+        assert.equal(snapshot().disliked.length, 0);
+        if (!sent) return;
+        assert.equal(snapshot().liked.length, Number(seen === 'opposite rating'));
+        assert.equal(s.getCurrentState().feedback, seen === 'opposite rating' ? 'thumbUp' : null);
+        assert.equal(s.getCurrentState().history.at(-1).feedbackId, null);
+    });
+}

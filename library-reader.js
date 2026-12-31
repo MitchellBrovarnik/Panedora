@@ -151,16 +151,19 @@ function failure(error, api) {
     return 'request failed';
 }
 
-async function readLibrary(api, { premium, listenerId, signal, isCurrent = () => true,
-    isShuffleStation = s => s.isShuffle || s.isQuickMix || s.stationType === 'QUICKMIX',
-    progress = () => {}, onCollection, onStation, onStations, delayMs, sleep = wait,
-    deadlineMs = 1200000, requestMs = 15000 }) {
+// Import and interactive removal both read the same rate-limited endpoint.
+// Share the next allowed start for this client without holding up playback.
+const nextFeedbackRead = new WeakMap();
+
+function requestsFor(api, { signal, isCurrent = () => true, progress = () => {}, onPartial,
+    delayMs, sleep = wait, deadlineMs = 1200000, requestMs = 15000 }) {
     const expires = Date.now() + deadlineMs;
     const deadline = AbortSignal.timeout(deadlineMs);
     const run = signal ? AbortSignal.any([signal, deadline]) : deadline;
     const identity = { listenerId: null, listenerPandoraId: null };
-    let requests = 0, pauses = 0, station = 0, totalStations = 0, partial;
+    let requests = 0, pauses = 0;
     const failures = {};
+    const reader = Symbol();
     function check() {
         if (signal?.aborted || !isCurrent()) throw new Stop('cancelled');
         if (deadline.aborted) throw new Stop('time limit');
@@ -183,7 +186,18 @@ async function readLibrary(api, { premium, listenerId, signal, isCurrent = () =>
         const spacing = delayMs ?? (feedback ? 1500 : 250);
         if (requests && spacing) await pause(spacing);
         for (let retry = false; ; retry = true) {
-            progress({ stage, station, totalStations });
+            if (feedback && spacing) {
+                // Consecutive pages of this reader are already spaced above.
+                // Other readers may have started or been throttled meanwhile.
+                let prior = nextFeedbackRead.get(api);
+                while (prior && prior.reader !== reader && prior.after > Date.now()) {
+                    if (prior.after >= expires) throw new Stop('rate limited');
+                    await pause(prior.after - Date.now());
+                    prior = nextFeedbackRead.get(api);
+                }
+                nextFeedbackRead.set(api, { reader, after: Date.now() + spacing });
+            }
+            progress({ stage });
             check();
             requests++;
             const attempt = AbortSignal.any([run, AbortSignal.timeout(requestMs)]);
@@ -205,12 +219,16 @@ async function readLibrary(api, { premium, listenerId, signal, isCurrent = () =>
                 const reason = attempt.aborted ? 'timeout' : failure(error, api);
                 // Reissue only this exact feedback page. A 429 can also be a
                 // stream conflict or verification challenge, never retry those.
-                if (feedback && reason === 'rate limited' && !retry && pauses < 4 && requests < 1200) {
+                if (feedback && reason === 'rate limited') {
                     const cooldown = Math.max(90000, error?.status === 429 ? error.retryAfterMs ?? 0 : 0);
-                    if (cooldown < expires - Date.now()) {
+                    if (spacing) {
+                        const after = Date.now() + (Number.isFinite(cooldown) ? cooldown : 90000);
+                        if (after >= (nextFeedbackRead.get(api)?.after ?? 0)) nextFeedbackRead.set(api, { reader, after });
+                    }
+                    if (!retry && pauses < 4 && requests < 1200 && cooldown < expires - Date.now()) {
                         pauses++;
                         for (let left = cooldown; left > 0; left -= 1000) {
-                            progress({ stage: 'Waiting for Pandora', station, totalStations, retryInSeconds: Math.ceil(left / 1000) });
+                            progress({ stage: 'Waiting for Pandora', retryInSeconds: Math.ceil(left / 1000) });
                             await pause(Math.min(1000, left));
                         }
                         continue;
@@ -220,13 +238,77 @@ async function readLibrary(api, { premium, listenerId, signal, isCurrent = () =>
                 // others. Don't keep polling an endpoint that is refusing us.
                 failures[stage] = (failures[stage] || 0) + 1;
                 if ((reason === 'request failed' && failures[stage] < 2) || (!feedback && reason === 'access denied')) {
-                    partial ??= reason;
+                    if (!onPartial) throw new Stop(reason);
+                    onPartial(reason);
                     return null;
                 }
                 throw new Stop(reason);
             }
         }
     }
+    return { read, check, checkListener };
+}
+
+function feedbackList(read, stationId, positive, normalize = row => rating(row, stationId, positive), limit) {
+    return pages({ list: 'feedback', total: 'total', size: 100, limit, normalize,
+        async load(startIndex, pageSize) {
+            const reply = await read(positive ? 'Reading thumbs up' : 'Reading thumbs down',
+                '/v1/station/getStationFeedback', { stationId, positive, startIndex, pageSize }, true);
+            if (!reply || reply.stat === 'fail' || (reply.success !== undefined && reply.success !== true)) return null;
+            return matchesFeedback(reply, stationId, positive) ? reply : null;
+        }
+    });
+}
+
+// Resolve only the confirmed station and sign. An early match is insufficient:
+// another page could contain a second feedback ID for the same recording.
+// Never persist this ID, expose it to the renderer or reuse a playback token.
+async function lookupFeedback(api, { stationId, recordingId: wanted, positive, listenerId,
+    signal, isCurrent, delayMs, requestMs } = {}) {
+    stationId = stationKey(stationId);
+    if (!stationId || typeof positive !== 'boolean' || typeof wanted !== 'string' ||
+        !/^TR:\d{1,20}$/.test(wanted)) return { reason: 'invalid' };
+    try {
+        const { read, check, checkListener } = requestsFor(api, {
+            signal, isCurrent, delayMs, requestMs, deadlineMs: 30000
+        });
+        checkListener({ listenerId });
+        const list = feedbackList(read, stationId, positive, row => {
+            const id = recordingId(row);
+            if (!id || !matchesFeedback(row, stationId, positive)) return;
+            checkListener(row);
+            const expected = positive ? 1 : -1;
+            for (const value of [row.rating, row.songRating]) {
+                if (value != null && value !== expected && value !== String(expected)) return;
+            }
+            const feedbackId = row.feedbackId;
+            if (!scalar(feedbackId) || /\s/.test(feedbackId) || (typeof feedbackId === 'number' && feedbackId < 0)) return;
+            for (const value of [row.catalogId, row.pandoraId, row.musicId]) {
+                const other = recordingId({ musicId: value });
+                if (other && other !== id) return;
+            }
+            return { id, feedbackId };
+        }, 15);
+        while (await list.next()) check();
+        check();
+        if (!list.complete) return { reason: 'incomplete' };
+        const matches = [...list.rows.values()].filter(row => row.id === wanted);
+        if (matches.length !== 1) return { reason: matches.length ? 'ambiguous' : 'not found' };
+        return { feedbackId: matches[0].feedbackId };
+    } catch (error) {
+        return { reason: error instanceof Stop ? error.message : 'request failed' };
+    }
+}
+
+async function readLibrary(api, { premium, listenerId,
+    isShuffleStation = s => s.isShuffle || s.isQuickMix || s.stationType === 'QUICKMIX',
+    progress = () => {}, onCollection, onStation, onStations, ...options }) {
+    let station = 0, totalStations = 0, partial;
+    const { read, check, checkListener } = requestsFor(api, {
+        ...options,
+        progress: update => progress({ ...update, station, totalStations }),
+        onPartial: reason => { partial ??= reason; }
+    });
     async function readLists(pending) {
         // Read one page of each saved category before resuming large lists.
         while (pending.length) {
@@ -265,14 +347,7 @@ async function readLibrary(api, { premium, listenerId, signal, isCurrent = () =>
             const ratings = [];
             let complete = true;
             for (const positive of [true, false]) {
-                const list = pages({ list: 'feedback', total: 'total', size: 100,
-                    normalize: row => rating(row, stationId, positive),
-                    async load(startIndex, pageSize) {
-                        const reply = await read(positive ? 'Reading thumbs up' : 'Reading thumbs down',
-                            '/v1/station/getStationFeedback', { stationId, positive, startIndex, pageSize }, true);
-                        return reply && matchesFeedback(reply, stationId, positive) ? reply : null;
-                    }
-                });
+                const list = feedbackList(read, stationId, positive);
                 await readLists([list]);
                 if (list.complete) ratings.push(...list.rows.values());
                 else complete = false;
@@ -287,4 +362,4 @@ async function readLibrary(api, { premium, listenerId, signal, isCurrent = () =>
     }
 }
 
-module.exports = { readLibrary };
+module.exports = { readLibrary, lookupFeedback };

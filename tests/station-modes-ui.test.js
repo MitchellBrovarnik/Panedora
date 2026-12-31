@@ -3620,3 +3620,34 @@ test('dragging a song shifts neighbors and sends one move without playing it, ev
     assert.equal(calls.length, 1);
     assert.equal(row.classList.contains('dragging'), false);
 });
+
+test('footer artwork, title and artist Back respect the originating page, including across logout', t => {
+    const { node, ui, events, window } = setup(t);
+    ui.render('search');
+    ui.state.searchQuery = 'recording';
+    ui.state.searchResults = { songs: [{ id: 'TR:1', title: 'Recording', artist: 'One' }] };
+    node('main-scroll').scrollTop = 170;
+    node('now-playing-art').click();
+    node('now-playing-art').click();
+    node('np-back-btn').click();
+    assert.equal(ui.state.currentPage, 'search');
+    assert.match(node('search-songs').textContent, /Recording/);
+    assert.equal(node('main-scroll').scrollTop, 170);
+    ui.render('settings');
+    node('settings-search').value = 'theme';
+    node('settings-search').dispatchEvent(new window.Event('input'));
+    node('now-playing-title').click();
+    node('np-back-btn').click();
+    assert.equal(ui.state.currentPage, 'settings');
+    assert.equal(node('settings-search').value, 'theme');
+    ui.render('library');
+    node('now-playing-artist').click();
+    node('np-back-btn').click();
+    assert.equal(ui.state.currentPage, 'library');
+    node('now-playing-artist').click();
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true });
+    node('now-playing-art').click();
+    node('np-back-btn').click();
+    assert.equal(ui.state.currentPage, 'home');
+});

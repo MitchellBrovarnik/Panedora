@@ -189,6 +189,14 @@ class LibraryStore {
         else this.stations.delete(id);
     }
 
+    hasRating(stationId, recordingId, positive) {
+        const rows = this.stations.get(stationId);
+        // A removal targets exactly one sign on one station. Refuse conflicting
+        // cached entries rather than clearing both signs for that recording.
+        return !!rows?.some(row => row.id === recordingId && row.positive === positive) &&
+            !rows.some(row => row.id === recordingId && row.positive !== positive);
+    }
+
     rate(stationId, track, positive) {
         const id = stationKey(stationId);
         const item = metadata(track, 'songs');

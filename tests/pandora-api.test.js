@@ -1050,3 +1050,18 @@ test('the advance write deadline releases the handoff without retrying an uncert
     assert.equal(result.modeRequestSent, true);
     assert.equal(calls.length, 2);
 });
+
+test('a targeted rating removal sends just the feedback ID and respects cancellation and failed replies', async () => {
+    const { api, calls } = setup([{ status: 200, body: {} }, { status: 200, body: { success: false } },
+        { status: 200, body: { errorString: 'failed' } }, { status: 200, body: { stat: 'fail' } },
+        { status: 200, body: { errorCode: 404 } }, { status: 429, body: {} }]);
+    const options = { background: true, isCurrent: () => false };
+    assert.equal((await api.deleteFeedback('stale', options)).success, false);
+    assert.equal(calls.length, 0);
+    options.isCurrent = () => true;
+    assert.equal((await api.deleteFeedback('9007199254740997', options)).success, true);
+    assert.equal(calls[0].url, 'https://www.pandora.com/api/v1/station/deleteFeedback');
+    assert.deepEqual(JSON.parse(calls[0].body), { feedbackId: '9007199254740997' });
+    for (let i = 0; i < 5; i++) assert.equal((await api.deleteFeedback('id', options)).success, false);
+    assert.equal(calls.length, 6);
+});

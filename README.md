@@ -88,6 +88,14 @@ On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available
 
 With Plus or Premium, you can also replay eligible songs and rate them in **Recently played** in Now Playing or the classic mini player. **History** is a separate listening log.
 
+### Library and station ratings
+
+Panedora imports your library in the background the first time you sign in on this computer. Later launches use the saved copy for your account. To pick up changes made in Pandora, choose **Settings → General → Pandora library → Sync from Pandora**. You can keep listening or cancel the sync.
+
+- **Liked** includes both likes and dislikes. Select **Remove like** or **Remove dislike** beside a song, check the station and confirm. Panedora verifies that rating with Pandora before removing it. Other stations keep their ratings. Selecting a song title on Premium plays it on demand, where station thumbs are unavailable.
+- **Mixes** contains your local Custom Shuffle presets. **Playlists** shows your Pandora playlists.
+- **Artists** on Premium includes artists credited on collected songs and albums. **Browse artist** shows the wider catalog. Collect or remove songs and albums in Pandora, then sync to refresh Panedora.
+
 ### Search and the Premium queue
 
 With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.

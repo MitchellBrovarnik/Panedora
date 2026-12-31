@@ -627,16 +627,15 @@ class PandoraAPI {
     /**
      * Delete feedback (undo thumbs up/down)
      */
-    async deleteFeedback(feedbackId) {
+    async deleteFeedback(feedbackId, options = {}) {
         try {
-            const response = await this.request('/v1/station/deleteFeedback', {
-                feedbackId
-            });
-
-            return { success: true, ...response };
-        } catch (error) {
-            console.error('[API] Failed to delete feedback:', error);
-            return { success: false, error };
+            const response = await this.request('/v1/station/deleteFeedback', { feedbackId }, options);
+            return { success: !!response && typeof response === 'object' && !Array.isArray(response) &&
+                !response.error && !response.errorString && !response.errors?.length && !Number(response.errorCode) &&
+                response.stat !== 'fail' && response.status !== 'fail' && !(Number(response.status) >= 400) &&
+                (response.success === undefined || response.success === true) };
+        } catch {
+            return { success: false };
         }
     }
 

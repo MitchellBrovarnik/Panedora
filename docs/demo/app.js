@@ -1250,7 +1250,49 @@ const DOM = {
 // ============================================================================
 
 let archive = null;
-function renderPage(page) {
+let playerOrigin = null;
+let libraryOrigin = null;
+
+// Keep the original destination across repeated clicks on the artwork.
+function rememberPage() {
+    const page = AppState.currentPage;
+    const origin = { page, top: document.getElementById('main-scroll')?.scrollTop || 0 };
+    if (page === 'library') origin.restore = window.DesktopLibrary?.remember?.();
+    if (page === 'settings') origin.query = document.getElementById('settings-search')?.value;
+    if (page === 'history' && archive) {
+        // The archive owns its filters, loaded pages and statistics view.
+        // Reattach its controls and refresh the data after playback.
+        const children = [...DOM.pageContent.children];
+        const history = archive, changed = history.changed;
+        origin.restore = () => {
+            if (history !== archive) return false;
+            DOM.pageContent.replaceChildren(...children);
+            history.changed = changed;
+            changed({ list: true, insights: true });
+            return true;
+        };
+    }
+    return origin;
+}
+
+function renderPage(page, origin = null) {
+    if (!immersive) {
+        // The sidebar returns to this session's last Library view. Fullscreen
+        // has its own browser, and Home can explicitly request All stations.
+        if (page === 'library') {
+            origin ??= libraryOrigin;
+            libraryOrigin = null;
+        }
+        if (page !== 'nowplaying') playerOrigin = null;
+        if (!origin && page !== AppState.currentPage) {
+            const leavingLibrary = AppState.currentPage === 'library' && window.DesktopLibrary && AppState.isLoggedIn;
+            if (leavingLibrary || page === 'nowplaying') {
+                const previous = rememberPage();
+                if (leavingLibrary) libraryOrigin = previous;
+                if (page === 'nowplaying') playerOrigin = previous;
+            }
+        }
+    }
     if (archive && page !== 'history') archive.changed = () => {};
     if (AppState.currentPage === 'settings') {
         void window.api?.shortcuts?.record(null).catch(() => {});
@@ -1281,6 +1323,11 @@ function renderPage(page) {
 
     updateFooterThumbVisibility();
 
+    if (origin?.restore?.()) {
+        if (mainScroll) mainScroll.scrollTop = origin.top;
+        return;
+    }
+
     switch (page) {
         case 'home':
             renderHomePage();
@@ -1289,6 +1336,9 @@ function renderPage(page) {
             renderSearchPage();
             break;
         case 'library':
+            // Explicit navigation also returns from the artist catalog.
+            // Background collection updates call renderLibraryPage directly.
+            document.querySelector('#library-artist #catalog-back')?.click();
             renderLibraryPage();
             break;
         case 'nowplaying':
@@ -1299,10 +1349,16 @@ function renderPage(page) {
             break;
         case 'settings':
             renderSettingsPage();
+            if (origin?.query) {
+                const search = document.getElementById('settings-search');
+                search.value = origin.query;
+                search.dispatchEvent(new Event('input'));
+            }
             break;
         default:
             renderHomePage();
     }
+    if (origin && mainScroll) mainScroll.scrollTop = origin.top;
 }
 
 function updateFooterThumbVisibility() {
@@ -1515,10 +1571,10 @@ function updateHomeGrids() {
     }
 }
 
-async function openCatalogArtist(artist) {
+async function openCatalogArtist(artist, library) {
     const view = { artist, results: null };
-    AppState.catalogArtist = view;
-    renderSearchPage();
+    if (!library) AppState.catalogArtist = view;
+    renderCatalogResults(view, library);
     try {
         const result = await window.api.content.artist(artist.id);
         if (result.error) throw new Error(result.error);
@@ -1526,7 +1582,11 @@ async function openCatalogArtist(artist) {
     } catch (error) {
         view.error = error.message || 'Could not load this artist.';
     }
-    if (AppState.catalogArtist === view && AppState.currentPage === 'search') renderSearchPage();
+    // The Library may be parked in a fragment while Now Playing is open.
+    // Back removes the container completely, invalidating a late reply.
+    if (library ? library.container.parentNode : AppState.catalogArtist === view && AppState.currentPage === 'search') {
+        renderCatalogResults(view, library);
+    }
 }
 
 function renderSearchPage() {
@@ -1538,11 +1598,16 @@ function renderSearchPage() {
                 ? 'Type at least two characters to search.' : 'Find songs, artists, albums, and stations');
         return;
     }
+    renderCatalogResults(view);
+}
+
+function renderCatalogResults(view, library) {
+    const container = library?.container || DOM.pageContent;
     const results = view ? view.results : AppState.searchResults;
     const { songs = [], albums = [], artists = [], stations = [], onDemand } = results || {};
     let html = '';
     if (view) {
-        html += `<button class="back-btn" id="catalog-back">← Search results</button>
+        html += `<button class="back-btn" id="catalog-back">← ${library ? 'Artists' : 'Search results'}</button>
             <div class="catalog-artist-heading"><h2>${escapeHtml(view.artist.name)}</h2>
             <button class="catalog-radio" id="artist-radio">Start artist radio</button></div>`;
     }
@@ -1553,7 +1618,8 @@ function renderSearchPage() {
                 song.id, onDemand
             )).join('')}</div></section>`;
     }
-    for (const [items, key, label] of [[artists, 'artists', 'Artists'], [albums, 'albums', 'Albums'], [stations, 'stations', 'Stations']]) {
+    const releases = view ? 'Albums &amp; singles' : 'Albums';
+    for (const [items, key, label] of [[artists, 'artists', 'Artists'], [albums, 'albums', releases], [stations, 'stations', 'Stations']]) {
         if (!items.length) continue;
         html += `<section class="search-section"><h2 class="section-title">${label}</h2>
             <div class="card-grid" id="search-${key}">${items.map(item => createCard(item.image, item.name,
@@ -1566,8 +1632,9 @@ function renderSearchPage() {
         else if (results.failed) html += createEmptyState('Search unavailable', 'Please try again.');
         else html += createEmptyState('No results found', `No results for "${AppState.searchQuery}"`);
     }
-    DOM.pageContent.innerHTML = `<div class="fade-in">${html}</div>`;
-    document.getElementById('catalog-back')?.addEventListener('click', () => {
+    container.innerHTML = `<div class="fade-in">${html}</div>`;
+    container.querySelector('#catalog-back')?.addEventListener('click', () => {
+        if (library) return library.back();
         AppState.catalogArtist = null;
         renderSearchPage();
     });
@@ -1577,9 +1644,9 @@ function renderSearchPage() {
             if (result?.error) showErrorToast(result.error);
         } catch { showErrorToast('Could not play this selection. Please try again.'); }
     };
-    document.getElementById('artist-radio')?.addEventListener('click', () => play(view.artist));
+    container.querySelector('#artist-radio')?.addEventListener('click', () => play(view.artist));
     const bindRows = (selector, items, activate) => {
-        DOM.pageContent.querySelectorAll(selector).forEach((row, index) => {
+        container.querySelectorAll(selector).forEach((row, index) => {
             row.addEventListener('click', event => activate(items[index], event.target.closest('button')));
             row.addEventListener('keydown', event => {
                 if (event.target === row && (event.key === 'Enter' || event.key === ' ')) {
@@ -1590,7 +1657,7 @@ function renderSearchPage() {
         });
     };
     if (onDemand) {
-        DOM.pageContent.querySelectorAll('#search-songs .track-row').forEach((row, index) => {
+        container.querySelectorAll('#search-songs .track-row').forEach((row, index) => {
             window.SongQueue?.addButton(row, songs[index]);
         });
     }
@@ -3892,7 +3959,7 @@ function closeImmersive() {
     delete document.body.dataset.panel;
     document.body.classList.remove('stage-idle');
     if (AppState.isLoggedIn) {
-        renderPage(view.previous);
+        renderPage(view.previous.page, view.previous);
         if (isLyricsMode !== view.lyrics) void toggleLyrics();
         document.getElementById('enter-immersive')?.focus();
     }
@@ -3911,7 +3978,7 @@ async function enterImmersive() {
         <option value="studio">Cinematic with Lyrics</option></select>
         <time></time><button data-exit>Exit fullscreen</button>`;
     const view = immersive = { bar, station: bar.querySelector('strong'), layout: bar.querySelector('select'),
-        previous: AppState.currentPage, lyrics: isLyricsMode, events: new AbortController() };
+        previous: rememberPage(), lyrics: isLyricsMode, events: new AbortController() };
     const options = { signal: view.events.signal };
     view.wake = () => {
         clearTimeout(view.timer);
@@ -4020,7 +4087,9 @@ function renderNowPlayingPage() {
     updateHistoryList(DOM.pageContent.querySelector('.np-history .history-list'), getPastSongs(AppState.playerState.history));
     document.getElementById('enter-immersive')?.addEventListener('click', enterImmersive);
     document.getElementById('np-archive')?.addEventListener('click', () => renderPage('history'));
-    document.getElementById('np-back-btn')?.addEventListener('click', () => renderPage('home'));
+    document.getElementById('np-back-btn')?.addEventListener('click', () => {
+        renderPage(playerOrigin?.page || 'home', playerOrigin);
+    });
 
     // Sync thumb button states with current track feedback
     if (AppState.playerState.feedback === 'thumbUp') {
@@ -6192,6 +6261,8 @@ function initAPIListeners() {
         mixRequest++;
         pendingMixSave = null;
         document.querySelector('#mix-editor[open], #mix-shortcuts[open]')?.close();
+        playerOrigin = libraryOrigin = null;
+        if (immersive) immersive.previous = { page: 'home', top: 0 };
         AppState.isLoggedIn = status.isLoggedIn;
         AppState.signOutUnsaved = !!status.signOutUnsaved;
         AppState.profileDamaged = !!status.profileDamaged;
@@ -6660,7 +6731,7 @@ window.RadioHome = (() => {
         };
         home.querySelector('.radio-all').onclick = () => {
             AppState.libraryFilter = '';
-            renderPage('library');
+            renderPage('library', { page: 'library', top: 0 });
         };
         home.querySelector('.radio-more').onclick = () => renderPage('nowplaying');
         home.querySelector('.radio-edit').onclick = () => editLocalMix();

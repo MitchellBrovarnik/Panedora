@@ -106,6 +106,21 @@
 .lv-compact .lv-art { width: 2.6em; }
 .lv-queue { display: grid; place-items: center; width: 2.5em; height: 2.5em; border-radius: 50%; }
 .lv-queue:hover { background: var(--glass-active); }
+.lv-feedback { --lv-remove-width: 9em; }
+.lv-feedback .lv-row { grid-template-columns: var(--lv-columns) var(--lv-remove-width); }
+.lv-premium .lv-feedback .lv-row { grid-template-columns: var(--lv-columns) 2.55em var(--lv-remove-width); }
+.library-view .lv-remove {
+    display: flex; align-items: center; justify-content: center; gap: .45em;
+    min-height: 2.75em; border: var(--lv-edge); border-radius: var(--r-pill);
+    color: var(--lv-secondary); font-size: .9em; font-weight: 550; white-space: nowrap;
+}
+.lv-remove:hover:not(:disabled) { color: var(--text-1); background: var(--glass-active); }
+.lv-remove-dialog .lv-track { margin: 1.2em 0; overflow-wrap: anywhere; }
+.lv-remove-dialog .lv-picker { width: 100%; max-width: none; margin-top: 1em; }
+.lv-remove-dialog .stream-dialog-copy p { overflow-wrap: anywhere; color: var(--lv-secondary); }
+.lv-remove-dialog .stream-dialog-copy strong { color: var(--text-1); }
+.lv-remove-dialog .stream-dialog-status:empty { display: none; }
+.lv-remove-dialog .stream-dialog-actions { flex-wrap: wrap; }
 .lv-station {
     display: block; border-radius: 4px; max-width: 100%; text-overflow: ellipsis;
     white-space: nowrap; overflow: hidden; text-align: left;
@@ -186,6 +201,8 @@
     .lv-artist-detail .lv-shelf { grid-template-columns: repeat(auto-fill, minmax(min(100%, 9em), 1fr)); }
 }
 @container library (max-width: 760px) {
+    .lv-feedback { --lv-remove-width: 2.55em; }
+    .lv-remove span { display: none; }
     .lv-feedback .lv-row, .lv-collected .lv-row { --lv-columns: minmax(0, 1.26fr) minmax(0, 1fr) 3.4em; }
     .lv-row .lv-album { display: none; }
     .lv-split { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }

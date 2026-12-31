@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { readLibrary } = require('../library-reader');
+const { readLibrary, lookupFeedback } = require('../library-reader');
 
 const stations = (n, start = 0) => Array.from({ length: n }, (_, i) => ({ stationId: 'station-' + (start + i) }));
 const entry = (id, stationId, extra) => ({ stationId, musicId: 'S' + id, feedbackId: 'private-' + id,
@@ -319,4 +319,113 @@ test('per-list page caps and the total request budget leave oversized imports in
     assert.equal(calls.filter(c => c.data.stationId === 'station-0').length, 100);
     assert.equal(stationIds, undefined);
     assert.deepEqual(ratings, {});
+});
+
+const target = { listenerId: 'user', stationId: '12', recordingId: 'TR:7', positive: false, delayMs: 0 };
+
+test('targeted lookup reads only the chosen station and sign, preserving the exact feedback ID', async () => {
+    for (const [positive, feedbackId] of [[true, 741], [false, '9007199254740993']]) {
+        const calls = [];
+        const api = { request(path, data, options) {
+            calls.push({ path, data, options });
+            return { stationId: 12, positive, startIndex: data.startIndex, total: 101, listenerId: 'user',
+                feedback: data.startIndex ? [entry(7, '12', { isPositive: positive, feedbackId })]
+                    : Array.from({ length: 100 }, (_, i) => entry(i + 20, 12, { songTitle: 'Song 7' })) };
+        } };
+        assert.deepEqual(await lookupFeedback(api, { ...target, positive }), { feedbackId });
+        assert.deepEqual(calls.map(c => c.data), [0, 100].map(startIndex =>
+            ({ stationId: '12', positive, startIndex, pageSize: 100 })));
+        assert.ok(calls.every(c => c.path === '/v1/station/getStationFeedback' &&
+            c.options.background && c.options.signal && c.options.isCurrent()));
+    }
+});
+
+test('a destructive action cannot use a partial or ambiguous lookup, including a later page', async () => {
+    for (const [second, reason] of [
+        [{ total: 2, feedback: [entry(7, 12, { feedbackId: 'different' })] }, 'ambiguous'],
+        [{ total: 2, feedback: [entry(8, 12, { feedbackId: 'private-7' })] }, 'incomplete'],
+        [{ total: 1, feedback: [] }, 'incomplete'],
+        [{ total: 2, feedback: [] }, 'incomplete'],
+        [{ total: 2, startIndex: 0, feedback: [entry(8, 12)] }, 'incomplete'],
+        [{ total: 2, feedback: [entry(8, 12)], listenerId: 'other' }, 'listener changed'],
+        [{ total: 2, feedback: [entry(8, 12)], error: 'private' }, 'request failed']
+    ]) {
+        let pages = 0;
+        const result = await lookupFeedback({ request: () => ++pages === 1
+            ? { total: 2, feedback: [entry(7, 12)] } : second }, target);
+        assert.equal(pages, 2);
+        assert.deepEqual(result, { reason });
+    }
+    let pages = 0;
+    const api = { request: () => ({ total: 2000, feedback: [entry(++pages, 12)] }) };
+    assert.deepEqual(await lookupFeedback(api, target), { reason: 'incomplete' });
+    assert.equal(pages, 15);
+});
+
+test('a lookup rejects mismatched station, sign, recording, feedback and listener details', async () => {
+    for (const row of [entry(7, '13'), entry(7, 12, { positive: true }), entry(7, 12, { isPositive: true }),
+        entry(7, 12, { pandoraId: 'TR:8' }), entry(8, 12, { catalogId: 'TR:7' }),
+        entry(7, 12, { rating: 1 }), entry(7, 12, { songRating: '1' }),
+        ...[undefined, '', ' ', {}, 12.5, -1, Number.MAX_SAFE_INTEGER + 1].map(feedbackId => entry(7, 12, { feedbackId }))]) {
+        assert.deepEqual(await lookupFeedback({ request: () => ({ total: 1, feedback: [row] }) }, target), { reason: 'incomplete' });
+    }
+    for (const patch of [{ positive: true }, { isPositive: true }, { stationId: '13' }, { success: false }, { stat: 'fail' }]) {
+        const api = { request: () => ({ total: 1, feedback: [entry(7, 12)], ...patch }) };
+        assert.deepEqual(await lookupFeedback(api, target), { reason: 'incomplete' });
+    }
+    for (const reply of [empty, { total: 1, feedback: [entry(8, 12, { songTitle: 'Song 7' })] }]) {
+        assert.deepEqual(await lookupFeedback({ request: () => reply }, target), { reason: 'not found' });
+    }
+    assert.deepEqual(await lookupFeedback({ request: () => ({ total: 1,
+        feedback: [entry(7, 12, { listenerId: 'other' })] }) }, target), { reason: 'listener changed' });
+    let sent = 0;
+    for (const patch of [{ stationId: '' }, { recordingId: 'S7' }, { recordingId: ['TR:7'] }, { positive: 'false' }]) {
+        assert.deepEqual(await lookupFeedback({ request: () => sent++ }, { ...target, ...patch }), { reason: 'invalid' });
+    }
+    assert.equal(sent, 0);
+});
+
+test('a foreground removal lookup fails closed on cancellation, timeout and server refusal', async () => {
+    for (const [error, reason] of [[{ status: 401 }, 'sign-in required'], [{ status: 429 }, 'rate limited'],
+        [{ status: 429, errorString: 'STREAM_VIOLATION' }, 'stream conflict'], [{ errorCode: 1215 }, 'verification required'],
+        [{ status: 503 }, 'service error']]) {
+        let attempts = 0;
+        const api = { request() { attempts++; throw { ...error, message: 'private' }; } };
+        assert.deepEqual(await lookupFeedback(api, target), { reason });
+        assert.equal(attempts, 1);
+    }
+    for (const mode of ['timeout', 'sign-out', 'abort']) {
+        const controller = new AbortController();
+        let current = true;
+        const api = { async request() {
+            if (mode === 'timeout') await new Promise(resolve => setTimeout(resolve, 12));
+            if (mode === 'sign-out') current = false;
+            if (mode === 'abort') controller.abort();
+            return { total: 1, feedback: [entry(7, 12)] };
+        } };
+        const result = await lookupFeedback(api, { ...target, requestMs: 1,
+            isCurrent: () => current, signal: controller.signal });
+        assert.deepEqual(result, { reason: mode === 'timeout' ? 'timeout' : 'cancelled' });
+    }
+});
+
+test('an interactive lookup respects a concurrent sync cooldown without issuing another request', async () => {
+    const paused = Promise.withResolvers();
+    const controller = new AbortController();
+    let calls = 0;
+    const api = { request(path) {
+        if (path.endsWith('/getStations')) return firstStation();
+        calls++;
+        return { status: 429, retryAfterMs: 120000 };
+    } };
+    const syncing = readLibrary(api, { premium: false, delayMs: 1, signal: controller.signal,
+        onStations() {}, onStation() {}, progress: update => { if (update.retryInSeconds) paused.resolve(); } });
+    await paused.promise;
+    try {
+        assert.deepEqual(await lookupFeedback(api, { ...target, delayMs: 1 }), { reason: 'rate limited' });
+        assert.equal(calls, 1);
+    } finally {
+        controller.abort();
+    }
+    assert.deepEqual(await syncing, { complete: false, reason: 'cancelled' });
 });

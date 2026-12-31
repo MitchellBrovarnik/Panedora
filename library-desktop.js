@@ -114,6 +114,53 @@ window.DesktopLibrary = (() => {
         }
     }
 
+    function openArtist(artist) {
+        // Leave the picker mounted so incoming sync results still update it
+        // while the catalog is open. Search has its own query and Back target.
+        const list = root.parentElement;
+        const scroll = document.getElementById('main-scroll');
+        const top = scroll.scrollTop;
+        const offset = list.querySelector('.lv-artists').scrollTop;
+        const container = document.createElement('div');
+        container.id = 'library-artist';
+        list.style.display = 'none';
+        list.after(container);
+        scroll.scrollTop = 0;
+        function back() {
+            container.remove();
+            list.style.display = '';
+            const artists = list.querySelector('.lv-artists');
+            if (artists) artists.scrollTop = offset;
+            scroll.scrollTop = top;
+            list.querySelector('.lv-banner button')?.focus({ preventScroll: true });
+        }
+        void openCatalogArtist({ ...artist, type: 'artist' }, { container, back });
+    }
+
+    // Keep filters, pagination and artist details across page changes, even
+    // when fullscreen opens a separate Library. Refresh from the latest sync
+    // snapshot when the original controls are reattached.
+    function remember() {
+        if (!root?.isConnected) return;
+        const saved = { session, view, root, tab, filter: AppState.libraryFilter,
+            offset: root.querySelector('.lv-artists')?.scrollTop };
+        const content = document.createDocumentFragment();
+        content.append(...DOM.pageContent.children);
+        return () => {
+            if (session !== saved.session) return false;
+            settingsRequest++;
+            if (view !== saved.view) view?.destroy?.();
+            ({ view, root, tab } = saved);
+            AppState.libraryFilter = saved.filter;
+            DOM.pageContent.replaceChildren(content);
+            renderLibraryPage();
+            const artists = root.querySelector('.lv-artists');
+            if (artists && saved.offset) artists.scrollTop = saved.offset;
+            if (tab === 'mixes') void refreshMixes();
+            return true;
+        };
+    }
+
     function mount(element) {
         view?.destroy?.();
         root = element;
@@ -122,6 +169,7 @@ window.DesktopLibrary = (() => {
         tab = 'stations';
         view = window.PanedoraLibrary.mount(root, {
             selectTab, playMix,
+            removeRating: rating => window.api.library.removeRating(session, rating),
             clearFilter() {
                 AppState.libraryFilter = '';
                 document.getElementById('library-filter').value = '';
@@ -142,10 +190,7 @@ window.DesktopLibrary = (() => {
                     else showErrorToast('Could not add this song. Check your queue.');
                 }
             },
-            openArtist: artist => {
-                renderPage('search');
-                void openCatalogArtist({ ...artist, type: 'artist' });
-            },
+            openArtist,
             openAlbum: album => play(album, 'album')
         });
     }
@@ -164,5 +209,5 @@ window.DesktopLibrary = (() => {
         return stations;
     }
 
-    return { login, receive, mount, render, bindSettings, refreshMixes };
+    return { login, receive, mount, render, remember, bindSettings, refreshMixes };
 })();

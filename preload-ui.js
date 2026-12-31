@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('api', {
     library: {
         sync: session => ipcRenderer.invoke('LIBRARY:SYNC', session),
         cancel: session => ipcRenderer.invoke('LIBRARY:CANCEL', session),
+        removeRating: (session, rating) => ipcRenderer.invoke('LIBRARY:REMOVE_RATING', session, rating),
         onUpdate: callback => {
             const handler = (_event, update) => callback(update);
             ipcRenderer.on('UI:LIBRARY', handler);

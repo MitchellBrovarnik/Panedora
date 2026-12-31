@@ -10,6 +10,7 @@
     const paths = {
         play: 'M6 4v16l14-8Z',
         add: 'M5 12h14M12 5v14',
+        undo: 'M9 4 3 10l6 6M3 10h11a6 6 0 0 1 6 6v3',
         edit: 'M15 5l4 4M4 16l13-13a2 2 0 0 1 3 3L7 19l-4 1z',
         shuffle: 'M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c6 0 8-12 14-12h2m-3-3 3 3-3 3',
         note: 'M9 17V6l11-3v11M9 10l11-3M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M20 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
@@ -162,6 +163,7 @@
         grid?.setAttribute('aria-labelledby', 'library-tab-stations');
 
         let data, query, stations, rating = 'liked', station = '', layout = 'grid', bothOnly = false;
+        let removal;
         let pages;
         const selected = {};
         const sort = { songs: 'recent', playlists: 'recent' };
@@ -317,6 +319,83 @@
             return source;
         }
 
+        function closeRemoval() {
+            if (!removal) return;
+            const dialog = removal;
+            removal = null;
+            if (dialog.open) dialog.close();
+            dialog.remove();
+        }
+
+        // Confirm a single station rating. Keep the dialog outside the list so
+        // that incoming sync batches cannot change the selection or reset a save.
+        function confirmRemoval(song, direction, label) {
+            if (removal || !panel.isConnected || data.tab !== 'liked' || direction !== rating) return;
+            const ids = station ? [station] : song.stationIds;
+            const name = id => stations.get(String(id))?.name || 'Unavailable station';
+            const dialog = element('dialog', 'stream-dialog lv-remove-dialog');
+            removal = dialog;
+            const heading = element('h2', '', label + '?');
+            const track = element('div', 'lv-track', art(song), element('div', '',
+                element('strong', '', title(song)), element('small', '', song.artist || '')));
+            const copy = element('div', 'stream-dialog-copy', track);
+            copy.id = 'lv-remove-copy';
+            let select;
+            if (ids.length === 1) {
+                copy.append(element('p', '', 'Your rating on ', element('strong', '', name(ids[0])),
+                    ' will be removed from Pandora and Panedora.'));
+            } else {
+                copy.append(element('p', '', 'Choose which station to update in Pandora and Panedora. Other stations keep their ratings.'));
+                select = picker('Station to update', [['', 'Choose a station'], ...ids.map(id => [id, name(id)])],
+                    '', () => { confirm.disabled = !select.value; status.textContent = ''; });
+                copy.append(select);
+            }
+            const status = element('p', 'stream-dialog-status');
+            status.setAttribute('role', 'status');
+            copy.append(status);
+            function dismiss() {
+                if (removal !== dialog) return;
+                closeRemoval();
+                // The original trigger may have been replaced or removed during sync.
+                const row = [...panel.querySelectorAll('.lv-row')].find(item => item.dataset.id === song.id);
+                (row?.querySelector('.lv-remove') || panel.querySelector('[aria-pressed=true]'))?.focus({ preventScroll: true });
+            }
+            const cancel = button('Cancel', dismiss, 'stream-dialog-secondary', 'Cancel');
+            const confirm = button(label, async () => {
+                if (removal !== dialog || !dialog.isConnected || !dialog.open || confirm.disabled) return;
+                const stationId = select ? select.value : ids[0];
+                if (!data.library[direction]?.some(row => row.id === song.id && row.stationIds?.includes(stationId))) {
+                    status.textContent = 'This rating changed. Close this window and check the updated list.';
+                    confirm.disabled = true;
+                    return;
+                }
+                cancel.disabled = confirm.disabled = true;
+                if (select) select.disabled = true;
+                status.textContent = 'Removing rating…';
+                let result;
+                try {
+                    result = await handlers.removeRating({ stationId, recordingId: song.id, positive: direction === 'liked' });
+                } catch {
+                    // Only surface the safe message returned by the main process.
+                }
+                if (removal !== dialog) return;
+                if (result?.success) return dismiss();
+                status.textContent = result?.error || 'Could not remove your rating. Try again.';
+                cancel.disabled = confirm.disabled = false;
+                if (select) select.disabled = false;
+                cancel.focus();
+            }, 'stream-dialog-primary', label);
+            confirm.disabled = !!select;
+            dialog.setAttribute('aria-label', label + '?');
+            dialog.setAttribute('aria-describedby', copy.id);
+            dialog.append(heading, copy, element('div', 'stream-dialog-actions', cancel, confirm));
+            dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
+            dialog.onclose = dismiss;
+            root.append(dialog);
+            dialog.showModal();
+            (select || cancel).focus();
+        }
+
         function songList(items, mode = 'compact') {
             const list = element('div', 'lv-songs lv-' + mode);
             if (mode !== 'compact') {
@@ -348,6 +427,16 @@
                     queue.title = 'Add to queue';
                     row.append(queue);
                 }
+                if (mode === 'feedback') {
+                    const direction = rating;
+                    const label = direction === 'liked' ? 'Remove like' : 'Remove dislike';
+                    const remove = button(label + ' for ' + name, () => confirmRemoval(song, direction, label),
+                        'lv-remove', icon('undo'), element('span', '', label));
+                    remove.title = label;
+                    remove.setAttribute('aria-haspopup', 'dialog');
+                    remove.disabled = !song.stationIds?.length;
+                    row.append(remove);
+                }
                 return row;
             });
             return list;
@@ -361,6 +450,9 @@
             const both = new Set(liked.filter(item => down.has(item.id)).map(item => item.id));
             if (!both.size) bothOnly = false;
             const ids = new Set([...liked, ...disliked].flatMap(item => item.stationIds || []));
+            // Don't jump to all stations when the listener removes the last
+            // rating matching a station they explicitly filtered by.
+            if (station && stations.has(station)) ids.add(station);
             if (!ids.has(station)) station = '';
             const names = [...ids].map(id => [id, stations.get(String(id))?.name || 'Unavailable station'])
                 .sort((a, b) => collator.compare(a[1], b[1]));
@@ -521,6 +613,7 @@
             if (statusLine.textContent !== message) statusLine.textContent = message;
             // Status ticks during a long import must not churn list DOM, focus or artwork.
             const tab = active.dataset.tab;
+            if (tab !== 'liked') closeRemoval();
             const refresh = previous?.tab === tab && previous.premium === premium && previous.query === next.query;
             if (refresh && previous.library === next.library && previous.stations === next.stations &&
                 previous.mixes === next.mixes && previous.status.running === status.running &&
@@ -531,7 +624,7 @@
             render(refresh);
         }
 
-        return { update, selectMix };
+        return { update, selectMix, destroy: closeRemoval };
     }
 
     window.PanedoraLibrary = { mount };

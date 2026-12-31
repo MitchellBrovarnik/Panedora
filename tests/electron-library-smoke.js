@@ -22,6 +22,7 @@ async function until(check, description) {
 
 app.whenReady().then(async () => {
     let feedback = 0, saved = 0;
+    const deletes = [];
     const replies = { AR: 'Test Artist', AL: 'Test Album', TR: 'Collected Song', PL: 'Saved Playlist' };
     session.defaultSession.protocol.handle('https', async request => {
         const route = new URL(request.url).pathname;
@@ -43,7 +44,11 @@ app.whenReady().then(async () => {
             case '/api/v1/station/getStationFeedback':
                 feedback++;
                 return json({ total: 1, feedback: [{ stationId: '123', songTitle: body.positive ? 'Liked Song' : 'Disliked Song',
+                    feedbackId: body.positive ? 'fixture-like' : 'fixture-dislike',
                     artistName: 'Test Artist', musicId: body.positive ? 'S1' : 'S2', trackLength: 123 }] });
+            case '/api/v1/station/deleteFeedback':
+                deletes.push(body);
+                return deletes.length === 1 ? new Response('', { status: 503 }) : json({});
             default:
                 return new Response('', { status: 404 });
         }
@@ -91,6 +96,25 @@ app.whenReady().then(async () => {
     await tab('liked');
     await run("document.querySelector('.lv-queue').click()");
     await until(() => run("AppState.playerState.queue?.[1]?.id === 'TR:1'"), 'queued liked song');
+    const disliked = () => run(`[...document.querySelectorAll('.lv-toolbar button')]
+        .find(button => button.textContent.startsWith('Disliked')).click()`);
+    const confirm = () => run("document.querySelector('.lv-remove-dialog .stream-dialog-primary').click()");
+    const openRemoval = () => run("document.querySelector('.lv-remove').click()");
+    const closed = () => run("!document.querySelector('.lv-remove-dialog')");
+    await disliked();
+    await openRemoval();
+    assert.match(await run("document.querySelector('.lv-remove-dialog').textContent"), /Test Radio/);
+    await run("document.querySelector('.lv-remove-dialog .stream-dialog-secondary').click()");
+    assert.equal(deletes.length, 0);
+    await openRemoval();
+    await confirm();
+    await until(() => run("document.querySelector('.lv-remove-dialog .stream-dialog-status')?.textContent.includes('Could not remove')"), 'failed removal');
+    assert.match(await contents(), /Disliked Song/);
+    await confirm();
+    await until(closed, 'remove dislike');
+    assert.deepEqual(deletes, [{ feedbackId: 'fixture-dislike' }, { feedbackId: 'fixture-dislike' }]);
+    assert.doesNotMatch(await contents(), /Disliked Song/);
+    assert.equal(await run("AppState.playerState.queue.length"), 2);
     await tab('stations');
     assert.equal(await run("document.getElementById('library-cards').hidden"), false);
     await run('window.api.auth.logout()');
@@ -100,11 +124,18 @@ app.whenReady().then(async () => {
     await tab('liked');
     await until(async () => (await contents()).includes('Liked Song'), 'library from disk');
     assert.equal(saved, 4, 'signing in again should not repeat the import');
+    assert.match(await contents(), /Disliked 0/);
+    await openRemoval();
+    await confirm();
+    await until(closed, 'remove like');
+    assert.equal(deletes.length, 3);
+    assert.deepEqual(deletes[2], { feedbackId: 'fixture-like' });
+    assert.doesNotMatch(await contents(), /Liked Song/);
     await run("renderPage('settings'); document.getElementById('library-sync').click()");
     await until(() => saved > 4, 'manual sync');
     await run("document.getElementById('library-sync').click()");
     await until(() => run("document.getElementById('library-sync-status').textContent.includes('cancelled')"), 'cancellation');
-    assert.equal(feedback, 2);
+    assert.equal(feedback, 5, 'each removal resolves only its own station and sign');
     console.log('Library smoke passed with local fixtures.');
 }).then(() => finish(0), error => { console.error(error); finish(1); });
 

@@ -257,7 +257,7 @@ window.RadioHome = (() => {
         };
         home.querySelector('.radio-all').onclick = () => {
             AppState.libraryFilter = '';
-            renderPage('library');
+            renderPage('library', { page: 'library', top: 0 });
         };
         home.querySelector('.radio-more').onclick = () => renderPage('nowplaying');
         home.querySelector('.radio-edit').onclick = () => editLocalMix();

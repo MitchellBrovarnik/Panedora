@@ -1,7 +1,7 @@
 // One instance per signed-in desktop session. Only the main process can
 // choose an account, contact Pandora, or commit imported records to disk.
 const { LibraryStore } = require('./library-store');
-const { readLibrary } = require('./library-reader');
+const { readLibrary, lookupFeedback } = require('./library-reader');
 
 const errors = {
     'rate limited': 'Pandora asked us to wait. Try syncing later.',
@@ -113,6 +113,46 @@ class LibrarySync {
         this.send(true);
     }
 
+    // Only the station, recording and sign come from the UI. Resolve the
+    // current deletion ID on Pandora, never from a renderer or disk snapshot.
+    // The player commits successful edits through rate(), just like History.
+    async deleteRemoteRating(stationId, recordingId, positive) {
+        const stale = { success: false, error: 'Could not verify this rating on Pandora. Sync your library and try again.' };
+        const failed = { success: false, error: 'Could not remove the rating on Pandora. Please try again.' };
+        if (this.removal) return { success: false, error: 'Another removal is still in progress.' };
+        const sameAccount = () => !this.closed && !this.status.loading && !this.status.unavailable &&
+            this.api.isAuthenticated() && this.api.hasPremiumAccess() === this.premium;
+        const isCurrent = () => sameAccount() && this.store.hasRating(stationId, recordingId, positive);
+        if (!isCurrent()) return stale;
+        this.removal = new AbortController();
+        const { signal } = this.removal;
+        try {
+            const result = await lookupFeedback(this.api, { stationId, recordingId, positive,
+                listenerId: this.listenerId, isCurrent, signal });
+            if (result.feedbackId == null || !isCurrent()) {
+                if (result.reason === 'rate limited') return { success: false, error: 'Pandora asked us to wait. Try again later.' };
+                if (result.reason === 'listener changed') return { success: false, error: errors[result.reason] };
+                return stale;
+            }
+            // Recheck the rating just before dispatch. After that a sync can
+            // see the deletion before Pandora's reply reaches the player.
+            const reply = await this.api.deleteFeedback(result.feedbackId, {
+                background: true, signal, isCurrent: sameAccount,
+                beforeRequest: () => { if (!isCurrent()) throw new Error('Rating changed'); }
+            });
+            if (reply?.success !== true || !sameAccount()) return failed;
+            if (this.store.hasRating(stationId, recordingId, !positive)) {
+                this.send(true);
+                return { success: true, replacement: !positive };
+            }
+            return { success: true };
+        } catch {
+            return failed;
+        } finally {
+            this.removal = null;
+        }
+    }
+
     rate(stationId, track, positive) {
         if (this.closed || !stationId || !track.id) return;
         this.store.rate(String(stationId), track, positive);
@@ -127,6 +167,7 @@ class LibrarySync {
 
     close() {
         this.closed = true;
+        this.removal?.abort();
         this.cancel();
         return this.store.close();
     }
