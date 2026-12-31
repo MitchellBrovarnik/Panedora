@@ -3166,7 +3166,7 @@ test('a stale login queue snapshot never undoes an edit received from the player
     node('queue-button').click();
     assert.match(choose('#song-queue ol').textContent, /New song/);
 });
-function settingsPage(t, { premium = true, tray, afterPlayback } = {}) {
+function settingsPage(t, { premium = true, tray, afterPlayback, diagnostics } = {}) {
     const s = setup(t, { keyboard: true });
     const { events, window, ui, node } = s;
     const { document, api } = window;
@@ -3185,6 +3185,7 @@ function settingsPage(t, { premium = true, tray, afterPlayback } = {}) {
         afterPlayback: afterPlayback || (async value => premium ? (state.after = value ?? state.after) : null)
     };
     api.tray = tray;
+    api.diagnostics = diagnostics;
     api.notifications = { setEnabled: async value => (state.alerts = value) };
     window.visualizer = { stop() {}, setEqualizer() {}, setNormalizationEnabled() {} };
     window.Element.prototype.getAnimations = () => [];
@@ -3200,6 +3201,118 @@ function settingsPage(t, { premium = true, tray, afterPlayback } = {}) {
     }
     return { ...s, state, choose, category, visible, type, reset };
 }
+
+test('Support only checks library availability on request, previews the report and copies it explicitly', async t => {
+    const replies = [], clipboard = [];
+    const { window, node, type, visible } = settingsPage(t, { premium: false, diagnostics: {
+        checkLibrary(progress) {
+            const reply = Promise.withResolvers();
+            replies.push({ ...reply, progress });
+            return reply.promise;
+        },
+        cancelLibrary: () => assert.fail('no pending check')
+    } });
+    window.navigator.clipboard = { writeText: async text => { clipboard.push(text); } };
+    type('library');
+    assert.deepEqual(visible(), ['settings-support']);
+    node('check-library-availability').click();
+    assert.ok(node('library-check-dialog').open);
+    const report = node('library-check-report');
+    assert.ok(report.readOnly && report.hidden);
+    assert.equal(replies.length, 0);
+    node('library-check-run').click();
+    node('library-check-run').click();
+    assert.equal(replies.length, 1);
+    replies[0].progress({ stage: 'Checking albums', requests: 2 });
+    assert.equal(node('library-check-status').textContent, 'Checking albums · 2 requests');
+    replies[0].resolve({ text: '{"available":true}' });
+    await tick();
+    assert.equal(report.value, '{"available":true}');
+    assert.equal(report.hidden, false);
+    assert.equal(report.selectionEnd, 0);
+    assert.deepEqual(clipboard, []);
+    node('library-check-copy').click();
+    await tick();
+    assert.deepEqual(clipboard, [report.value]);
+    assert.match(node('library-check-status').textContent, /copied/);
+    window.navigator.clipboard.writeText = async () => { throw Error('access denied'); };
+    node('library-check-copy').click();
+    await tick();
+    assert.equal(report.selectionStart, 0);
+    assert.equal(report.selectionEnd, report.value.length);
+    assert.match(node('library-check-status').textContent, /keyboard/);
+    node('library-check-run').click();
+    assert.ok(report.hidden && node('library-check-copy').hidden);
+    assert.equal(report.value, '');
+    replies[0].progress({ stage: 'Stale', requests: 9 });
+    assert.doesNotMatch(node('library-check-status').textContent, /Stale/);
+    replies[1].reject(Error('private exception'));
+    await tick();
+    assert.match(node('library-check-status').textContent, /^Could not check/);
+    assert.doesNotMatch(node('library-check-dialog').textContent, /private exception/);
+    node('library-check-run').click();
+    replies[2].resolve({ error: 'Please sign in again.' });
+    await tick();
+    assert.equal(node('library-check-status').textContent, 'Please sign in again.');
+    assert.ok(report.hidden && node('library-check-copy').hidden);
+    node('library-check-run').click();
+    replies[3].resolve({ text: 'New report' });
+    await tick();
+    assert.equal(report.value, 'New report');
+    assert.equal(report.selectionEnd, 0);
+    node('library-check-close').click();
+    assert.equal(report.value, '');
+    assert.equal(node('library-check-dialog'), null);
+});
+
+test('cancel, Escape, mini mode and account changes retire library checks and ignore late replies', async t => {
+    const checks = [];
+    let cancelled = 0;
+    const { window, node, events, ui } = settingsPage(t, { diagnostics: {
+        checkLibrary(progress) {
+            const reply = Promise.withResolvers();
+            checks.push({ ...reply, progress });
+            return reply.promise;
+        },
+        cancelLibrary: async () => { cancelled++; }
+    } });
+    for (const action of ['cancel', 'escape', 'mini', 'logout']) {
+        node('check-library-availability').click();
+        node('library-check-run').click();
+        assert.equal(node('library-check-cancel').hidden, false);
+        if (action === 'cancel') node('library-check-cancel').click();
+        if (action === 'escape') node('library-check-dialog').dispatchEvent(new window.Event('cancel', { cancelable: true }));
+        if (action === 'mini') {
+            events.MiniMode({ isMini: true });
+            events.MiniMode({ isMini: false });
+        }
+        if (action === 'logout') {
+            events.LoginStatus({ isLoggedIn: false });
+            events.LoginStatus({ isLoggedIn: true, premium: true, historyKey: 'next' });
+            ui.render('settings');
+        }
+        assert.equal(node('library-check-dialog'), null, action);
+        assert.equal(cancelled, checks.length, action);
+    }
+    node('check-library-availability').click();
+    for (const check of checks) {
+        check.progress({ stage: 'Stale', requests: 1 });
+        check.resolve({ text: 'Previous user' });
+    }
+    await tick();
+    assert.equal(node('library-check-status').textContent, '');
+    assert.equal(node('library-check-report').value, '');
+    assert.equal(node('library-check-copy').hidden, true);
+    node('library-check-run').click();
+    checks.at(-1).resolve({ text: 'Current user' });
+    await tick();
+    const report = node('library-check-report');
+    assert.equal(report.value, 'Current user');
+    events.LoginStatus({ isLoggedIn: false });
+    assert.equal(node('library-check-dialog'), null);
+    assert.equal(report.value, '');
+    assert.equal(cancelled, 4);
+});
 
 test('tray switches wait for Windows, show the failed setting and keep local options usable', async t => {
     const save = Promise.withResolvers();
@@ -3251,6 +3364,7 @@ test('Settings filters live controls across categories, clears with Escape and s
         ['appearance', 'general', 'playback', 'shortcuts', 'accessibility', 'integrations', 'support']);
     assert.deepEqual(visible(), ['settings-appearance']);
     assert.match(node('settings-support').textContent, /Version 2\.0\.0/);
+    assert.equal(node('check-library-availability'), null);
     assert.equal(choose('#settings-support .settings-reset'), null);
     const key = (element, key) => element.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true }));
     key(category('appearance'), 'ArrowDown');

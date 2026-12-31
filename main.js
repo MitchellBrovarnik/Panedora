@@ -33,6 +33,7 @@ const { UpdateChecker, DOWNLOAD_URL, parseVersion } = require('./update-checker'
 const { DiscordPresence } = require('./discord-presence');
 const { SongNotifications, canShowSongNotification } = require('./song-notifications');
 const { Diagnostics, ShuffleModeTrace } = require('./diagnostics');
+const { checkLibrary, libraryAccess } = require('./library-diagnostics');
 const discordConfig = require('./discord-config.json');
 
 let uiWindow = null;
@@ -45,6 +46,8 @@ let discordPresence = null;
 let songNotifications = null;
 let keyboardShortcuts = null;
 let diagnostics = null;
+let librarySession = null;
+let libraryCheck = null;
 
 const APPEARANCE_STATUSES = new Set(['saved', 'missing', 'invalid', 'unavailable']);
 const RENDERER_EXIT_REASONS = new Set(['clean-exit', 'abnormal-exit', 'killed', 'crashed', 'oom', 'launch-failed', 'integrity-failure']);
@@ -193,6 +196,7 @@ function createUIWindow() {
     }
 
     uiWindow.on('closed', () => {
+        cancelLibraryCheck();
         keyboardShortcuts?.dispose();
         keyboardShortcuts = null;
         isMiniPlayer = false;
@@ -212,6 +216,7 @@ function createUIWindow() {
     });
     for (const event of ['did-start-loading', 'render-process-gone']) {
         uiWindow.webContents.on(event, () => {
+            cancelLibraryCheck();
             keyboardShortcuts?.record(null);
             cancelStreamPrompt();
             discordPresence?.invalidatePlayback();
@@ -405,6 +410,8 @@ function resetShuffleHistory() {
 }
 
 function sendLoginStatus(isLoggedIn, account) {
+    cancelLibraryCheck();
+    if (!isLoggedIn) librarySession = null;
     signedOut = !isLoggedIn;
     pendingReplay = null;
     cancelMixPreparation();
@@ -936,9 +943,12 @@ async function pausePlayer(position) {
 // ============================================================================
 
 async function login(username, password) {
+    cancelLibraryCheck();
+    librarySession = null;
     const result = await api.login(username, password);
 
     if (result.success) {
+        librarySession = libraryAccess(result, api.hasPremiumAccess?.());
         sendLoginStatus(true, username);
         await loadStations();
     }
@@ -965,7 +975,13 @@ async function restoreSavedSession({ refreshSession = false, isCurrent = () => t
     console.log('[Main] Attempting sign-in with saved credentials...');
     if (refreshSession) {
         // Keep the player mounted during a silent session renewal.
-        return api.login(creds.email, creds.password, { refreshSession, isCurrent });
+        cancelLibraryCheck();
+        librarySession = null;
+        const result = await api.login(creds.email, creds.password, { refreshSession, isCurrent });
+        if (result.success && account === accountRevision && isCurrent()) {
+            librarySession = libraryAccess(result, api.hasPremiumAccess?.());
+        }
+        return result;
     }
     const result = await login(creds.email, creds.password);
     if (!result.success) {
@@ -2546,6 +2562,38 @@ function isAppRenderer(event) {
         (!event.senderFrame || event.senderFrame === uiWindow.webContents.mainFrame);
 }
 
+function cancelLibraryCheck() {
+    if (!libraryCheck) return false;
+    libraryCheck.abort();
+    libraryCheck = null;
+    return true;
+}
+
+ipcMain.handle('DIAGNOSTICS:CANCEL_LIBRARY', event => isAppRenderer(event) && cancelLibraryCheck());
+ipcMain.handle('DIAGNOSTICS:CHECK_LIBRARY', async event => {
+    if (!isAppRenderer(event) || playbackBlocked() || !librarySession || !api.isAuthenticated()) return null;
+    if (libraryCheck) return { error: 'A library check is already running.' };
+    const access = librarySession;
+    const controller = new AbortController();
+    const isCurrent = () => libraryCheck === controller && access === librarySession && !playbackBlocked() &&
+        isAppRenderer(event) && api.isAuthenticated() && (access.plan === 'Premium') === api.hasPremiumAccess();
+    libraryCheck = controller;
+    try {
+        const report = await checkLibrary(api, {
+            access, isCurrent, signal: controller.signal, isShuffleStation,
+            mixes: config.getLocalMix?.(),
+            currentId: currentStation?.stationId, recent: songHistory.map(item => item.feedbackId),
+            currentTrack: SmartShuffle.recordingId(currentPlaylist[currentTrackIndex]),
+            progress: data => { if (isCurrent()) sendToUI('UI:LIBRARY_PROGRESS', data); }
+        });
+        return isCurrent() ? { text: JSON.stringify(report, null, 2) } : null;
+    } catch {
+        return isCurrent() ? { error: 'Could not check your library. Please try again.' } : null;
+    } finally {
+        if (libraryCheck === controller) libraryCheck = null;
+    }
+});
+
 ipcMain.handle('DIAGNOSTICS:REPORT', event => isAppRenderer(event) ? diagnostics?.report(shuffleTrace?.report()) : null);
 ipcMain.handle('DIAGNOSTICS:STARTUP_NOTICE', event =>
     isAppRenderer(event) && diagnostics?.takeStartupNotice() === true);
@@ -2745,6 +2793,8 @@ ipcMain.handle('AUTH:LOGOUT', () =>
     pendingLogout ??= logout().finally(() => { pendingLogout = null; }));
 
 async function logout() {
+    cancelLibraryCheck();
+    librarySession = null;
     cancelMixPreparation();
     resetShuffleHistory();
     accountRevision++;

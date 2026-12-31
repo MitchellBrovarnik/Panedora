@@ -3012,6 +3012,100 @@ function initDiagnostics() {
     });
 }
 
+// Keep this opt-in report separate from the regular diagnostic log. A new
+// dialog owns each visit so a late response cannot fill a later account's view.
+let dismissLibraryCheck;
+function openLibraryCheck() {
+    if (dismissLibraryCheck || !AppState.isLoggedIn || document.body.classList.contains('mini-mode')) return;
+    const api = window.api.diagnostics;
+    const dialog = document.createElement('dialog');
+    dialog.id = 'library-check-dialog';
+    dialog.className = 'stream-dialog diagnostics-dialog';
+    dialog.setAttribute('aria-labelledby', 'library-check-title');
+    dialog.setAttribute('aria-describedby', 'library-check-description library-check-privacy');
+    dialog.innerHTML = `
+        <div class="stream-dialog-copy">
+            <h2 id="library-check-title">Check library availability</h2>
+            <p id="library-check-description">Check ratings on up to eight stations and look up “Katy Perry” in Pandora search. Premium also checks the current song, if available. This won’t start playback or change your library.</p>
+            <p id="library-check-privacy">The report shows availability, counts and technical details without names or account IDs. Nothing is shared automatically.</p>
+            <textarea id="library-check-report" aria-label="Library availability report" rows="12" readonly spellcheck="false" hidden></textarea>
+            <p class="stream-dialog-status" id="library-check-status" role="status"></p>
+        </div>
+        <div class="stream-dialog-actions">
+            <button class="stream-dialog-secondary" id="library-check-close" autofocus>Close</button>
+            <button class="stream-dialog-secondary" id="library-check-cancel" hidden>Cancel check</button>
+            <button class="stream-dialog-primary" id="library-check-run">Run check</button>
+            <button class="stream-dialog-primary" id="library-check-copy" hidden>Copy report</button>
+        </div>`;
+    const field = key => dialog.querySelector('#library-check-' + key);
+    const run = field('run'), copy = field('copy'), close = field('close'), cancel = field('cancel');
+    const report = field('report'), status = field('status');
+    let pending;
+    function dismiss() {
+        if (dismissLibraryCheck !== dismiss) return;
+        dismissLibraryCheck = null;
+        if (pending) void api.cancelLibrary().catch(() => {});
+        pending = null;
+        report.value = '';
+        if (dialog.open) dialog.close();
+        dialog.remove();
+    }
+    dismissLibraryCheck = dismiss;
+    dialog.oncancel = event => { event.preventDefault(); dismiss(); };
+    dialog.onclose = cancel.onclick = close.onclick = dismiss;
+    run.onclick = async () => {
+        if (!dialog.open || pending) return;
+        const progress = ({ stage, requests }) => {
+            if (pending === progress && dialog.open) {
+                status.textContent = `${stage} · ${requests} ${requests === 1 ? 'request' : 'requests'}`;
+            }
+        };
+        pending = progress;
+        report.value = '';
+        report.hidden = copy.hidden = run.hidden = close.hidden = true;
+        cancel.hidden = false;
+        cancel.focus();
+        status.textContent = 'Checking library availability…';
+        let result;
+        try { result = await api.checkLibrary(progress); }
+        catch { /* Keep raw transport errors out of the report. */ }
+        if (!dialog.open || pending !== progress) return;
+        pending = null;
+        cancel.hidden = true;
+        run.hidden = close.hidden = false;
+        run.textContent = 'Run again';
+        report.value = result?.text || '';
+        run.className = report.value ? 'stream-dialog-secondary' : 'stream-dialog-primary';
+        if (report.value) {
+            copy.hidden = report.hidden = false;
+            status.textContent = 'Report ready. Review it before sharing.';
+            report.setSelectionRange(0, 0);
+            report.focus();
+            report.scrollTop = 0;
+        } else {
+            status.textContent = result?.error || 'Could not check your library. Please try again.';
+            run.focus();
+        }
+    };
+    copy.onclick = async () => {
+        if (!dialog.open || !report.value) return;
+        run.disabled = copy.disabled = true;
+        try {
+            await navigator.clipboard.writeText(report.value);
+            if (dialog.open) status.textContent = 'Report copied.';
+        } catch {
+            if (!dialog.open) return;
+            report.focus();
+            report.select();
+            status.textContent = 'Copy the selected text with your keyboard.';
+        } finally {
+            run.disabled = copy.disabled = false;
+        }
+    };
+    document.body.append(dialog);
+    dialog.showModal();
+}
+
 // A reset must read the saved values, including changes still crossing IPC.
 const pendingSettings = { general: new Set(), playback: new Set(), integrations: new Set() };
 function trackSettingSave(category, save) {
@@ -3508,12 +3602,19 @@ function renderSettingsPage({ preview = false } = {}) {
                     <p class="setting-help">Review recent app activity before sharing a log in a GitHub issue.</p>
                 </div>
                 <button class="shortcut-button" id="submit-diagnostic-log">Submit diagnostic log</button>
+            </div>` : ''}
+            ${api.diagnostics?.checkLibrary && api.diagnostics.cancelLibrary ? `<div class="setting-row" data-setting="diagnostics report thumbs liked playlists albums artists collection">
+                <div><span class="setting-label">Library availability</span>
+                    <p class="setting-help">See which library details Pandora provides for your subscription.</p>
+                </div>
+                <button class="shortcut-button" id="check-library-availability" aria-haspopup="dialog">Check library availability</button>
             </div>` : ''}`
     };
     DOM.pageContent.innerHTML = settingsLayout(panels, preview);
     const filter = bindSettingsNavigation();
     const resetAppearance = bindAppearanceSettings(filter);
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
+    document.getElementById('check-library-availability')?.addEventListener('click', openLibraryCheck);
     const colorblind = document.getElementById('colorblind-mode');
     colorblind.onchange = () => applyColorblindMode(colorblind.value);
     if (preview) return;
@@ -6172,6 +6273,7 @@ function initAPIListeners() {
     const profileMessage = warning?.querySelector?.('p');
     const loginWarning = profileMessage?.textContent;
     window.api.onLoginStatus((status) => {
+        dismissLibraryCheck?.();
         dismissMixToast();
         mixRequest++;
         pendingMixSave = null;
@@ -6260,6 +6362,7 @@ function initAPIListeners() {
         updateFooterThumbVisibility();
         // Collapse volume slider by default in mini mode, reset when leaving
         if (data.isMini) {
+            dismissLibraryCheck?.();
             dismissMixToast();
             suspendWhatsNew({ pending: true });
             mixRequest++;

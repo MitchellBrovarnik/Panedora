@@ -18,6 +18,8 @@ const filesToCopy = [
     'discord-presence.js',
     'song-notifications.js',
     'diagnostics.js',
+    'library-diagnostics.js',
+    'library-catalog-check.js',
     'discord-config.json',
     'config.js',
     'preload-ui.js',

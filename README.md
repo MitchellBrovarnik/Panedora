@@ -203,6 +203,16 @@ To package the app locally, run `npm run build`. If the desktop interface change
 
 After an interrupted session, Panedora may offer **Review log** on the next launch. You can also open **Settings → Support → Submit diagnostic log**. Review the local report and choose **Copy log** to share it manually. Opening the report does not send it anywhere.
 
+### Check library availability on the diagnostic branch
+
+Quit every running copy of Panedora, including the tray app. In this branch, run `npm ci` and `npm start`. Sign in as usual and open **Settings → Support → Check library availability → Run check**. The check is optional and runs only on request.
+
+- To compare existing thumbs, first select a regular station where you know you have ratings. You can pause. The check prioritizes that station and samples up to eight stations in all, with up to two pages of 100 ratings in each direction per station. Compare the two `currentStation` summaries with Pandora. `reported` is Pandora's total when supplied and `accepted` counts usable sample rows. A song rated on several stations can appear more than once.
+- The check makes a fixed Pandora search for “Katy Perry”. Premium also checks catalog metadata for sample results, up to 20 previously liked recordings and the current song at the start of the check, when IDs are available. To compare saved status, run once with a song from a saved album and again with one from an unsaved album. No new ratings or saves are needed.
+- Review the report and choose **Copy report** to share it yourself. It includes the plan, counts, field availability and broad request outcomes. Names, account and content IDs, URLs, credentials, raw replies and error text stay out. Panedora keeps the report in memory separately from the normal diagnostic log. Closing clears the preview. Any copy you made stays on your clipboard.
+
+The check reads up to four station pages and makes up to 46 sequential requests with a one-minute time limit. Canceling or signing out discards the check. It never starts playback, downloads music or changes ratings, modes, playlists or shuffle progress. An empty `markers` object means the checked fields supplied no explicit booleans. A catalog match alone says nothing about whether an item was saved. This check cannot list a listener's saved music or playlists.
+
 ### Measure station preloading
 
 Station preloading works on a normal launch whenever **Preload next station** is on in the mix. For a timing report, fully quit Panedora, including the tray icon. From a desktop checkout with dependencies installed, run `npm start -- --preload-station-mode`. This flag only enables diagnostics.

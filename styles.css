@@ -2719,6 +2719,8 @@ body.mini-mode:not(.classic-mini) .volume-popover {
     background-color: var(--text-1);
 }
 .diagnostics-dialog .stream-dialog-actions { flex-wrap: wrap; }
+#library-check-dialog [hidden] { display: none; }
+#library-check-report { max-height: 40vh; user-select: text; cursor: text; }
 
 .station-remove-dialog { width: min(360px, calc(100vw - 32px)); padding: 18px; border-radius: 16px; }
 .station-remove-dialog h2 { padding-right: 22px; font-size: 18px; }

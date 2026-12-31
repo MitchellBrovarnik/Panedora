@@ -34,6 +34,16 @@ contextBridge.exposeInMainWorld('api', {
     init: () => ipcRenderer.invoke('APP:INIT'),
     diagnostics: {
         report: () => ipcRenderer.invoke('DIAGNOSTICS:REPORT'),
+        checkLibrary: async onProgress => {
+            const progress = (_event, data) => onProgress?.(data);
+            ipcRenderer.on('UI:LIBRARY_PROGRESS', progress);
+            try {
+                return await ipcRenderer.invoke('DIAGNOSTICS:CHECK_LIBRARY');
+            } finally {
+                ipcRenderer.removeListener('UI:LIBRARY_PROGRESS', progress);
+            }
+        },
+        cancelLibrary: () => ipcRenderer.invoke('DIAGNOSTICS:CANCEL_LIBRARY'),
         takeStartupNotice: () => ipcRenderer.invoke('DIAGNOSTICS:STARTUP_NOTICE'),
         openIssues: () => ipcRenderer.invoke('DIAGNOSTICS:OPEN_ISSUES'),
         reportAppearance: report => { void ipcRenderer.invoke('DIAGNOSTICS:APPEARANCE', report).catch(() => {}); }

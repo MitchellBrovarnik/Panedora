@@ -88,6 +88,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             if (name === './discord-presence') return require('../discord-presence');
             if (name === './song-notifications') return require('../song-notifications');
             if (name === './diagnostics') return require('../diagnostics');
+            if (name === './library-diagnostics') return require('../library-diagnostics');
             if (name === './discord-config.json') return require('../discord-config.json');
             if (name === './config') return config;
             if (name === './pandora-verification') return { PandoraVerification: class { cancel() {} } };
@@ -8156,4 +8157,50 @@ test('saved rounds honor a late natural end after Pause without starting audio b
     assert.equal(resumed.stationId, prepared.stationId);
     assert.notEqual(resumed.trackToken, prepared.trackToken);
     assert.equal(restarted.progress('Trip').completed, 1);
+});
+
+test('library checks are single-flight, restricted to the signed-in window and retired on cancel, account switch or logout', async () => {
+    const s = setup();
+    const sender = s.window.webContents;
+    const check = s.handlers.get('DIAGNOSTICS:CHECK_LIBRARY');
+    const cancel = s.handlers.get('DIAGNOSTICS:CANCEL_LIBRARY');
+    const start = () => check({ sender });
+    const login = username => s.handlers.get('AUTH:LOGIN')({ sender }, { username });
+    const pending = [];
+    s.api.login = async () => ({ success: true, config: { branding: 'PandoraPlus' } });
+    s.api.getStations = async () => [];
+    s.api.isAuthenticated = () => true;
+    s.api.hasPremiumAccess = () => false;
+    s.api.request = (path, data, { signal }) => {
+        const reply = Promise.withResolvers();
+        pending.push({ ...reply, signal });
+        return reply.promise;
+    };
+    assert.equal(await start(), null);
+    await login('first');
+    assert.equal(await check({ sender: {} }), null);
+    assert.equal(await check({ sender, senderFrame: {} }), null);
+    assert.equal(pending.length, 0);
+    const first = start();
+    assert.match((await start()).error, /already running/);
+    assert.equal(pending.length, 1);
+    assert.equal(cancel({ sender: {} }), false);
+    assert.equal(pending[0].signal.aborted, false);
+    assert.equal(cancel({ sender }), true);
+    const second = start();
+    pending[0].resolve({ stations: [] });
+    assert.equal(await first, null);
+    assert.equal(pending[1].signal.aborted, false);
+    await login('second');
+    assert.equal(pending[1].signal.aborted, true);
+    pending[1].reject(new Error('sensitive'));
+    assert.equal(await second, null);
+    const third = start();
+    await s.handlers.get('AUTH:LOGOUT')({ sender });
+    assert.equal(pending[2].signal.aborted, true);
+    pending[2].resolve({ stations: [] });
+    assert.equal(await third, null);
+    assert.equal(await start(), null);
+    assert.equal(pending.length, 3);
+    assert.equal(s.messages.filter(m => m.name === 'UI:LIBRARY_PROGRESS').length, 3);
 });
