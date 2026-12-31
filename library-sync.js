@@ -45,19 +45,20 @@ class LibrarySync {
             this.status = { running: false };
             this.publish({ status: this.status, library });
             if (!library.attempted) this.start();
+            else if (this.premium && this.store.interruptedEdit) this.start({ musicOnly: true });
         } catch {
             this.status = { running: false, error: 'Could not load your saved library. Try syncing again.' };
             this.send();
         }
     }
 
-    start() {
+    start({ musicOnly = false } = {}) {
         if (this.closed || this.status.loading || this.status.unavailable || this.controller || !this.api.isAuthenticated() ||
             this.api.hasPremiumAccess() !== this.premium) return false;
         this.controller = new AbortController();
         this.status = { running: true, stage: 'Starting sync' };
         this.send();
-        this.pending = this.run(this.controller);
+        this.pending = this.run(this.controller, musicOnly);
         return true;
     }
 
@@ -67,7 +68,7 @@ class LibrarySync {
         return true;
     }
 
-    async run(controller) {
+    async run(controller, musicOnly) {
         const signal = controller.signal;
         const isCurrent = () => !this.closed && !signal.aborted && this.controller === controller &&
             this.api.isAuthenticated() && this.api.hasPremiumAccess() === this.premium;
@@ -79,16 +80,16 @@ class LibrarySync {
             let stations = 0;
             if (isCurrent()) result = await this.read(this.api, {
                 premium: this.premium, listenerId: this.listenerId, isShuffleStation: this.isShuffleStation,
-                signal, isCurrent,
+                signal, isCurrent, musicOnly,
                 progress: data => {
                     if (!isCurrent()) return;
                     this.status = { running: true, ...data };
                     this.send();
                 },
                 onStations: ids => { if (isCurrent() && !this.store.prune(ids)) rejected = true; },
-                onCollection: (category, rows) => {
+                onCollection: (category, rows, version) => {
                     if (!isCurrent()) return;
-                    if (!this.store.collection(category, rows)) rejected = true;
+                    if (!this.store.collection(category, rows, version)) rejected = true;
                     this.send(true);
                 },
                 onStation: (id, rows) => {
@@ -104,7 +105,7 @@ class LibrarySync {
         if (this.closed) return;
         const complete = isCurrent() && !rejected && result?.complete === true;
         const reason = signal.aborted ? 'cancelled' : result?.reason;
-        this.store.finish(complete);
+        this.store.finish(complete, musicOnly);
         const saved = await this.store.flush().catch(() => false);
         this.controller = null;
         const error = !saved ? saveWarning : complete ? null :
@@ -123,7 +124,11 @@ class LibrarySync {
         this.collectionEdit = new AbortController();
         try {
             const result = await changeCollection(this.api, { id, collected, listenerId: this.listenerId,
-                signal: this.collectionEdit.signal, isCurrent });
+                signal: this.collectionEdit.signal, isCurrent,
+                onSongConfirmed: () => {
+                    if (isCurrent()) this.publish({ status: this.status, confirmedSong: { id, collected } });
+                }
+            });
             if (!isCurrent()) return failed;
             if (result.reason) return { success: false, error: errors[result.reason] || failed.error };
             if (!this.store.applyCollectionChange(result, collected)) return failed;
@@ -202,7 +207,7 @@ class LibrarySync {
         this.removal?.abort();
         this.collectionEdit?.abort();
         this.cancel();
-        return this.store.close();
+        return this.store.close({ interruptedEdit: !!this.collectionEdit });
     }
 }
 

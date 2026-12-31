@@ -265,3 +265,52 @@
     .lv-premium .lv-songs .lv-row { --lv-columns: minmax(0, 1fr); }
     .lv-premium .lv-row .lv-time { display: none; }
 }
+
+/* Keep album selection in view while browsing a long track list. */
+#page-content:has(.lv-album-browser),
+.fade-in:has(> .library-view .lv-album-browser) { height: 100%; }
+.fade-in:has(> .library-view .lv-album-browser) { grid-template-rows: auto minmax(0, 1fr); }
+.library-view:has(.lv-album-browser) {
+    height: 100%; min-height: 0; display: grid;
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr);
+}
+.lv-panel:has(.lv-album-browser) { min-height: 0; }
+.lv-album-browser {
+    display: grid; grid-template-columns: minmax(0, 32%) minmax(0, 1fr);
+    height: 100%; min-height: 260px; background: var(--glass); border: 1px solid var(--glass-border);
+    border-radius: var(--r); overflow: hidden;
+}
+.lv-album-menu { display: flex; flex-direction: column; min-height: 0; background: #0001; }
+.lv-album-menu h3 { padding: 1em 1.2em .6em; }
+.lv-albums, .lv-album-detail { overflow-y: auto; overscroll-behavior: contain; }
+:is(.lv-albums, .lv-album-detail)::-webkit-scrollbar-thumb { background: var(--glass-border-hover); }
+:is(.lv-albums, .lv-album-detail)::-webkit-scrollbar-thumb:hover { background: var(--text-2); }
+.lv-albums { padding: 0 .7em .7em; }
+.lv-albums .lv-member { gap: .85em; border: 1px solid transparent; }
+.lv-albums .lv-member[aria-pressed="true"] { background: var(--accent-glow); border-color: var(--glass-border-hover); }
+.lv-albums .lv-art { width: 3.55em; }
+.lv-albums strong { line-height: 1.35; font-size: 1.03em; font-weight: 640; }
+.lv-albums small { font-weight: 450; margin-top: .26em; }
+.lv-album-detail { border-left: var(--lv-edge); padding: 1em; }
+.lv-album-detail .lv-hero {
+    display: grid; grid-template-columns: clamp(96px, 16cqw, 226px) minmax(0, 1fr); gap: 1.5em;
+    text-align: left; padding: clamp(1.1em, 2cqw, 2em); border: 0; border-radius: var(--r-sm);
+    background: radial-gradient(ellipse at 8% 15%, var(--accent-glow), transparent 78%), var(--glass);
+}
+.lv-album-detail .lv-record { width: 78%; margin: 0; }
+.lv-album-detail .lv-actions { justify-content: flex-start; gap: .7em; margin-top: 1em; }
+.lv-album-title :is(h2, p) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.lv-album-detail h2 { font-size: clamp(1.4em, 2.45cqw, 2.15em); line-height: 1.16; }
+.lv-album-detail .lv-album-artist { margin: .4em 0 .2em; font-size: 1.08em; font-weight: 570; color: var(--text-1); }
+.lv-album-detail .lv-details { padding: 1.35em 0 0; border: 0; background: none; }
+.lv-album-detail .lv-details h3 { margin: 0 .6em .6em; font-size: 1.2em; }
+@container library (max-width: 620px) {
+    .lv-album-browser { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(122px, 34%) minmax(220px, 1fr); min-height: 360px; }
+    .lv-album-menu h3 { padding-block: .45em; }
+    .lv-album-detail { border: 0; border-top: var(--lv-edge); padding: .6em; }
+}
+@container library (max-width: 420px) {
+    .lv-album-detail .lv-hero { grid-template-columns: 22% minmax(0, 1fr); gap: .75em; padding: .8em; }
+    .lv-album-detail .lv-actions { gap: .42em; }
+    .lv-album-detail .lv-action { padding-inline: .8em; }
+}

@@ -25,7 +25,9 @@ window.DesktopLibrary = (() => {
 
     function receive(update) {
         if (session == null || update.session !== session) return;
-        const refreshControls = update.library || status.loading !== update.status.loading ||
+        const song = update.confirmedSong;
+        if (editing && song?.id === editing.id && song.collected === editing.save) editing.confirmed = true;
+        const refreshControls = song || update.library || status.loading !== update.status.loading ||
             status.unavailable !== update.status.unavailable;
         if (update.library) {
             library = update.library;
@@ -40,19 +42,22 @@ window.DesktopLibrary = (() => {
     }
 
     // The artist browser, Search, player and Library can show the same item.
-    // Only a snapshot from main changes the saved state, never a click.
+    // Show a confirmed song immediately, even if Pandora's list still lags.
+    // The final snapshot takes over when the request finishes.
     function updateCollectionButton(button) {
         const id = button.dataset.collectionId;
-        const saved = collected.get(id);
+        const pending = editing?.id === id;
+        const confirmed = pending && editing.confirmed;
+        const saved = confirmed ? editing.save : collected.get(id);
         const kind = id.startsWith('AL:') ? 'album' : 'song';
         const label = saved === 'mixed' ? 'Manage partially collected album' :
             saved ? 'Remove ' + kind + ' from collection' : 'Collect ' + kind;
         button.disabled = !!editing || !!status.loading || !!status.unavailable || !AppState.premium || session == null;
-        button.title = editing === id ? 'Updating Pandora…' : status.loading ? 'Loading collection…' :
+        button.title = confirmed ? 'Refreshing collection…' : pending ? 'Updating Pandora…' : status.loading ? 'Loading collection…' :
             status.unavailable ? 'Collection unavailable' : label;
         button.setAttribute('aria-label', label);
         button.setAttribute('aria-pressed', saved || false);
-        button.setAttribute('aria-busy', editing === id);
+        button.setAttribute('aria-busy', pending && !confirmed);
         if (saved) button.setAttribute('aria-haspopup', 'dialog');
         else button.removeAttribute('aria-haspopup');
     }
@@ -64,7 +69,7 @@ window.DesktopLibrary = (() => {
     async function editCollection(id, save) {
         if (editing || session == null || !AppState.premium || status.unavailable || status.loading) return;
         const current = session;
-        editing = id;
+        editing = { id, save };
         refreshCollectionButtons();
         let result;
         try {
@@ -275,7 +280,8 @@ window.DesktopLibrary = (() => {
     function remember() {
         if (!root?.isConnected) return;
         const saved = { session, view, root, tab, filter: AppState.libraryFilter,
-            offset: root.querySelector('.lv-artists')?.scrollTop };
+            offsets: ['.lv-artists', '.lv-albums', '.lv-album-detail'].map(selector =>
+                [selector, root.querySelector(selector)?.scrollTop]) };
         const content = document.createDocumentFragment();
         content.append(...DOM.pageContent.children);
         return () => {
@@ -285,10 +291,14 @@ window.DesktopLibrary = (() => {
             ({ view, root, tab } = saved);
             AppState.libraryFilter = saved.filter;
             DOM.pageContent.replaceChildren(content);
+            // Restore on the original panes. If a sync removed the album
+            // while away, render will open its replacement at the top.
+            for (const [selector, offset] of saved.offsets) {
+                const pane = root.querySelector(selector);
+                if (pane && offset) pane.scrollTop = offset;
+            }
             renderLibraryPage();
             refreshCollectionButtons();
-            const artists = root.querySelector('.lv-artists');
-            if (artists && saved.offset) artists.scrollTop = saved.offset;
             if (tab === 'mixes') void refreshMixes();
             return true;
         };

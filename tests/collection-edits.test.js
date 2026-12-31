@@ -242,3 +242,159 @@ test('an acknowledged edit with a failed refresh keeps other songs arriving in t
     await sync.pending;
     assert.deepEqual(snapshot().songs.map(item => item.id).sort(), ['TR:10', 'TR:20']);
 });
+
+test('an interrupted edit refreshes music once on the same account without replaying the write or scanning ratings', async t => {
+    const { sync, api, options } = await setup(t, async (_, c) => {
+        c.onCollection('playlists', [{ id: 'PL:5', name: 'Keep' }]);
+        c.onStation('5', [{ id: 'TR:11', positive: true }]);
+        return { complete: true };
+    });
+    await sync.pending;
+    const lastSync = sync.store.snapshot().lastSync;
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    const requests = [];
+    let restarted = false;
+    api.request = async (route, body) => {
+        requests.push([route, body.request?.typePrefixes?.[0]]);
+        if (route.endsWith('/addItem')) return { added: [album] };
+        if (body.request?.typePrefixes?.[0] === 'AR' && !restarted) {
+            started.resolve();
+            await gate.promise;
+        }
+        return page(body, { AL: [album], TR: [track, ...extra], AR: [artist] });
+    };
+    const pending = sync.setCollected(album.pandoraId, true);
+    await started.promise;
+    await sync.close();
+    gate.resolve();
+    await pending;
+    restarted = true;
+    const read = (api, settings) => require('../library-reader').readLibrary(api, { ...settings, delayMs: 0 });
+    const reopen = async (overrides = {}) => {
+        const fresh = new LibrarySync({ ...options, read, ...overrides });
+        await fresh.open();
+        await fresh.pending;
+        const data = fresh.store.snapshot();
+        await fresh.close();
+        return data;
+    };
+    const before = requests.length;
+    api.hasPremiumAccess = () => false;
+    assert.equal((await reopen({ premium: false })).albums.length, 0);
+    api.hasPremiumAccess = () => true;
+    assert.equal(requests.length, before);
+    const restored = await reopen();
+    assert.equal(restored.albums[0]?.id, 'AL:1');
+    assert.equal(restored.songs.length, 3);
+    assert.equal(restored.artists[0].id, 'AR:2');
+    assert.equal(restored.liked[0].id, 'TR:11');
+    assert.equal(restored.playlists[0].id, 'PL:5');
+    assert.equal(restored.lastSync, lastSync);
+    assert.deepEqual(await reopen(), restored);
+    assert.deepEqual(requests.slice(before).sort(), ['AL', 'AR', 'TR'].map(type => ['/v6/collections/getSortedByTypes', type]));
+});
+
+test('a failed Songs refresh keeps the exact track changes Pandora confirmed for an album through a stale sync', async t => {
+    const gate = Promise.withResolvers();
+    const { sync, api, snapshot } = await setup(t, async (_, c) => {
+        await gate.promise;
+        c.onCollection('songs', [{ id: 'TR:90', name: 'Other' }]);
+        return { complete: true };
+    });
+    let adding;
+    api.request = async (route, body) => {
+        if (route.endsWith('Item')) {
+            adding = route.endsWith('/addItem');
+            return { [adding ? 'added' : 'removed']: [album, track, ...extra,
+                { pandoraId: 'TR:90', albumPandoraId: 'AL:50' }] };
+        }
+        if (body.request.typePrefixes[0] === 'TR') throw { status: 503 };
+        return page(body, adding ? { AL: [album], AR: [artist] } : {});
+    };
+    assert.match((await sync.setCollected('AL:1', true)).warning, /Sync/);
+    gate.resolve();
+    await sync.pending;
+    assert.deepEqual(snapshot().songs.map(s => s.id).sort(), ['TR:10', 'TR:11', 'TR:12', 'TR:90']);
+    assert.equal(snapshot().artists[0]?.id, 'AR:2');
+    assert.match((await sync.setCollected('AL:1', false)).warning, /Sync/);
+    assert.deepEqual(snapshot().songs, [{ id: 'TR:90', name: 'Other' }]);
+    assert.deepEqual(snapshot().artists, []);
+});
+
+test('a late collection response cannot roll back a newer Pandora version from a manual sync', async t => {
+    const { sync, api, options, snapshot } = await setup(t);
+    await sync.pending;
+    sync.read = (api, settings) => require('../library-reader').readLibrary(api, { ...settings, delayMs: 0 });
+    const gate = Promise.withResolvers(), started = Promise.withResolvers();
+    let version = 2;
+    api.request = async (route, body) => {
+        if (route.endsWith('/getStations')) return { stations: [], totalStations: 0 };
+        if (route.endsWith('/addItem')) return { version, added: [track] };
+        const type = body.request.typePrefixes?.[0];
+        const reply = { ...list(type === 'TR' ? version === 2 ? [track] : [track, extra[0]] : []), version };
+        if (version === 2 && type === 'AR') {
+            started.resolve();
+            await gate.promise;
+        }
+        return reply;
+    };
+    const edit = sync.setCollected('TR:10', true);
+    await started.promise;
+    version = 3;
+    assert.ok(sync.start());
+    await sync.pending;
+    assert.equal(snapshot().songs.length, 2);
+    gate.resolve();
+    assert.deepEqual(await edit, { success: true });
+    assert.deepEqual(snapshot().songs.map(s => s.id), ['TR:10', 'TR:11']);
+    await sync.close();
+    const fresh = new LibrarySync(options);
+    await fresh.open();
+    assert.equal(fresh.store.snapshot().songs.length, 2);
+    await fresh.close();
+});
+
+test('song writes settle through delayed listings without resending the edit or scanning ratings', async () => {
+    for (const adding of [true, false]) {
+        for (const echoed of [true, false]) {
+            const calls = [], notices = [];
+            let songs = 0;
+            const api = { request: async (route, body) => {
+                calls.push(route);
+                if (route.endsWith('Item')) return { version: 100, [adding ? 'added' : 'removed']: echoed ? [track] : [] };
+                if (body.request.typePrefixes[0] !== 'TR') return list([]);
+                const stale = ++songs <= 2;
+                return { ...list((stale ? !adding : adding) ? [track] : []), version: songs === 1 ? 99 : 100 };
+            }};
+            const result = await changeCollection(api, { id: 'TR:10', collected: adding,
+                onSongConfirmed: () => notices.push(calls.length), delayMs: 0 });
+            assert.deepEqual(result.lists?.songs?.map(row => row.id), adding ? ['TR:10'] : []);
+            assert.equal(songs, 3);
+            assert.deepEqual(notices, echoed ? [1] : []);
+            assert.deepEqual(calls, ['/v6/collections/' + (adding ? 'addItem' : 'removeItem'),
+                ...Array(5).fill('/v6/collections/getSortedByTypes')]);
+        }
+    }
+});
+
+test('a persistent disagreement is bounded and sign-out or a rate limit stops rechecking immediately', async () => {
+    for (const stop of ['sign-out', 'rate limit', 'persistent']) {
+        const cancel = new AbortController();
+        let writes = 0, reads = 0;
+        const api = { request: async route => {
+            if (route.endsWith('Item')) { writes++; return { added: [track] }; }
+            if (++reads === 2) {
+                if (stop === 'sign-out') cancel.abort();
+                if (stop === 'rate limit') throw { status: 429 };
+            }
+            return list([]);
+        }};
+        const result = await changeCollection(api, { id: 'TR:10', collected: true,
+            signal: cancel.signal, delayMs: 0 });
+        assert.equal(writes, 1);
+        assert.equal(reads, stop === 'persistent' ? 4 : 2);
+        if (stop === 'sign-out') assert.equal(result.reason, 'cancelled');
+        else if (stop === 'persistent') assert.equal(result.reason, 'unconfirmed');
+        else assert.equal(result.confirmed.id, 'TR:10');
+    }
+});

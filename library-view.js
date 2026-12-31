@@ -495,8 +495,8 @@
             panel.append(element('p', 'lv-votes', label), songList(items, 'feedback'));
         }
 
-        function artistView(items) {
-            const current = items.find(item => item.id === selected.artists) || items[0];
+        function artistView(items, preferred = selected.artists) {
+            const current = items.find(item => item.id === preferred) || items[0];
             const list = element('div', 'lv-artists', element('h3', '', count(items.length, 'artist')));
             for (const artist of items) {
                 const link = button(title(artist), () => {
@@ -512,6 +512,7 @@
             const albums = (data.library.albums || []).filter(byArtist);
             const browse = button('Browse artist', () => handlers.openArtist(current), 'lv-action lv-primary', 'Browse artist ›');
             const banner = element('div', 'lv-banner', art(current), element('h2', '', title(current)), browse);
+            banner.dataset.id = current.id;
             const detail = element('div', 'lv-artist-detail', banner);
             if (songs.length) detail.append(element('section', '', element('h3', '', 'Collected songs'), songList(songs)));
             if (albums.length) {
@@ -531,21 +532,70 @@
             panel.append(element('div', 'lv-artist-split', list, detail));
         }
 
-        function albumView(items) {
-            const { current } = choose(items, 'album');
+        function albumView(items, preferred = selected.albums) {
+            const current = items.find(item => item.id === preferred) || items[0];
+            const list = element('div', 'lv-albums');
+            list.setAttribute('role', 'group');
+            list.setAttribute('aria-label', 'Collected albums');
+            const detail = element('section', 'lv-album-detail');
+            detail.setAttribute('aria-label', 'Selected album');
+            const buttons = items.map((album, index) => {
+                const label = [title(album), album.artist].filter(Boolean).join(' · ');
+                const link = button(label, () => {
+                    selected.albums = album.id;
+                    if (link.getAttribute('aria-pressed') === 'true') return;
+                    const previous = list.querySelector('[aria-pressed=true]');
+                    previous.setAttribute('aria-pressed', 'false');
+                    previous.tabIndex = -1;
+                    link.setAttribute('aria-pressed', 'true');
+                    link.tabIndex = 0;
+                    showAlbum(detail, album);
+                    detail.scrollTop = 0;
+                }, 'lv-member', art(album), element('span', 'lv-name',
+                    element('strong', '', title(album)), element('small', '', album.artist || '')));
+                link.title = label;
+                link.dataset.id = album.id;
+                link.tabIndex = album === current ? 0 : -1;
+                link.setAttribute('aria-pressed', album === current);
+                link.onkeydown = event => {
+                    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+                    const next = { ArrowUp: index - 1, ArrowDown: index + 1, Home: 0, End: items.length - 1 };
+                    if (!Object.hasOwn(next, event.key)) return;
+                    event.preventDefault();
+                    const target = buttons[next[event.key]];
+                    if (target) {
+                        target.focus();
+                        target.click();
+                    }
+                };
+                return link;
+            });
+            list.append(...buttons);
+            const sidebar = element('section', 'lv-album-menu', element('h3', '', count(items.length, 'album')), list);
+            showAlbum(detail, current);
+            panel.append(element('div', 'lv-album-browser', sidebar, detail));
+        }
+
+        function showAlbum(detail, current) {
             // A saved album may have only some tracks collected separately.
             // Never call these the full track list or infer an album by title alone.
             const songs = (data.library.songs || []).filter(item => item.albumId ? item.albumId === current.id :
                 current.artist && current.name && key(item.artist) === key(current.artist) && key(item.album) === key(current.name));
-            const info = [current.artist, current.trackCount != null && count(current.trackCount, 'song'), date(current.addedTime)];
+            const info = [current.trackCount != null && count(current.trackCount, 'song'),
+                current.partial && 'Partially collected', date(current.addedTime)];
             const actions = element('div', 'lv-actions', action('Play album', 'play', () => handlers.openAlbum(current), true));
             const collect = handlers.collectionButton?.(current);
             if (collect) actions.append(collect);
-            const hero = element('div', 'lv-hero', record([current]), element('h2', '', title(current)),
-                element('p', '', info.filter(Boolean).join(' · ')), actions);
-            const detail = element('section', 'lv-details', element('h3', '', 'Collected songs'),
-                songs.length ? songList(songs) : empty('No individual songs collected', 'Play the album to hear all its tracks.'));
-            panel.append(element('div', 'lv-split', hero, detail));
+            const name = element('h2', '', title(current));
+            const artist = element('p', 'lv-album-artist', current.artist || '');
+            name.title = name.textContent;
+            artist.title = artist.textContent;
+            const heading = element('div', 'lv-album-title', name, artist,
+                element('small', '', info.filter(Boolean).join(' · ')), actions);
+            const hero = element('div', 'lv-hero', record([current]), heading);
+            hero.dataset.id = current.id;
+            detail.replaceChildren(hero, element('section', 'lv-details', element('h3', '', 'Collected songs'),
+                songs.length ? songList(songs) : empty('No individual songs collected', 'Play the album to hear all its tracks.')));
         }
 
         function playlists(items) {
@@ -571,6 +621,10 @@
             const control = node => node.dataset.choice || node.getAttribute('aria-label');
             const restore = panel.contains(focus) && control(focus);
             const listScroll = panel.querySelector('.lv-artists')?.scrollTop;
+            const albumScroll = refresh && panel.querySelector('.lv-albums')?.scrollTop;
+            const trackScroll = refresh && panel.querySelector('.lv-album-detail')?.scrollTop;
+            // A sync can insert a new first item before the displayed item.
+            const displayed = refresh ? panel.querySelector('.lv-hero[data-id], .lv-banner[data-id]')?.dataset.id : undefined;
             // A partial snapshot can arrive while the listener is reading
             // a later page or has expanded a song's list of source stations.
             pages = new Map();
@@ -591,15 +645,26 @@
                 const all = library[tab] || [];
                 const items = all.filter(matches);
                 if (!items.length) panel.append(noItems(tab, query && all.length));
-                else if (tab === 'artists') artistView(items);
-                else if (tab === 'albums') albumView(items);
+                else if (tab === 'artists') artistView(items, displayed);
+                else if (tab === 'albums') albumView(items, displayed);
                 else if (tab === 'playlists') playlists(items);
                 else {
                     sortBy(items, 'collected song');
                     panel.append(songList(items, 'collected'));
                 }
             }
-            if (listScroll && tab === 'artists') panel.querySelector('.lv-artists')?.scrollTo?.(0, listScroll);
+            if (listScroll && tab === 'artists') {
+                const artists = panel.querySelector('.lv-artists');
+                if (artists) artists.scrollTop = listScroll;
+            }
+            if (tab === 'albums') {
+                if (displayed && displayed === panel.querySelector('.lv-hero')?.dataset.id) {
+                    panel.querySelector('.lv-albums').scrollTop = albumScroll;
+                    panel.querySelector('.lv-album-detail').scrollTop = trackScroll;
+                } else {
+                    panel.querySelector('.lv-albums [aria-pressed=true]')?.scrollIntoView?.({ block: 'nearest', container: 'nearest' });
+                }
+            }
             if (expanded.size) {
                 for (const list of panel.querySelectorAll('details')) list.open = expanded.has(list.closest('[data-id]').dataset.id);
             }

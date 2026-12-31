@@ -21,7 +21,7 @@ async function until(check, description) {
 }
 
 app.whenReady().then(async () => {
-    let feedback = 0, saved = 0;
+    let feedback = 0, saved = 0, previousSongs;
     const deletes = [];
     const replies = { AR: 'Test Artist', AL: 'Test Album', TR: 'Collected Song', PL: 'Saved Playlist' };
     const extras = {
@@ -48,6 +48,8 @@ app.whenReady().then(async () => {
                 const id = body.request.pandoraId;
                 edits.push([add, id]);
                 if (edits.length === 1) return json({ errorString: 'NO_ENTITLEMENTS' });
+                // Simulate a stale first Songs page on both collect and remove.
+                if (id === 'TR:1') previousSongs = [...added];
                 const ids = id === 'AL:20' ? [id, 'TR:20', 'TR:21', 'AR:20'] : [id];
                 for (const value of ids) add ? added.add(value) : added.delete(value);
                 return json({ [add ? 'added' : 'removed']: ids.map(pandoraId => ({ pandoraId })) });
@@ -57,7 +59,9 @@ app.whenReady().then(async () => {
                 saved++;
                 const type = body.request.typePrefixes?.[0] || 'PL';
                 const id = type + ':10';
-                const items = [...added].filter(key => key.startsWith(type + ':')).map(pandoraId => ({ pandoraId }));
+                const source = type === 'TR' && previousSongs ? previousSongs : [...added];
+                if (type === 'TR') previousSongs = null;
+                const items = source.filter(key => key.startsWith(type + ':')).map(pandoraId => ({ pandoraId }));
                 items.push({ pandoraId: id, addedTime: 1700000000 });
                 return json({ totalCount: items.length, items,
                     annotations: { ...extras, [id]: { name: replies[type], artistName: 'Test Artist', totalTracks: 6 } } });
@@ -174,6 +178,10 @@ app.whenReady().then(async () => {
     await until(() => run('!' + bookmark('TR:1')), 'remove saved song');
     await tab('albums');
     await until(() => checked('AL:20', true), 'album in Library');
+    await run(`document.querySelector('.lv-albums [data-id="AL:10"]').click()`);
+    assert.doesNotMatch(await contents(), /First track|Second track/);
+    await run(`document.querySelector('.lv-albums [data-id="AL:20"]').click()`);
+    assert.match(await contents(), /First track.*Second track/);
     await click('AL:20');
     await run("document.querySelector('.lv-collection-dialog .stream-dialog-primary').click()");
     await until(() => run('!' + bookmark('AL:20')), 'remove saved album');
@@ -182,11 +190,11 @@ app.whenReady().then(async () => {
     assert.match(await contents(), /Collected Song/);
     assert.deepEqual(edits, [[true, 'TR:1'], [true, 'TR:1'], [true, 'AL:20'], [false, 'TR:1'], [false, 'AL:20']]);
     assert.equal(added.size, 0);
-    assert.equal(saved, 16, 'only songs, albums and artists are refreshed after confirmed writes');
+    assert.equal(saved, 18, 'only the two stale Songs pages need extra reads');
     assert.equal(deletes.length, 3);
     assert.ok(!await run('AppState.playerState.trackToken'));
     await run("renderPage('settings'); document.getElementById('library-sync').click()");
-    await until(() => saved > 16, 'manual sync');
+    await until(() => saved > 18, 'manual sync');
     await run("document.getElementById('library-sync').click()");
     await until(() => run("document.getElementById('library-sync-status').textContent.includes('cancelled')"), 'cancellation');
     assert.equal(feedback, 5, 'each removal resolves only its own station and sign');

@@ -270,7 +270,7 @@ test('songs sort a copy, search album and artist, and pass the original track to
 });
 
 test('artist and album panes show only collected tracks for the selected item, even with duplicate album names', t => {
-    const { one, all, control, choose, update, calls, library } = setup(t, { tab: 'artists' });
+    const { one, all, control, update, calls, library } = setup(t, { tab: 'artists' });
     control('Storm').click();
     assert.equal(one('.lv-play strong').textContent, 'Zephyr');
     control('Browse artist').click();
@@ -279,7 +279,7 @@ test('artist and album panes show only collected tracks for the selected item, e
     assert.equal(all('.lv-play').length, 1);
     assert.equal(one('.lv-play strong').textContent, 'Anchor');
     control('Play album').click();
-    choose('Choose album', 'AL:2');
+    one('.lv-albums [data-id="AL:2"]').click();
     assert.equal(one('.lv-play strong').textContent, 'Zephyr');
     assert.deepEqual(calls, [['openArtist', library.artists[1]], ['openAlbum', library.albums[1]], ['openAlbum', library.albums[0]]]);
     update({ library: { ...library, songs: [] } });

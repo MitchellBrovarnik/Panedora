@@ -347,6 +347,94 @@ test('collecting from Search never plays the album or starts radio, including a 
     assert.deepEqual(plays, ['song-radio', 'catalog-track']);
 });
 
+test('a sync adding an earlier artist preserves the initial Browse artist return destination', async t => {
+    const { AppState, content, find, publish } = setup(t);
+    AppState.premium = true;
+    const artist = { id: 'AR:5', name: 'First' };
+    content.artist = async () => ({ onDemand: true, songs: [] });
+    publish({ artists: [artist] });
+    find('#library-tab-artists').click();
+    find('.lv-banner button').click();
+    await tick();
+    publish({ artists: [{ id: 'AR:4', name: 'Alpha' }, { ...artist, name: 'First updated' }] });
+    find('#catalog-back').click();
+    assert.equal(find('.lv-banner h2').textContent, 'First updated');
+    assert.equal(find('.lv-member[aria-pressed=true]').dataset.id, 'AR:5');
+});
+
+test('album browsing keeps the right tracks and both scroll positions until the album changes', t => {
+    const { window, AppState, find, publish, content, renderPage } = setup(t);
+    AppState.premium = true;
+    const plays = [];
+    content.playItem = async item => { plays.push(item.id); return { success: true }; };
+    const albums = [1, 2, 3].map(i => ({ id: 'AL:' + i, name: 'Twin', artist: 'Artist ' + i }));
+    const songs = albums.map((album, i) => ({ id: 'TR:' + i, name: 'Track ' + i, albumId: album.id }));
+    publish({ albums, songs });
+    find('#library-tab-albums').click();
+    const active = () => find('.lv-albums [aria-pressed=true]');
+    const offsets = () => [find('.lv-albums').scrollTop, find('.lv-album-detail').scrollTop];
+    assert.equal(find('.lv-panel select'), null);
+    find('.lv-albums [data-id="AL:2"]').click();
+    assert.equal(find('.lv-play strong').textContent, 'Track 1');
+    find('.lv-album-detail').scrollTop = 120;
+    active().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    assert.equal(window.document.activeElement, active());
+    assert.equal(active().dataset.id, 'AL:3');
+    assert.equal(find('.lv-album-artist').textContent, 'Artist 3');
+    assert.equal(find('.lv-play strong').textContent, 'Track 2');
+    assert.equal(find('.lv-album-detail').scrollTop, 0);
+    find('.lv-albums').scrollTop = 88;
+    find('.lv-album-detail').scrollTop = 180;
+    publish({ albums: [...albums], songs });
+    assert.deepEqual(offsets(), [88, 180]);
+    renderPage('search');
+    publish({ albums, songs });
+    renderPage('library');
+    assert.deepEqual(offsets(), [88, 180]);
+    assert.deepEqual(plays, []);
+    find('.lv-hero .lv-primary').click();
+    assert.deepEqual(plays, ['AL:3']);
+    renderPage('search');
+    publish({ albums: albums.slice(0, 2), songs });
+    renderPage('library');
+    assert.equal(active().dataset.id, 'AL:1');
+    assert.deepEqual(offsets(), [0, 0]);
+});
+
+test('sync keeps the displayed album and bookmark focus without overriding a deliberate filter', t => {
+    const { window, AppState, find, publish, filter } = setup(t);
+    AppState.premium = true;
+    window.api.library = { setCollected: () => assert.fail('sync must never edit the collection') };
+    const album = { id: 'AL:9', name: 'Original' };
+    const fresh = { id: 'AL:8', name: 'New' };
+    publish({ albums: [album] });
+    find('#library-tab-albums').click();
+    find('.lv-hero .lv-collect').focus();
+    publish({ albums: [fresh, album] });
+    assert.equal(find('.lv-albums [aria-pressed=true]').dataset.id, album.id);
+    assert.equal(window.document.activeElement.dataset.collectionId, album.id);
+    find('.lv-albums [data-id="AL:9"]').click();
+    filter('New');
+    assert.equal(find('.lv-hero h2').textContent, 'New');
+    publish({ albums: [fresh, album] });
+    filter('');
+    assert.equal(find('.lv-hero h2').textContent, 'Original');
+});
+
+test('sync removing the selected album cannot move keyboard focus to a different removal button', t => {
+    const { window, AppState, find, publish } = setup(t);
+    AppState.premium = true;
+    window.api.library = { setCollected: () => assert.fail('sync must never edit the collection') };
+    const keep = { id: 'AL:8', name: 'Twin' };
+    publish({ albums: [keep, { id: 'AL:9', name: 'Twin' }] });
+    find('#library-tab-albums').click();
+    find('.lv-albums [data-id="AL:9"]').click();
+    find('.lv-hero .lv-collect').focus();
+    publish({ albums: [keep] });
+    assert.equal(find('.lv-hero .lv-collect').dataset.collectionId, 'AL:8');
+    assert.notEqual(window.document.activeElement, find('.lv-hero .lv-collect'));
+});
+
 test('Browse artist restores an updated album bookmark and removes the exact release without playing it', async t => {
     const { window, AppState, content, find, publish, renderPage } = setup(t);
     const edits = [], plays = [];
@@ -429,6 +517,18 @@ test('collection edits stay independent from ratings and playback through in-fli
     publish(snapshot);
     assert.equal(button().disabled, true);
     assert.equal(button().getAttribute('aria-pressed'), 'false');
+    const confirm = (session, id, collected) => window.DesktopLibrary.receive({
+        session, status: { running: true }, confirmedSong: { id, collected }
+    });
+    confirm(4, song.id, true);
+    confirm(3, 'TR:99', true);
+    confirm(3, song.id, false);
+    assert.equal(button().getAttribute('aria-pressed'), 'false');
+    confirm(3, song.id, true);
+    assert.equal(button().getAttribute('aria-pressed'), 'true');
+    publish({ ...snapshot });
+    assert.equal(button().getAttribute('aria-pressed'), 'true');
+    assert.equal(button().disabled, true);
     button().click();
     assert.equal(find('.lv-remove').disabled, false);
     assert.equal(find('.lv-queue').disabled, false);
@@ -465,7 +565,7 @@ test('collection edits stay independent from ratings and playback through in-fli
 });
 
 test('partial album actions target the selected release and require confirmation before removing songs', async t => {
-    const { window, AppState, find, change, publish } = setup(t);
+    const { window, AppState, find, publish } = setup(t);
     const edits = [];
     AppState.premium = true;
     window.api.library = { setCollected: async (session, change) => {
@@ -477,7 +577,7 @@ test('partial album actions target the selected release and require confirmation
     const albums = [{ ...partial, id: 'AL:1', partial: false }, partial];
     publish({ albums, artists });
     find('#library-tab-albums').click();
-    change('[aria-label="Choose album"]', partial.id);
+    find('.lv-albums [data-id="AL:2"]').click();
     assert.equal(find('.lv-hero .lv-collect').getAttribute('aria-pressed'), 'mixed');
     find('.lv-hero .lv-collect').click();
     assert.equal(find('dialog img'), null);

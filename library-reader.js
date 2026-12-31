@@ -3,7 +3,7 @@
 const { setTimeout: wait } = require('node:timers/promises');
 const { recordingId } = require('./smart-shuffle');
 const { catalogArtwork } = require('./pandora-catalog');
-const { stationKey, artwork } = require('./library-store');
+const { stationKey, artwork, compareVersions } = require('./library-store');
 
 const categories = { artists: 'AR', albums: 'AL', playlists: 'PL', songs: 'TR' };
 const scalar = value => (typeof value === 'string' && !!value.trim()) || Number.isSafeInteger(value);
@@ -97,6 +97,7 @@ function pages({ load, list, total, size, limit = 50, normalize, category }) {
         if (category && reply.version != null) {
             if (!scalar(reply.version) || (version !== undefined && version !== String(reply.version))) return false;
             version = String(reply.version);
+            result.version = version;
         }
         if (reply[total] != null) {
             const n = count(reply[total]);
@@ -250,26 +251,46 @@ function requestsFor(api, { signal, isCurrent = () => true, progress = () => {},
             }
         }
     }
-    return { read, check, checkListener };
+    return { read, check, checkListener, pause };
 }
 
-// The write and the readback share one account, deadline and cancellation
-// signal. Only station feedback reads can retry. Never replay a mutation.
-async function changeCollection(api, { id, collected: adding, listenerId, ...options }) {
+// The first Songs listing can lag behind a successful write. Give Pandora
+// time to catch up, restarting at offset zero so pages never mix revisions.
+// Never retry a write or retry an error such as a rate limit.
+async function readAfterEdit(category, refresh, reader, song, adding, version, delayMs) {
+    const delays = [350, 900, 2100];
+    for (let attempt = 0; ; attempt++) {
+        const list = savedList(category, categories[category], refresh);
+        const retry = song && attempt < delays.length;
+        try {
+            while (await list.next()) reader.check();
+            if (!retry || !list.complete || list.rows.has(song) === adding ||
+                compareVersions(list.version, version) > 0) return list;
+        } catch (error) {
+            if (!retry || !(error instanceof Stop) || error.message !== 'stale') throw error;
+        }
+        if (delayMs !== 0) await reader.pause(delays[attempt]);
+    }
+}
+
+// Share one deadline and one account check across the write and all reads.
+async function changeCollection(api, { id, collected: adding, listenerId, onSongConfirmed, ...options }) {
     if (typeof id !== 'string' || !/^(TR|AL):\d{1,20}$/.test(id) || typeof adding !== 'boolean') {
         return { reason: 'invalid' };
     }
     const album = id.startsWith('AL:');
     const target = album ? 'albums' : 'songs';
-    const { read: request, check, checkListener } = requestsFor(api, { ...options, deadlineMs: 30000 });
-    let confirmed;
-    const lists = {};
+    const reader = requestsFor(api, { ...options, deadlineMs: 30000 });
+    const { read: request, checkListener } = reader;
+    let confirmed, version, tracks;
+    const lists = {}, versions = {};
     try {
         checkListener({ listenerId });
         const reply = await request('Updating collection', adding ? '/v6/collections/addItem' : '/v6/collections/removeItem',
             { request: { pandoraId: id } });
         const changes = adding ? reply.added : reply.removed;
         if (!Array.isArray(changes)) return { reason: 'unconfirmed' };
+        version = reply.version;
         for (const item of changes) checkListener(item);
         const match = changes.find(item => item?.pandoraId === id);
         if (match) {
@@ -278,28 +299,41 @@ async function changeCollection(api, { id, collected: adding, listenerId, ...opt
         }
         // An album operation may report individual tracks. Require the
         // requested album's own listing before accepting such a response.
-        if (!confirmed && !(album && changes.some(item => item?.albumPandoraId === id &&
-            /^TR:\d{1,20}$/.test(item.pandoraId)))) return { reason: 'unconfirmed' };
+        if (album) tracks = changes.map(item => collected('TR', item, reply)).filter(row => row?.albumId === id);
+        // An empty change set alone proves nothing. A complete, fresh Songs
+        // list can still confirm the requested state. Reject unrelated IDs.
+        if (!confirmed && !tracks?.length && (album || changes.length)) return { reason: 'unconfirmed' };
+        if (!album && confirmed) onSongConfirmed?.();
         const refresh = async (...args) => {
             const page = await request(...args);
-            if (page.version != null && reply.version != null &&
-                Number(page.version) < Number(reply.version)) throw new Stop('stale');
+            if (compareVersions(page.version, version) < 0) throw new Stop('stale');
             return page;
         };
         // A single song can add or remove an artist or turn an album into a
         // partial album. Refresh just these lists, never playlists or thumbs.
+        let serviceFailure = false;
         for (const category of [target, album ? 'songs' : 'albums', 'artists']) {
-            const list = savedList(category, categories[category], refresh);
-            while (await list.next()) check();
+            let list;
+            try {
+                const song = !album && category === target ? id : null;
+                list = await readAfterEdit(category, refresh, reader, song, adding, version, options.delayMs);
+            } catch (error) {
+                // An isolated failed page needn't strand the other lists.
+                // Don't retry that page, or continue on throttling or logout.
+                if (serviceFailure || !(error instanceof Stop) || error.message !== 'service error') throw error;
+                serviceFailure = true;
+                continue;
+            }
             if (!list.complete) continue;
             if (category === target) {
                 const row = list.rows.get(id);
                 // Never override a complete, current listing that contradicts
                 // the write, particularly an album that is still partial.
                 if (adding !== !!row || row?.partial) return { reason: 'unconfirmed' };
-                if (!confirmed && adding && row.partial !== false) return { reason: 'unconfirmed' };
+                if (album && !confirmed && adding && row.partial !== false) return { reason: 'unconfirmed' };
             }
             lists[category] = [...list.rows.values()];
+            versions[category] = list.version;
         }
     } catch (error) {
         const reason = error instanceof Stop ? error.message : 'request failed';
@@ -307,7 +341,7 @@ async function changeCollection(api, { id, collected: adding, listenerId, ...opt
         // A confirmed mutation still stands if a follow-up read failed.
     }
     if (!confirmed && !lists[target]) return { reason: 'unconfirmed' };
-    return { lists, target, confirmed };
+    return { lists, target, confirmed, tracks, versions, version };
 }
 
 function feedbackList(read, stationId, positive, normalize = row => rating(row, stationId, positive), limit) {
@@ -361,7 +395,7 @@ async function lookupFeedback(api, { stationId, recordingId: wanted, positive, l
     }
 }
 
-async function readLibrary(api, { premium, listenerId,
+async function readLibrary(api, { premium, listenerId, musicOnly = false,
     isShuffleStation = s => s.isShuffle || s.isQuickMix || s.stationType === 'QUICKMIX',
     progress = () => {}, onCollection, onStation, onStations, ...options }) {
     let station = 0, totalStations = 0, partial;
@@ -379,7 +413,7 @@ async function readLibrary(api, { premium, listenerId,
                 else if (!list.complete) partial ??= 'incomplete';
                 else if (list.category) {
                     check();
-                    await onCollection(list.category, [...list.rows.values()]);
+                    await onCollection(list.category, [...list.rows.values()], list.version);
                 }
             }
             pending = more;
@@ -387,6 +421,14 @@ async function readLibrary(api, { premium, listenerId,
     }
     try {
         checkListener({ listenerId });
+        if (musicOnly) {
+            // Finish an interrupted edit without replaying the mutation or
+            // repeating the full station-by-station feedback import.
+            if (!premium) return { complete: false, reason: 'access denied' };
+            await readLists(['songs', 'albums', 'artists'].map(key => savedList(key, categories[key], read)));
+            check();
+            return partial ? { complete: false, reason: partial } : { complete: true };
+        }
         // getStations() would invalidate a concurrent playback refresh.
         const stations = pages({ list: 'stations', total: 'totalStations', size: 250, limit: 4,
             load: (startIndex, pageSize) => read('Reading stations', '/v1/station/getStations', { startIndex, pageSize }),

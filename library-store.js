@@ -31,6 +31,14 @@ function artwork(value) {
     } catch { return null; }
 }
 
+// Compare only numeric Pandora collection revisions. When either is
+// missing, keep the existing protection for edits during an import.
+function compareVersions(a, b) {
+    const numeric = value => /^\d{1,20}$/.test(String(value));
+    if (!numeric(a) || !numeric(b)) return 0;
+    return Number(BigInt(a) - BigInt(b));
+}
+
 function timestamp(value) {
     return Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000 ? value : null;
 }
@@ -82,6 +90,7 @@ class LibraryStore {
         this.lastSync = null;
         this.attempted = false;
         this.edits = new Map();
+        this.versions = {};
         this.refreshed = new Set();
         this.collectionEdits = new Map();
     }
@@ -103,6 +112,7 @@ class LibraryStore {
             const data = JSON.parse(await fs.readFile(this.file, 'utf8'));
             if (data?.version !== 1 || data.owner !== this.owner) return;
             this.attempted = data.attempted === true;
+            this.interruptedEdit = data.interruptedEdit === true;
             this.lastSync = timestamp(data.lastSync);
             for (const category of categories) {
                 this.saved[category] = validated(data.saved?.[category], category) || [];
@@ -150,13 +160,14 @@ class LibraryStore {
         return true;
     }
 
-    collection(category, items) {
+    collection(category, items, version) {
         if (!this.importing || !this.premium || !categories.includes(category)) return false;
-        // An interactive edit already fetched a newer copy during this sync.
-        if (this.refreshed.has(category)) return true;
+        const order = compareVersions(version, this.versions[category]);
+        if (order < 0 || (this.refreshed.has(category) && order === 0)) return true;
         const rows = validated(items, category);
         if (!rows) return false;
         const edits = this.collectionEdits.get(category);
+        this.versions[category] = version;
         this.saved[category] = edits ? [...edits.values()].filter(Boolean)
             .concat(rows.filter(row => !edits.has(row.id))) : rows;
         this.changed();
@@ -168,36 +179,40 @@ class LibraryStore {
         return this.saved[category]?.some(row => row.id === id) === true;
     }
 
-    applyCollectionChange({ lists, target, confirmed }, adding) {
+    applyCollectionChange({ lists, target, confirmed, tracks, versions, version }, adding) {
         if (this.closed || !this.loaded || this.readFailed || !this.premium) return false;
-        const updates = {};
+        if (!lists[target] && !confirmed) return false;
         for (const category of ['songs', 'albums', 'artists']) {
-            if (lists[category]) updates[category] = validated(lists[category], category);
-        }
-        if (!updates[target]) {
-            // Never wipe a category on a partial read. Apply just the ID
-            // Pandora acknowledged and retain the rest of the cache.
-            if (!confirmed) return false;
-            const rows = this.saved[target] || [];
-            const prior = rows.find(row => row.id === confirmed.id);
-            const next = rows.filter(row => row.id !== confirmed.id);
-            if (adding) {
-                const [row] = validated([confirmed], target) || [];
-                if (!row) return false;
-                next.unshift({ ...prior, ...row, ...(target === 'albums' ? { partial: false } : {}) });
+            // While this edit was waiting for other categories, a manual
+            // sync may already have delivered a newer copy of this list.
+            const revision = versions[category] ?? version;
+            if (compareVersions(revision, this.versions[category]) < 0) continue;
+            if (lists[category]) {
+                const rows = validated(lists[category], category);
+                if (!rows) return false;
+                this.saved[category] = rows;
+                this.versions[category] = revision;
+                if (this.importing) this.refreshed.add(category);
+                continue;
             }
-            this.saved[target] = next;
-            // If the first import is still fetching this list, keep the
-            // other rows it discovers and override just the confirmed ID.
-            if (this.importing && !this.refreshed.has(target)) {
-                if (!this.collectionEdits.has(target)) this.collectionEdits.set(target, new Map());
-                this.collectionEdits.get(target).set(confirmed.id, adding ? next[0] : null);
+            // A failed list read cannot erase other rows. Keep only changes
+            // explicitly confirmed for this ID or tracks on this album.
+            const changes = category === target ? [confirmed] : category === 'songs' ? tracks : null;
+            if (!changes?.length) continue;
+            const rows = validated(changes, category);
+            if (!rows) return false;
+            const prior = new Map((this.saved[category] || []).map(row => [row.id, row]));
+            const edits = new Map();
+            for (const row of rows) {
+                if (category === 'albums') row.partial = false;
+                edits.set(row.id, adding ? { ...prior.get(row.id), ...row } : null);
+                prior.delete(row.id);
             }
-        }
-        for (const [category, rows] of Object.entries(updates)) {
-            if (!rows) continue;
-            this.saved[category] = rows;
-            if (this.importing) this.refreshed.add(category);
+            this.saved[category] = [...edits.values()].filter(Boolean).concat([...prior.values()]);
+            if (this.importing && !this.refreshed.has(category)) {
+                if (!this.collectionEdits.has(category)) this.collectionEdits.set(category, new Map());
+                for (const [id, row] of edits) this.collectionEdits.get(category).set(id, row);
+            }
         }
         this.changed(true);
         return true;
@@ -258,13 +273,14 @@ class LibraryStore {
         return true;
     }
 
-    finish(complete) {
+    finish(complete, musicOnly = false) {
         if (!this.importing) return false;
         this.importing = false;
         this.edits.clear();
         this.refreshed.clear();
         this.collectionEdits.clear();
-        if (complete === true) this.lastSync = Date.now();
+        if (musicOnly || (complete && this.premium)) this.interruptedEdit = false;
+        if (complete === true && !musicOnly) this.lastSync = Date.now();
         this.changed(true);
         return true;
     }
@@ -284,6 +300,7 @@ class LibraryStore {
         const temp = this.file + '.' + randomUUID() + '.tmp';
         try {
             const data = JSON.stringify({ version: 1, owner: this.owner, attempted: this.attempted,
+                interruptedEdit: this.interruptedEdit || undefined,
                 lastSync: this.lastSync, saved: this.saved, stations: Object.fromEntries(this.stations) });
             await fs.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
             await fs.writeFile(temp, data, { flag: 'wx', mode: 0o600, flush: true });
@@ -312,8 +329,14 @@ class LibraryStore {
         return true;
     }
 
-    close() {
+    close({ interruptedEdit = false } = {}) {
         if (this.closing) return this.closing;
+        if (interruptedEdit) {
+            // The server may have changed the collection before cancellation.
+            // Save only a flag on this listener's cache, never a write to retry.
+            this.interruptedEdit = true;
+            this.dirty = true;
+        }
         this.closed = true;
         this.importing = false;
         this.closing = this.flush().finally(() => {
@@ -327,4 +350,4 @@ class LibraryStore {
     }
 }
 
-module.exports = { LibraryStore, stationKey, artwork };
+module.exports = { LibraryStore, stationKey, artwork, compareVersions };
