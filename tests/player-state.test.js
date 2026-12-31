@@ -69,6 +69,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             refreshStationAudio, saveMiniBoundsNow, scheduleMiniBoundsSave, beginMiniPlayerMove, endMiniPlayerMove,
             initRelease: () => { whatsNew = prepareWhatsNew(); return whatsNew; },
             seedUpdateChecker: checker => { updateChecker = checker; },
+            getLibrary: () => library,
             seedTray: tray => { desktopTray = tray; },
             seedDiscord: presence => { discordPresence = presence; discordPresence.setPlayerState(getCurrentState()); },
             seed: (tracks, station = {}) => { currentStations[0] = { ...currentStations[0], ...station }; currentStation = currentStations[0]; currentPlaylist = tracks; currentTrackIndex = 0; isPaused = false; tracks.forEach(rememberTrack); }
@@ -88,6 +89,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             if (name === './discord-presence') return require('../discord-presence');
             if (name === './song-notifications') return require('../song-notifications');
             if (name === './diagnostics') return require('../diagnostics');
+            if (name === './library-sync') return require('../library-sync');
             if (name === './discord-config.json') return require('../discord-config.json');
             if (name === './config') return config;
             if (name === './pandora-verification') return { PandoraVerification: class { cancel() {} } };
@@ -8156,4 +8158,54 @@ test('saved rounds honor a late natural end after Pause without starting audio b
     assert.equal(resumed.stationId, prepared.stationId);
     assert.notEqual(resumed.trackToken, prepared.trackToken);
     assert.equal(restarted.progress('Trip').completed, 1);
+});
+
+test('library receives only confirmed thumbs on the originating station and rejects stale sync requests', async t => {
+    const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'panedora-player-library-'));
+    const s = setup();
+    s.electron.app.getPath = () => directory;
+    const event = { sender: s.window.webContents };
+    const invoke = (name, ...args) => s.handlers.get(name)(event, ...args);
+    s.api.login = async () => ({ success: true, listenerId: '9' });
+    s.api.hasPremiumAccess = () => false;
+    s.api.isAuthenticated = () => true;
+    s.api.request = async () => ({ totalStations: 0, stations: [] });
+    s.api.getStations = async () => [{ stationId: '12' }, { stationId: '13' }];
+    assert.equal((await invoke('AUTH:LOGIN', { username: 'test@example.invalid', password: 'fixture' })).success, true);
+    const sync = s.getLibrary();
+    t.after(async () => {
+        await sync.close();
+        fs.rmSync(directory, { recursive: true, force: true });
+    });
+    await sync.store.load();
+    await tick();
+    await sync.pending;
+    const { historySession } = s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data;
+    assert.equal(s.handlers.get('LIBRARY:SYNC')({ sender: {} }, historySession), false);
+    assert.equal(invoke('LIBRARY:SYNC', historySession + 1), false);
+    assert.equal(invoke('LIBRARY:SYNC', historySession), true);
+    assert.equal(invoke('LIBRARY:CANCEL', historySession + 1), false);
+    await sync.pending;
+    const snapshot = () => sync.store.snapshot();
+    s.seed([{ ...track(0, 'first'), musicId: 'S42', artistName: 'Artist' }], { stationId: '12' });
+    const gate = Promise.withResolvers();
+    s.api.addFeedback = () => gate.promise;
+    const saved = s.thumbUp();
+    assert.equal(snapshot().liked.length, 0);
+    s.seed([{ ...track(0, 'second'), musicId: 'S42' }], { stationId: '13' });
+    gate.resolve({ success: true, feedbackId: 'first-feedback' });
+    await saved;
+    assert.deepEqual(snapshot().liked[0].stationIds, ['12']);
+    s.api.addFeedback = async () => ({ success: false });
+    await s.thumbUp();
+    assert.deepEqual(snapshot().liked[0].stationIds, ['12']);
+    s.api.addFeedback = async () => ({ success: true, feedbackId: 'second-feedback' });
+    await s.thumbUp();
+    assert.deepEqual(snapshot().liked[0].stationIds, ['12', '13']);
+    await s.thumbDown('first');
+    assert.deepEqual(snapshot().disliked[0].stationIds, ['12']);
+    assert.deepEqual(snapshot().liked[0].stationIds, ['13']);
+    await invoke('PLAYER:UNDO_FEEDBACK', { trackToken: 'first' });
+    assert.equal(snapshot().disliked.length, 0);
+    assert.deepEqual(snapshot().liked[0].stationIds, ['13']);
 });

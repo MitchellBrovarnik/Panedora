@@ -1640,7 +1640,7 @@ const mixListeningModes = ['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Fa
 
 let mixRequest = 0;
 let pendingMixSave = null;
-async function editLocalMix(fresh = false) {
+async function editLocalMix(fresh = false, presetName = null) {
     if (document.getElementById('mix-editor') || document.body.classList.contains('mini-mode')) return;
     if (!AppState.stations.length) return showErrorToast('Wait for your stations to load before editing Shuffle.');
     const request = ++mixRequest;
@@ -1653,7 +1653,10 @@ async function editLocalMix(fresh = false) {
     const savedMix = await window.api.content.getMix().catch(() => null);
     if (request !== mixRequest || !AppState.isLoggedIn || page !== AppState.currentPage) return;
     if (!savedMix) return showErrorToast('Could not load your mix. Try again.');
-    const settings = fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined, smart: undefined } : savedMix;
+    const chosen = presetName && savedMix.presets?.find(item => item.name === presetName);
+    if (presetName && !chosen) return showErrorToast('This mix is no longer available.');
+    const settings = chosen ? { ...savedMix, mode: 'custom', ids: chosen.ids, activePreset: chosen.name } :
+        fresh ? { ...savedMix, mode: 'custom', ids: [], activePreset: null, tuneMode: undefined, smart: undefined } : savedMix;
     const historyScope = archive && archive.days !== 'off' ? 'Uses saved History' : 'This session';
     const smartChoice = (id, name, scope, help) => `
         <label>
@@ -2110,6 +2113,7 @@ async function editLocalMix(fresh = false) {
             refreshPlaybackSource();
         }
         void window.RadioHome?.refreshMix();
+        void window.DesktopLibrary?.refreshMixes();
         if (request !== mixRequest || !dialog.open) return;
         dialog.close();
         if (id === '#mix-play') {
@@ -2135,9 +2139,11 @@ function mountLibrary() {
         <input type="text" class="library-filter-input" id="library-filter"
           placeholder="Filter your stations...">
       </div>
+      <div id="library-browser"></div>
       <div class="card-grid" id="library-cards"></div>
     </div>`;
 
+    window.DesktopLibrary?.mount(document.getElementById('library-browser'));
     const filterInput = document.getElementById('library-filter');
     const refresh = debounce(() => {
         if (filterInput.isConnected && AppState.currentPage === 'library') renderLibraryPage();
@@ -2159,6 +2165,11 @@ function mountLibrary() {
 
 function renderLibraryPage() {
     const filterQuery = AppState.libraryFilter || '';
+    // Preserve the live search input and its caret across syncs and tab changes.
+    if (!document.getElementById('library-cards')) mountLibrary();
+    const filterInput = document.getElementById('library-filter');
+    if (filterInput.value !== filterQuery) filterInput.value = filterQuery;
+    if (window.DesktopLibrary && !window.DesktopLibrary.render()) return;
     const query = filterQuery.trim().toLowerCase();
     // The Shuffle shortcut exists with or without a saved Sample Shuffle row.
     const stations = AppState.stations.filter(station => !isShuffleCollectionStation(station));
@@ -2203,11 +2214,6 @@ function renderLibraryPage() {
         : `${stations.length} Stations`;
     const countLabel = !showShuffle ? stationCount : regular.length ? stationCount + ' + Shuffle' : 'Shuffle Stations';
 
-    // Keep the actual input alive through typing and passive collection
-    // refreshes so composition, the caret and undo history all survive.
-    if (!document.getElementById('library-cards')) mountLibrary();
-    const filterInput = document.getElementById('library-filter');
-    if (filterInput.value !== filterQuery) filterInput.value = filterQuery;
     DOM.pageContent.querySelector('.library-count').textContent = countLabel;
     const grid = document.getElementById('library-cards');
     const focused = document.activeElement;
@@ -3438,6 +3444,13 @@ function renderSettingsPage({ preview = false } = {}) {
     const panels = {
         appearance: appearanceSettingsHtml(),
         general: !preview && `
+            ${api.library ? `<div class="setting-row" data-setting="library sync import collection stations saved liked songs thumbs ratings albums artists playlists">
+                <div><span class="setting-label">Pandora library</span>
+                    <p class="setting-help">Panedora imports your library once and saves it on this device. Sync here for changes made in Pandora. You can keep listening while it runs.</p>
+                    <p class="setting-help" id="library-sync-status" role="status"></p>
+                </div>
+                <button class="shortcut-button" id="library-sync" aria-describedby="library-sync-status">Sync from Pandora</button>
+            </div>` : ''}
             <div class="setting-row" data-setting="mini player compact classic window">
                 <div>
                     <label class="setting-label" for="legacy-miniplayer-toggle">Use legacy miniplayer</label>
@@ -3514,6 +3527,7 @@ function renderSettingsPage({ preview = false } = {}) {
     const filter = bindSettingsNavigation();
     const resetAppearance = bindAppearanceSettings(filter);
     document.getElementById('submit-diagnostic-log')?.addEventListener('click', openDiagnosticLog);
+    window.DesktopLibrary?.bindSettings();
     const colorblind = document.getElementById('colorblind-mode');
     colorblind.onchange = () => applyColorblindMode(colorblind.value);
     if (preview) return;
@@ -4677,6 +4691,7 @@ function updatePlayerUI(state) {
     const changedTrack = state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken;
     if (changedStation || changedTrack || state.stationLoading || state.streamBlocked) dismissMixToast();
     if (changedStation) stationModesRequest = null;
+    if (changedStation || changedTrack) void window.DesktopLibrary?.refreshMixes();
     // A refill can deliberately restart a repeated token. Releasing a drag
     // from the previous entry must not seek the replacement audio.
     if (changedTrack || state.reloadAudio) activeProgressScrub?.cancel();
@@ -5418,6 +5433,7 @@ function initEventListeners() {
 // ============================================================================
 
 function initAPIListeners() {
+    window.api.library?.onUpdate(window.DesktopLibrary.receive);
     initWhatsNew();
     const shortcuts = window.api.shortcuts;
     if (shortcuts) {
@@ -6185,6 +6201,7 @@ function initAPIListeners() {
         AppState.appVersion = status.appVersion;
         document.querySelector('#settings-confirm[open]')?.close();
         window.RadioHome?.login(status);
+        window.DesktopLibrary?.login(status);
         window.SongQueue?.login(status);
         whatsNew = status.isLoggedIn && status.whatsNew ? { ...status.whatsNew } : null;
         if (!status.isLoggedIn) closeImmersive();

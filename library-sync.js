@@ -1,0 +1,135 @@
+// One instance per signed-in desktop session. Only the main process can
+// choose an account, contact Pandora, or commit imported records to disk.
+const { LibraryStore } = require('./library-store');
+const { readLibrary } = require('./library-reader');
+
+const errors = {
+    'rate limited': 'Pandora asked us to wait. Try syncing later.',
+    'stream conflict': 'Sync paused because another device is listening. Try again later.',
+    'verification required': 'Pandora needs verification. Finish signing in, then sync again.',
+    'sign-in required': 'Sign in again to finish syncing.',
+    'listener changed': 'The Pandora account changed. Sign in again before syncing.',
+    cancelled: 'Sync cancelled. You can sync again in Settings.'
+};
+const saveWarning = 'Panedora could not save your library on this device.';
+
+class LibrarySync {
+    constructor({ api, account, directory, listenerId, premium, isShuffleStation, publish,
+        read = readLibrary, store = new LibraryStore({ directory, account, premium }) }) {
+        this.api = api;
+        this.listenerId = listenerId;
+        this.premium = premium;
+        this.isShuffleStation = isShuffleStation;
+        this.publish = publish;
+        this.read = read;
+        this.store = store;
+        this.status = { running: false, loading: true };
+    }
+
+    send(withData = false) {
+        if (this.closed) return;
+        const update = { status: this.status };
+        if (withData) update.library = this.store.snapshot();
+        this.publish(update);
+    }
+
+    async open() {
+        try {
+            if (await this.store.load() === false) {
+                this.status = { error: 'Could not read your library on this device. Restart Panedora to try again.', unavailable: true };
+                this.send();
+                return;
+            }
+            if (this.closed) return;
+            const library = this.store.snapshot();
+            this.status = { running: false };
+            this.publish({ status: this.status, library });
+            if (!library.attempted) this.start();
+        } catch {
+            this.status = { running: false, error: 'Could not load your saved library. Try syncing again.' };
+            this.send();
+        }
+    }
+
+    start() {
+        if (this.closed || this.status.loading || this.status.unavailable || this.controller || !this.api.isAuthenticated() ||
+            this.api.hasPremiumAccess() !== this.premium) return false;
+        this.controller = new AbortController();
+        this.status = { running: true, stage: 'Starting sync' };
+        this.send();
+        this.pending = this.run(this.controller);
+        return true;
+    }
+
+    cancel() {
+        if (!this.controller || this.controller.signal.aborted) return false;
+        this.controller.abort();
+        return true;
+    }
+
+    async run(controller) {
+        const signal = controller.signal;
+        const isCurrent = () => !this.closed && !signal.aborted && this.controller === controller &&
+            this.api.isAuthenticated() && this.api.hasPremiumAccess() === this.premium;
+        let result, rejected = false;
+        try {
+            this.store.begin();
+            // Persist the one-time attempt even if the app quits mid-import.
+            await this.store.flush();
+            let stations = 0;
+            if (isCurrent()) result = await this.read(this.api, {
+                premium: this.premium, listenerId: this.listenerId, isShuffleStation: this.isShuffleStation,
+                signal, isCurrent,
+                progress: data => {
+                    if (!isCurrent()) return;
+                    this.status = { running: true, ...data };
+                    this.send();
+                },
+                onStations: ids => { if (isCurrent() && !this.store.prune(ids)) rejected = true; },
+                onCollection: (category, rows) => {
+                    if (!isCurrent()) return;
+                    if (!this.store.collection(category, rows)) rejected = true;
+                    this.send(true);
+                },
+                onStation: (id, rows) => {
+                    if (!isCurrent()) return;
+                    if (!this.store.station(id, rows)) rejected = true;
+                    // Batch partial snapshots so a large library isn't copied on every request.
+                    if (++stations % 5 === 0) this.send(true);
+                }
+            });
+        } catch {
+            // Never send a raw API error (or any account identifiers) to the UI.
+        }
+        if (this.closed) return;
+        const complete = isCurrent() && !rejected && result?.complete === true;
+        const reason = signal.aborted ? 'cancelled' : result?.reason;
+        this.store.finish(complete);
+        const saved = await this.store.flush().catch(() => false);
+        this.controller = null;
+        const error = !saved ? saveWarning : complete ? null :
+            errors[reason] || 'Sync incomplete. Try syncing again in Settings.';
+        this.status = { running: false, error };
+        this.send(true);
+    }
+
+    rate(stationId, track, positive) {
+        if (this.closed || !stationId || !track.id) return;
+        this.store.rate(String(stationId), track, positive);
+        if (!this.status.loading) this.send(true);
+        void this.store.flush().then(ok => {
+            if (!ok && !this.closed) {
+                this.status = { ...this.status, error: saveWarning };
+                this.send();
+            }
+        });
+    }
+
+    close() {
+        this.closed = true;
+        this.cancel();
+        return this.store.close();
+    }
+}
+
+module.exports = { LibrarySync };

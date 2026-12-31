@@ -33,6 +33,7 @@ const { UpdateChecker, DOWNLOAD_URL, parseVersion } = require('./update-checker'
 const { DiscordPresence } = require('./discord-presence');
 const { SongNotifications, canShowSongNotification } = require('./song-notifications');
 const { Diagnostics, ShuffleModeTrace } = require('./diagnostics');
+const { LibrarySync } = require('./library-sync');
 const discordConfig = require('./discord-config.json');
 
 let uiWindow = null;
@@ -62,6 +63,7 @@ let currentStations = [];
 let stationReadRevision = 0;
 const pendingStationRemovals = new Set();
 let accountRevision = 0;
+let library = null;
 let pendingLogout = null;
 let signedOut = false;
 let signOutUnsaved = false;
@@ -193,6 +195,7 @@ function createUIWindow() {
     }
 
     uiWindow.on('closed', () => {
+        closeLibrary();
         keyboardShortcuts?.dispose();
         keyboardShortcuts = null;
         isMiniPlayer = false;
@@ -212,6 +215,7 @@ function createUIWindow() {
     });
     for (const event of ['did-start-loading', 'render-process-gone']) {
         uiWindow.webContents.on(event, () => {
+            closeLibrary();
             keyboardShortcuts?.record(null);
             cancelStreamPrompt();
             discordPresence?.invalidatePlayback();
@@ -405,6 +409,7 @@ function resetShuffleHistory() {
 }
 
 function sendLoginStatus(isLoggedIn, account) {
+    closeLibrary();
     signedOut = !isLoggedIn;
     pendingReplay = null;
     cancelMixPreparation();
@@ -625,6 +630,7 @@ function rememberTrack(track) {
     songHistory.push({
         songTitle: track.songTitle,
         stationFeedback: !track.catalogId,
+        stationId: track.stationId || currentStation?.stationId,
         catalogId: [track.catalogId, track.pandoraId, String(track.musicId).replace(/^S(\d+)$/, 'TR:$1')]
             .find(id => /^TR:\d+$/.test(id)) || null,
         duration: track.trackLength || 0,
@@ -936,11 +942,26 @@ async function pausePlayer(position) {
 // ============================================================================
 
 async function login(username, password) {
+    closeLibrary();
     const result = await api.login(username, password);
 
     if (result.success) {
         sendLoginStatus(true, username);
-        await loadStations();
+        const session = accountRevision;
+        const stations = loadStations();
+        if (api.isAuthenticated?.() && session === accountRevision) {
+            const premium = api.hasPremiumAccess();
+            library = new LibrarySync({
+                api, account: result.listenerId ? 'listener:' + result.listenerId : 'login:' + username.trim().toLowerCase(),
+                directory: app.getPath('userData'),
+                premium, listenerId: result.listenerId, isShuffleStation,
+                publish: data => {
+                    if (session === accountRevision && !playbackBlocked()) sendToUI('UI:LIBRARY', { session, ...data });
+                }
+            });
+            void library.open();
+        }
+        await stations;
     }
     // Don't sendLoginStatus(false) on failure — the UI already shows the
     // login form and will display the error inline without re-rendering.
@@ -965,7 +986,14 @@ async function restoreSavedSession({ refreshSession = false, isCurrent = () => t
     console.log('[Main] Attempting sign-in with saved credentials...');
     if (refreshSession) {
         // Keep the player mounted during a silent session renewal.
-        return api.login(creds.email, creds.password, { refreshSession, isCurrent });
+        const result = await api.login(creds.email, creds.password, { refreshSession, isCurrent });
+        if (result.success && account === accountRevision && isCurrent() && library &&
+            (api.hasPremiumAccess() !== library.premium || String(result.listenerId) !== String(library.listenerId))) {
+            closeLibrary();
+            sendToUI('UI:LIBRARY', { session: accountRevision, library: {},
+                status: { unavailable: true, error: 'Your account changed. Sign in again to load your library.' } });
+        }
+        return result;
     }
     const result = await login(creds.email, creds.password);
     if (!result.success) {
@@ -2471,6 +2499,20 @@ ipcMain.handle('PLAYER:REPLAY', async (event, id) => {
     return true;
 });
 
+// Use the originating station, even if the listener switched while a thumb
+// was being saved, or rated an older song from a different station in a mix.
+function libraryRating(track, stationId, positive) {
+    const target = library;
+    return () => {
+        if (!target || target !== library || !stationId) return;
+        target.rate(stationId, {
+            id: SmartShuffle.recordingId(track), name: track.songTitle,
+            artist: track.artistName, album: track.albumTitle,
+            duration: track.trackLength || track.duration, image: track.coverArt || PandoraAPI.getHighResArt(track.albumArt)
+        }, positive);
+    };
+}
+
 async function setTrackFeedback(isPositive) {
     const track = currentPlaylist[currentTrackIndex];
     if (track?.catalogId) return { success: false, error: 'Thumbs are available on stations.' };
@@ -2479,11 +2521,13 @@ async function setTrackFeedback(isPositive) {
     if (feedbackForTrack(track) === (isPositive ? 'thumbUp' : 'thumbDown')) return { success: true };
     const selection = selectionRevision;
     const pause = pauseRevision;
+    const confirmed = libraryRating(track, track.stationId || currentStation?.stationId, isPositive);
     const result = await api.addFeedback(track.trackToken, isPositive);
     if (!result.success) {
         sendPlayerState(getCurrentState());
         return { success: false, error: 'Could not save your thumb. Please try again.' };
     }
+    confirmed();
     track.rating = rating;
     track.songRating = rating;
     track.feedbackId = result.feedbackId || null;
@@ -2511,12 +2555,14 @@ async function setHistoryFeedback(isPositive, trackToken) {
     if (histItem.stationFeedback === false) return { success: false, error: 'Thumbs are available on stations.' };
     const wanted = isPositive ? 'liked' : 'disliked';
     if (histItem.feedback === wanted) return { success: true };
+    const confirmed = libraryRating(histItem, histItem.stationId, isPositive);
     const result = await api.addFeedback(trackToken, isPositive);
     if (!result.success) {
         sendPlayerState(getCurrentState());
         return { success: false, error: 'Could not save your thumb. Please try again.' };
     }
     const rating = isPositive ? 1 : -1;
+    confirmed();
     const feedbackId = result.feedbackId || null;
     histItem.feedback = wanted;
     histItem.feedbackId = feedbackId;
@@ -2545,6 +2591,17 @@ function isAppRenderer(event) {
     return event.sender === uiWindow?.webContents &&
         (!event.senderFrame || event.senderFrame === uiWindow.webContents.mainFrame);
 }
+
+function closeLibrary() {
+    const previous = library;
+    library = null;
+    void previous?.close();
+}
+
+ipcMain.handle('LIBRARY:SYNC', (event, session) => isAppRenderer(event) && !playbackBlocked() &&
+    session === accountRevision && !!library?.start());
+ipcMain.handle('LIBRARY:CANCEL', (event, session) => isAppRenderer(event) && !playbackBlocked() &&
+    session === accountRevision && !!library?.cancel());
 
 ipcMain.handle('DIAGNOSTICS:REPORT', event => isAppRenderer(event) ? diagnostics?.report(shuffleTrace?.report()) : null);
 ipcMain.handle('DIAGNOSTICS:STARTUP_NOTICE', event =>
@@ -2745,6 +2802,7 @@ ipcMain.handle('AUTH:LOGOUT', () =>
     pendingLogout ??= logout().finally(() => { pendingLogout = null; }));
 
 async function logout() {
+    closeLibrary();
     cancelMixPreparation();
     resetShuffleHistory();
     accountRevision++;
@@ -2973,8 +3031,10 @@ ipcMain.handle('PLAYER:UNDO_FEEDBACK', async (event, { trackToken }) => {
     if (!feedbackId) {
         return { success: false, error: 'This saved thumb could not be removed here. You can change it in Pandora.' };
     }
+    const confirmed = libraryRating(histItem || track, histItem?.stationId || track?.stationId || currentStation?.stationId, null);
     const result = await api.deleteFeedback(feedbackId);
     if (result.success) {
+        confirmed();
         if (track) { track.rating = 0; track.songRating = 0; track.feedbackId = null; }
         if (histItem) { histItem.feedback = null; histItem.feedbackId = null; }
         sendPlayerState(getCurrentState());
@@ -3700,6 +3760,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+    closeLibrary();
     cancelMixPreparation();
     // Quit can arrive before the pause finishes or after a temporary file lock.
     if (pendingLogout || signOutUnsaved) config.clearAll();

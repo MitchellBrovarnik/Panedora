@@ -1,0 +1,240 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { JSDOM } = require('jsdom');
+
+const script = fs.readFileSync(path.join(__dirname, '..', 'library-view.js'), 'utf8');
+const song = { id: 'TR:1', name: 'Anchor', artist: 'Echo', album: 'Skies', albumId: 'AL:1',
+    duration: 189, addedTime: Date.UTC(2026, 0, 10) };
+const other = { id: 'TR:2', name: 'Zephyr', artist: 'Storm', album: 'Skies', albumId: 'AL:2', addedTime: Date.UTC(2026, 0, 14) };
+
+function setup(t, initial = {}) {
+    const dom = new JSDOM('<input id="library-filter"><div id="root"></div><div id="library-cards"></div>',
+        { runScripts: 'outside-only' });
+    t.after(() => dom.window.close());
+    const { window } = dom;
+    const { document } = window;
+    window.eval(script);
+    const one = selector => document.querySelector(selector);
+    const all = selector => [...document.querySelectorAll(selector)];
+    const control = label => one('[aria-label="' + label + '"]');
+    const calls = [];
+    const handlers = { selectTab: tab => update({ tab, query: '' }) };
+    for (const action of ['playSong', 'queueSong', 'playStation', 'playMix', 'editMix', 'openArtist', 'openAlbum']) {
+        handlers[action] = value => calls.push([action, value]);
+    }
+    const view = window.PanedoraLibrary.mount(one('#root'), handlers);
+    let state = {
+        tab: 'stations', query: '', premium: true, status: {}, mixes: [],
+        stations: [{ stationId: '1', name: 'Beach' }, { stationId: '2', name: 'Drive' }, { id: '3', name: 'Focus' }],
+        library: { songs: [song, other], lastSync: 123,
+            liked: [{ ...song, stationIds: ['1', '2'] }, { ...other, stationIds: ['3'] }],
+            disliked: [{ ...song, stationIds: ['3'] }],
+            artists: [{ id: 'AR:1', name: 'Echo' }, { id: 'AR:2', name: 'Storm' }],
+            albums: [{ id: 'AL:1', name: 'Skies', artist: 'Echo', trackCount: 10 }, { id: 'AL:2', name: 'Skies', artist: 'Storm' }]
+        }, ...initial
+    };
+    function update(options) {
+        state = { ...state, ...options };
+        view.update(state);
+    }
+    function choose(label, value) {
+        const select = control(label);
+        select.value = value;
+        select.dispatchEvent(new window.Event('change', { bubbles: true }));
+    }
+    update({});
+    return { window, document, one, all, control, update, choose, calls, library: state.library };
+}
+
+test('Library tab navigation wraps, ignores modified keys and preserves the shared filter', t => {
+    const { one, all, document, window, update } = setup(t);
+    const input = one('input');
+    input.value = 'draft';
+    input.focus();
+    update({ status: { running: true, station: 2, totalStations: 120 } });
+    assert.equal(document.activeElement, input);
+    assert.equal(input.value, 'draft');
+    assert.match(one('[role=status]').textContent, /2 of 120/);
+    assert.deepEqual(all('[role=tab]').map(node => node.textContent),
+        ['Stations', 'Mixes', 'Liked', 'Songs', 'Artists', 'Albums', 'Playlists']);
+    assert.equal(all('[role=tab][tabindex="0"]').length, 1);
+    const move = (key, fields = {}) => one('[aria-selected=true]').dispatchEvent(new window.KeyboardEvent('keydown', {
+        key, bubbles: true, cancelable: true, ...fields
+    }));
+    assert.equal(move('ArrowLeft', { ctrlKey: true }), true);
+    assert.equal(move('ArrowLeft'), false);
+    assert.equal(document.activeElement.textContent, 'Playlists');
+    move('Home');
+    assert.equal(one('#library-section').hidden, true);
+    move('ArrowRight');
+    assert.equal(one('[aria-selected=true]').textContent, 'Mixes');
+    move('End');
+    assert.equal(one('[aria-selected=true]').textContent, 'Playlists');
+});
+
+test('Plus shows stations, mixes and station feedback without direct play or queue', t => {
+    const { update, all, one, calls } = setup(t, { premium: false, tab: 'songs' });
+    assert.deepEqual(all('[role=tab]').map(node => node.textContent), ['Stations', 'Mixes', 'Liked']);
+    assert.equal(one('[aria-selected=true]').textContent, 'Stations');
+    update({ tab: 'liked' });
+    assert.equal(one('.lv-play, .lv-queue'), null);
+    one('.lv-station').click();
+    assert.deepEqual(calls, [['playStation', '1']]);
+    update({ premium: true });
+    assert.ok(one('.lv-play'));
+    assert.equal(all('[role=tab]').length, 7);
+});
+
+test('Rated both ways filters cached recordings by ID and preserves each direction’s stations', t => {
+    const { one, all, control, library, update } = setup(t, { tab: 'liked' });
+    control('Rated both ways · 1').click();
+    assert.equal(all('.lv-play').length, 1);
+    assert.equal(one('.lv-name strong').textContent, 'Anchor');
+    assert.equal(one('.lv-votes').textContent, '2 thumbs up across 2 stations');
+    control('Disliked 1').click();
+    assert.equal(one('.lv-station').textContent, 'Focus');
+    update({ library: { ...library, disliked: [{ ...library.disliked[0], id: 'TR:555' }] } });
+    assert.equal(control('Rated both ways · 1'), null);
+    control('Liked 2').click();
+    assert.equal(all('.lv-play').length, 2);
+});
+
+test('ratings keep opposite votes separate and expose every source station without duplicating songs', t => {
+    const { one, all, control, choose, calls, library, update } = setup(t, { tab: 'liked' });
+    assert.equal(all('[data-id="TR:1"]').length, 1);
+    assert.equal(one('.lv-badge').textContent, '+1');
+    assert.equal(one('.lv-votes').textContent, '3 thumbs up across 3 stations');
+    one('summary').click();
+    control('Play station Drive').click();
+    control('Add Anchor to queue').click();
+    choose('Filter ratings by station', '3');
+    assert.ok(control('Liked 1'));
+    assert.equal(one('.lv-name strong').textContent, 'Zephyr');
+    control('Disliked 1').click();
+    assert.equal(one('.lv-votes').textContent, '1 thumb down across 1 station');
+    control('Play Anchor').click();
+    assert.deepEqual(calls, [['playStation', '2'], ['queueSong', library.liked[0]], ['playSong', library.disliked[0]]]);
+    choose('Filter ratings by station', '');
+    control('Liked 2').click();
+    update({ query: '  dRivE ' });
+    assert.equal(all('.lv-play').length, 1);
+    assert.equal(one('.lv-name strong').textContent, 'Anchor');
+    update({ query: 'missing' });
+    assert.match(one('.lv-empty').textContent, /No matches/);
+});
+
+test('mix choices respect weights, progress, missing stations, edit, new and shuffle actions', t => {
+    const mixes = [{ name: 'Weekend', ids: ['1', '2', '4'], tuneMode: 'Discovery', weights: { 2: 3 },
+        progress: { total: 5, completed: 2 } }, { name: 'Work', ids: ['3'] }];
+    const { one, all, control, update, choose, calls } = setup(t, { tab: 'mixes', mixes });
+    assert.match(one('.lv-hero').textContent, /3 stations · Weighted · Discovery/);
+    assert.equal(one('progress').value, 2);
+    assert.equal(one('progress').max, 5);
+    assert.equal(all('.lv-member').at(-1).disabled, true);
+    one('.lv-member').click();
+    control('Resume mix').click();
+    control('Edit mix').click();
+    choose('Choose saved mix', 'Work');
+    control('Play mix').click();
+    control('New mix').click();
+    control('Pandora Shuffle').click();
+    assert.deepEqual(calls, [['playStation', '2'], ['playMix', 'Weekend'], ['editMix', 'Weekend'],
+        ['playMix', 'Work'], ['editMix', null], ['playMix', null]]);
+    update({ query: 'beach' });
+    assert.equal(one('h2').textContent, 'Weekend');
+    update({ mixes: [], query: '' });
+    assert.ok(control('New mix'));
+    assert.equal(one('.lv-hero'), null);
+});
+
+test('songs sort a copy, search album and artist, and pass the original track to separate actions', t => {
+    const { one, all, control, choose, update, calls, library } = setup(t, { tab: 'songs' });
+    assert.equal(one('.lv-name strong').textContent, 'Zephyr');
+    assert.equal(library.songs[0], song);
+    choose('Sort songs', 'name');
+    assert.equal(one('.lv-name strong').textContent, 'Anchor');
+    assert.equal(one('.lv-row[data-id] .lv-time').textContent, '3:09');
+    update({ query: 'eCHO' });
+    control('Play Anchor').click();
+    control('Add Anchor to queue').click();
+    assert.deepEqual(calls, [['playSong', song], ['queueSong', song]]);
+    update({ query: 'skies' });
+    assert.equal(all('.lv-play').length, 2);
+});
+
+test('artist and album panes show only collected tracks for the selected item, even with duplicate album names', t => {
+    const { one, all, control, choose, update, calls, library } = setup(t, { tab: 'artists' });
+    control('Storm').click();
+    assert.equal(one('.lv-play strong').textContent, 'Zephyr');
+    control('Browse artist').click();
+    one('.lv-release').click();
+    update({ tab: 'albums' });
+    assert.equal(all('.lv-play').length, 1);
+    assert.equal(one('.lv-play strong').textContent, 'Anchor');
+    control('Play album').click();
+    choose('Choose album', 'AL:2');
+    assert.equal(one('.lv-play strong').textContent, 'Zephyr');
+    assert.deepEqual(calls, [['openArtist', library.artists[1]], ['openAlbum', library.albums[1]], ['openAlbum', library.albums[0]]]);
+    update({ library: { ...library, songs: [] } });
+    assert.match(one('.lv-details').textContent, /No individual songs/);
+});
+
+test('playlist grid and list use text nodes, support zero tracks and omit unavailable actions', t => {
+    const playlists = [{ id: 'PL:1', name: '<img onerror=alert(1)>', image: 'file:///secret', trackCount: 0 },
+        { id: 'PL:2', name: 'Sleep', trackCount: 1, addedTime: Date.UTC(2025, 2, 4) }];
+    const { one, control, update } = setup(t, { tab: 'playlists', library: { playlists } });
+    assert.equal(one('article h4').textContent, 'Sleep');
+    assert.match(one('article small').textContent, /1 song · .*2025/);
+    assert.equal(one('article button, article img'), null);
+    control('List view').click();
+    update({ query: 'onerror' });
+    assert.equal(one('.lv-list h4').textContent, playlists[0].name);
+    assert.equal(one('article small').textContent, '0 songs');
+});
+
+test('sync progress preserves focus, and empty states distinguish loading, incomplete, and synced lists', t => {
+    const { one, update, document } = setup(t, { tab: 'songs', status: { running: true } });
+    const play = one('.lv-play');
+    play.focus();
+    update({ status: { running: true, retryInSeconds: 15 } });
+    assert.equal(document.activeElement, play);
+    assert.match(one('[role=status]').textContent, /Retrying in 15s/);
+    update({ library: {} });
+    assert.match(one('.lv-empty').textContent, /Loading songs/);
+    update({ status: { error: 'Sync cancelled' }, library: { attempted: true } });
+    assert.match(one('.lv-empty').textContent, /Settings/);
+    update({ status: {}, library: { lastSync: 1234 } });
+    assert.match(one('.lv-empty').textContent, /No songs yet/);
+});
+
+test('long lists render incrementally and the filter still sees late results', t => {
+    const songs = Array.from({ length: 201 }, (_, i) => ({ name: 'Song ' + i, id: 'TR:' + i }));
+    const { one, all, update, document } = setup(t, { tab: 'songs', library: { songs } });
+    assert.equal(all('.lv-play').length, 80);
+    one('.lv-more').click();
+    assert.equal(all('.lv-play').length, 160);
+    assert.equal(document.activeElement, all('.lv-play')[80]);
+    update({ query: 'Song 200' });
+    assert.equal(all('.lv-play').length, 1);
+    assert.equal(one('.lv-play strong').textContent, 'Song 200');
+});
+
+test('new batches of ratings preserve open station lists, expanded pages and keyboard focus', t => {
+    const liked = Array.from({ length: 85 }, (_, i) => ({ name: 'Song ' + i, id: 'TR:' + i, stationIds: ['1', '3'] }));
+    const { one, all, update, document } = setup(t, { tab: 'liked', library: { liked }, status: { running: true } });
+    one('.lv-more').click();
+    const summary = all('summary').at(-1);
+    summary.focus();
+    summary.click();
+    update({ library: { liked: [...liked, { name: 'New', id: 'TR:99', stationIds: ['1'] }] } });
+    assert.equal(all('.lv-play').length, 86);
+    assert.equal(one('details[open] summary').getAttribute('aria-label'), 'Stations for Song 84');
+    assert.equal(document.activeElement, one('details[open] summary'));
+    update({ status: {}, library: { liked, attempted: true } });
+    assert.match(one('[role=status]').textContent, /Settings/);
+    update({ status: { loading: true }, library: {} });
+    assert.match(one('[role=status]').textContent, /Loading saved library/);
+    assert.doesNotMatch(one('.lv-empty').textContent, /Settings/);
+});

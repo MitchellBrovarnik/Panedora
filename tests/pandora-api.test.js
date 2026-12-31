@@ -21,7 +21,8 @@ function setup(responses) {
             const next = typeof fixture === 'function' ? await fixture() : fixture;
             assert.ok(next, 'Unexpected extra request');
             if (next instanceof Error) throw next;
-            return { ok: next.status === 200, status: next.status, text: async () => JSON.stringify(next.body) };
+            return { ok: next.status === 200, status: next.status, headers: new Headers(next.headers),
+                text: async () => next.raw ?? JSON.stringify(next.body) };
         } }
     };
     const config = {
@@ -699,6 +700,49 @@ test('HTTP 429 stream violations are distinguished from ordinary rate limits', a
     assert.equal((await api.getPlaylist('station')).streamConflict, true);
     assert.equal((await api.getPlaylist('station')).streamConflict, undefined);
     assert.equal(calls.length, 2);
+});
+
+test('a malformed tracks field on a throttle does not break stream conflict detection', () => {
+    const { api } = setup([]);
+    const API = api.constructor;
+    assert.equal(API.isStreamConflict({ tracks: {}, errorString: 'RATE_LIMITED' }), false);
+    assert.equal(API.isStreamConflict({ tracks: [{ trackType: 'SimStreamViolationItem' }] }), true);
+});
+
+test('HTTP 429 exposes only the header delay for JSON and plain text without retrying', async () => {
+    const body = { errorString: 'RATE_LIMITED', retryAfterMs: 1 };
+    for (const [value, expected] of [['120', 120000], ['0', 0], ['9'.repeat(25), Infinity],
+        ['-2', undefined], ['1.5', undefined], ['invalid', undefined], [null, undefined]]) {
+        const headers = value === null ? {} : { 'Retry-After': value };
+        for (const fixture of [{ body }, { raw: 'Please wait' }]) {
+            const { api, calls } = setup([{ status: 429, headers, ...fixture }]);
+            await assert.rejects(api.request('/v1/station/getStationFeedback', {}, { background: true }), error => {
+                assert.equal(error.status, 429);
+                assert.equal(error.retryAfterMs, expected);
+                assert.equal(error.headers, undefined);
+                if (fixture.body) assert.equal(error.errorString, 'RATE_LIMITED');
+                return true;
+            });
+            assert.equal(calls.length, 1);
+        }
+    }
+});
+
+test('HTTP 429 accepts an HTTP-date and respects the server clock if the local clock is ahead', async () => {
+    const target = Math.floor(Date.now() / 1000) * 1000 + 120000;
+    const { api } = setup([
+        { status: 429, headers: { 'retry-after': new Date(target).toUTCString() }, body: {} },
+        { status: 429, headers: { 'retry-after': 'Mon, 01 Jan 2024 00:01:15 GMT', date: 'Mon, 01 Jan 2024 00:00:00 GMT' }, raw: '' },
+        { status: 429, headers: { 'retry-after': 'Mon, 01 Jan 2024 00:00:00 GMT' }, body: {} },
+        { status: 503, headers: { 'retry-after': '120' }, body: {} }
+    ]);
+    const start = Date.now();
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), error =>
+        error.retryAfterMs >= target - Date.now() && error.retryAfterMs <= target - start);
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), { status: 429, retryAfterMs: 75000 });
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), { status: 429, retryAfterMs: 0 });
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), error =>
+        error.status === 503 && !Object.hasOwn(error, 'retryAfterMs'));
 });
 
 test('normal resumption does not request takeover; explicit takeover uses the resume endpoint', async () => {

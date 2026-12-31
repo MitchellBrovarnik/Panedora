@@ -1,0 +1,288 @@
+// Main process only. A completed list can replace a cached list, including
+// when it is empty. Neither a failed read nor a partial page can do that.
+const { setTimeout: wait } = require('node:timers/promises');
+const { recordingId } = require('./smart-shuffle');
+const { catalogArtwork } = require('./pandora-catalog');
+const { stationKey, artwork } = require('./library-store');
+
+const categories = { artists: 'AR', albums: 'AL', playlists: 'PL', songs: 'TR' };
+const scalar = value => (typeof value === 'string' && !!value.trim()) || Number.isSafeInteger(value);
+
+function count(value) {
+    if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
+    return Number.isSafeInteger(value) && value >= 0 && value <= 1000000 ? value : null;
+}
+
+function text(...values) {
+    return values.find(v => typeof v === 'string' && v.trim())?.trim().slice(0, 512) || '';
+}
+
+function imageFor(...sources) {
+    for (const source of sources) {
+        if (!source) continue;
+        const image = artwork(catalogArtwork(source));
+        if (image) return image;
+        const covers = [source.albumArt, source.art].filter(Array.isArray).flat()
+            .sort((a, b) => Number(b?.size) - Number(a?.size));
+        for (const cover of covers) {
+            const image = artwork(catalogArtwork({ artUrl: cover?.url }));
+            if (image) return image;
+        }
+    }
+    return null;
+}
+
+function addedTime(value) {
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) value = Date.parse(value);
+    if (typeof value === 'string' && /^\d+$/.test(value)) value = Number(value);
+    if (!Number.isSafeInteger(value) || value <= 0 || value > 8640000000000000) return;
+    return value < 1e11 ? value * 1000 : value;
+}
+
+function duration(value) {
+    if (typeof value !== 'string' && typeof value !== 'number') return 0;
+    const seconds = Number(value);
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : 0;
+}
+
+function collected(type, item, { annotations }) {
+    const id = item?.pandoraId;
+    if (typeof id !== 'string' || !id.startsWith(type + ':') ||
+        !(type === 'PL' ? /^PL:\d{1,20}(:\d{1,20})?$/ : /^(AR|AL|TR):\d{1,20}$/).test(id)) return;
+    // Annotations include related artists and albums that may not be saved.
+    const meta = annotations?.[id] || {};
+    if (meta.pandoraId != null && meta.pandoraId !== id) return;
+    const albumId = [item.albumPandoraId, item.albumId, meta.albumId].find(v => typeof v === 'string' && /^AL:\d{1,20}$/.test(v));
+    const artistId = [item.artistPandoraId, item.artistId, meta.artistId].find(v => typeof v === 'string' && /^AR:\d{1,20}$/.test(v));
+    const album = albumId && annotations?.[albumId];
+    const artist = artistId && annotations?.[artistId];
+    const trackCount = count(meta.totalTracks ?? item.totalTracks ?? meta.trackCount ?? item.trackCount ??
+        (Array.isArray(meta.tracks) ? meta.tracks.length : undefined));
+    return {
+        id, name: text(item.name, meta.name), image: imageFor(item, meta, album),
+        artist: text(item.artistName, meta.artistName, artist?.name),
+        album: text(item.albumName, meta.albumName, item.albumTitle, meta.albumTitle, album?.name), albumId,
+        duration: duration(item.duration ?? meta.duration ?? item.trackLength ?? meta.trackLength),
+        addedTime: addedTime(item.addedTime), trackCount: trackCount ?? undefined
+    };
+}
+
+function matchesFeedback(row, stationId, positive) {
+    return (row.stationId == null || stationKey(row.stationId) === stationId) &&
+        (row.isPositive == null || row.isPositive === positive) &&
+        (row.positive == null || row.positive === positive);
+}
+
+function rating(row, stationId, positive) {
+    const id = recordingId(row);
+    if (!id || !matchesFeedback(row, stationId, positive)) return;
+    return { id, positive, name: text(row.songTitle, row.name), artist: text(row.artistName),
+        album: text(row.albumTitle, row.albumName), image: imageFor(row), duration: duration(row.trackLength ?? row.duration) };
+}
+
+// Advance by raw page length, but verify the reported total against distinct
+// rows. Overlapping pages must not inflate the total or stall the reader.
+function pages({ load, list, total, size, limit = 50, normalize, category }) {
+    const rows = new Map();
+    let offset = 0, reported, version, page = 0;
+    const result = { rows, category, complete: false, next };
+    async function next() {
+        const reply = await load(offset, size);
+        if (!reply) return false;
+        const start = category ? reply.offset : reply.startIndex;
+        if (start != null && count(start) !== offset) return false;
+        if (category && reply.version != null) {
+            if (!scalar(reply.version) || (version !== undefined && version !== String(reply.version))) return false;
+            version = String(reply.version);
+        }
+        if (reply[total] != null) {
+            const n = count(reply[total]);
+            if (n === null || (reported !== undefined && n !== reported)) return false;
+            reported = n;
+        }
+        // Only the collection endpoints omit the array on confirmed empty.
+        const items = category && reply[list] === undefined && reported === 0 ? [] : reply[list];
+        if (!Array.isArray(items) || items.length > size) return false;
+        const before = rows.size;
+        for (const item of items) {
+            const row = normalize(item, reply);
+            if (!row) return false;
+            const key = list === 'feedback' && scalar(item.feedbackId) ? 'feedback:' + item.feedbackId : row.id;
+            const prior = rows.get(key);
+            if (prior && (prior.id !== row.id || prior.eligible !== row.eligible)) return false;
+            if (!prior) rows.set(key, row);
+        }
+        offset += items.length;
+        page++;
+        result.complete = rows.size === reported;
+        return rows.size > before && page < limit &&
+            (reported === undefined ? items.length >= size : rows.size < reported);
+    }
+    return result;
+}
+
+function savedList(category, type, read) {
+    const playlist = type === 'PL';
+    return pages({ category, list: 'items', total: 'totalCount', size: 40,
+        normalize: (item, reply) => collected(type, item, reply),
+        load(offset, limit) {
+            const request = { offset, limit, annotationLimit: limit,
+                sortOrder: playlist ? 'MOST_RECENT_MODIFIED' : type === 'AR' ? 'ALPHA' : 'MOST_RECENT_ADDED' };
+            const stage = 'Reading saved ' + category;
+            return playlist ? read(stage, '/v6/collections/getSortedPlaylists',
+                { request, isRecentModifiedPlaylists: false, allowedTypes: ['TR', 'AM'] })
+                : read(stage, '/v6/collections/getSortedByTypes', { request: { ...request, typePrefixes: [type] } });
+        }
+    });
+}
+
+class Stop extends Error {}
+
+function failure(error, api) {
+    const status = Number(error?.status), code = Number(error?.errorCode);
+    if (error?.cancelled) return 'cancelled';
+    if (error?.errorString === 'STREAM_VIOLATION' || api.constructor?.isStreamConflict?.(error)) return 'stream conflict';
+    if (code === 1215) return 'verification required';
+    if (status === 401 || code === 1000) return 'sign-in required';
+    if (status === 403 || error?.errorString === 'NO_ENTITLEMENTS') return 'access denied';
+    if (status === 429 || code === 429) return 'rate limited';
+    if (status >= 500) return 'service error';
+    if (error?.error === 'Request timed out' || error?.name === 'TimeoutError') return 'timeout';
+    return 'request failed';
+}
+
+async function readLibrary(api, { premium, listenerId, signal, isCurrent = () => true,
+    isShuffleStation = s => s.isShuffle || s.isQuickMix || s.stationType === 'QUICKMIX',
+    progress = () => {}, onCollection, onStation, onStations, delayMs, sleep = wait,
+    deadlineMs = 1200000, requestMs = 15000 }) {
+    const expires = Date.now() + deadlineMs;
+    const deadline = AbortSignal.timeout(deadlineMs);
+    const run = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const identity = { listenerId: null, listenerPandoraId: null };
+    let requests = 0, pauses = 0, station = 0, totalStations = 0, partial;
+    const failures = {};
+    function check() {
+        if (signal?.aborted || !isCurrent()) throw new Stop('cancelled');
+        if (deadline.aborted) throw new Stop('time limit');
+    }
+    function checkListener(reply) {
+        for (const key of Object.keys(identity)) {
+            if (reply?.[key] == null) continue;
+            if (!scalar(reply[key])) throw new Stop('listener changed');
+            identity[key] ??= String(reply[key]);
+            if (identity[key] !== String(reply[key])) throw new Stop('listener changed');
+        }
+    }
+    async function pause(ms) {
+        try { await sleep(ms, undefined, { signal: run }); }
+        finally { check(); }
+    }
+    async function read(stage, path, data, feedback = false) {
+        check();
+        if (requests >= 1200) throw new Stop('request limit');
+        const spacing = delayMs ?? (feedback ? 1500 : 250);
+        if (requests && spacing) await pause(spacing);
+        for (let retry = false; ; retry = true) {
+            progress({ stage, station, totalStations });
+            check();
+            requests++;
+            const attempt = AbortSignal.any([run, AbortSignal.timeout(requestMs)]);
+            try {
+                const reply = await api.request(path, data, {
+                    background: true, signal: attempt, isCurrent: () => !attempt.aborted && isCurrent()
+                });
+                check();
+                attempt.throwIfAborted();
+                checkListener(reply);
+                if (!reply || typeof reply !== 'object' || reply.error || reply.errorString || reply.errors?.length ||
+                    Number(reply.errorCode) > 0 || Number(reply.status) >= 400 || api.constructor?.isStreamConflict?.(reply)) throw reply;
+                failures[stage] = 0;
+                return reply;
+            } catch (error) {
+                if (error instanceof Stop) throw error;
+                check();
+                checkListener(error);
+                const reason = attempt.aborted ? 'timeout' : failure(error, api);
+                // Reissue only this exact feedback page. A 429 can also be a
+                // stream conflict or verification challenge, never retry those.
+                if (feedback && reason === 'rate limited' && !retry && pauses < 4 && requests < 1200) {
+                    const cooldown = Math.max(90000, error?.status === 429 ? error.retryAfterMs ?? 0 : 0);
+                    if (cooldown < expires - Date.now()) {
+                        pauses++;
+                        for (let left = cooldown; left > 0; left -= 1000) {
+                            progress({ stage: 'Waiting for Pandora', station, totalStations, retryInSeconds: Math.ceil(left / 1000) });
+                            await pause(Math.min(1000, left));
+                        }
+                        continue;
+                    }
+                }
+                // One deleted station or inaccessible list needn't invalidate
+                // others. Don't keep polling an endpoint that is refusing us.
+                failures[stage] = (failures[stage] || 0) + 1;
+                if ((reason === 'request failed' && failures[stage] < 2) || (!feedback && reason === 'access denied')) {
+                    partial ??= reason;
+                    return null;
+                }
+                throw new Stop(reason);
+            }
+        }
+    }
+    async function readLists(pending) {
+        // Read one page of each saved category before resuming large lists.
+        while (pending.length) {
+            const more = [];
+            for (const list of pending) {
+                if (await list.next()) more.push(list);
+                else if (!list.complete) partial ??= 'incomplete';
+                else if (list.category) {
+                    check();
+                    await onCollection(list.category, [...list.rows.values()]);
+                }
+            }
+            pending = more;
+        }
+    }
+    try {
+        checkListener({ listenerId });
+        // getStations() would invalidate a concurrent playback refresh.
+        const stations = pages({ list: 'stations', total: 'totalStations', size: 250, limit: 4,
+            load: (startIndex, pageSize) => read('Reading stations', '/v1/station/getStations', { startIndex, pageSize }),
+            normalize(row) {
+                const id = stationKey(row?.stationId);
+                return id && { id, eligible: !isShuffleStation(row) && !row.isThumbprint && row.stationType !== 'THUMBPRINT' };
+            }
+        });
+        await readLists([stations]);
+        const ids = [...stations.rows.values()].filter(row => row.eligible).map(row => row.id);
+        check();
+        if (stations.complete) await onStations(ids);
+        if (premium === true) await readLists(Object.entries(categories).map(([category, type]) => savedList(category, type, read)));
+        totalStations = ids.length;
+        for (const stationId of ids) {
+            station++;
+            const ratings = [];
+            let complete = true;
+            for (const positive of [true, false]) {
+                const list = pages({ list: 'feedback', total: 'total', size: 100,
+                    normalize: row => rating(row, stationId, positive),
+                    async load(startIndex, pageSize) {
+                        const reply = await read(positive ? 'Reading thumbs up' : 'Reading thumbs down',
+                            '/v1/station/getStationFeedback', { stationId, positive, startIndex, pageSize }, true);
+                        return reply && matchesFeedback(reply, stationId, positive) ? reply : null;
+                    }
+                });
+                await readLists([list]);
+                if (list.complete) ratings.push(...list.rows.values());
+                else complete = false;
+            }
+            check();
+            if (complete) await onStation(stationId, ratings);
+        }
+        check();
+        return partial ? { complete: false, reason: partial } : { complete: true };
+    } catch (error) {
+        return { complete: false, reason: error instanceof Stop ? error.message : 'request failed' };
+    }
+}
+
+module.exports = { readLibrary };

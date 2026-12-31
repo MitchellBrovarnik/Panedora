@@ -1,0 +1,528 @@
+// Library owns the tab strip and collection views. The renderer retains the
+// shared filter and the existing Stations grid, including pinning and removal.
+(() => {
+    'use strict';
+
+    const titles = {
+        stations: 'Stations', mixes: 'Mixes', liked: 'Liked',
+        songs: 'Songs', artists: 'Artists', albums: 'Albums', playlists: 'Playlists'
+    };
+    const paths = {
+        play: 'M6 4v16l14-8Z',
+        add: 'M5 12h14M12 5v14',
+        edit: 'M15 5l4 4M4 16l13-13a2 2 0 0 1 3 3L7 19l-4 1z',
+        shuffle: 'M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c6 0 8-12 14-12h2m-3-3 3 3-3 3',
+        note: 'M9 17V6l11-3v11M9 10l11-3M9 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0M20 14a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+        thumb: 'M3 10h4v11H3zM7 11l4-5 1-4c3 0 4 2 3 5l-1 3h6q2 0 1 4l-1 5q0 2-3 2H7',
+        grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+        list: 'M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11'
+    };
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+    const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    const key = value => String(value ?? '').trim().toLowerCase();
+    const title = item => item.name || 'Untitled';
+    const count = (n, unit) => n.toLocaleString() + ' ' + unit + (n === 1 ? '' : unit.endsWith('mix') ? 'es' : 's');
+
+    function date(time) {
+        const added = new Date(time);
+        return time && Number.isFinite(added.getTime()) ? dateFormat.format(added) : '';
+    }
+
+    function duration(seconds) {
+        const length = Math.floor(seconds);
+        return length > 0 && Number.isFinite(length) ? Math.floor(length / 60) + ':' + String(length % 60).padStart(2, '0') : '—';
+    }
+
+    function element(tag, className, ...children) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        node.append(...children);
+        return node;
+    }
+
+    function icon(name) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('viewBox', '0 0 24 24');
+        svg.setAttribute('aria-hidden', 'true');
+        // Static paths only. All collection text goes through Node.append.
+        svg.innerHTML = '<path d="' + paths[name] + '"/>';
+        if (name === 'play') svg.setAttribute('fill', 'currentColor');
+        return svg;
+    }
+
+    function art(item) {
+        const cover = element('span', 'lv-art', icon('note'));
+        if (/^(https:\/\/|data:image\/(png|jpeg|webp|gif);base64,)/i.test(item?.image)) {
+            const image = element('img');
+            image.alt = '';
+            image.loading = 'lazy';
+            image.referrerPolicy = 'no-referrer';
+            image.onerror = () => image.remove();
+            image.src = item.image;
+            cover.append(image);
+        }
+        return cover;
+    }
+
+    function button(label, click, className, ...contents) {
+        const node = element('button', className, ...contents);
+        node.type = 'button';
+        node.setAttribute('aria-label', label);
+        node.onclick = click;
+        return node;
+    }
+
+    function action(label, glyph, click, primary = false) {
+        return button(label, click, 'lv-action' + (primary ? ' lv-primary' : ''), icon(glyph), label);
+    }
+
+    function picker(label, options, value, change) {
+        const select = element('select', 'lv-picker');
+        select.setAttribute('aria-label', label);
+        for (const [id, text] of options) select.add(new Option(text, id));
+        select.value = value;
+        select.onchange = () => change(select.value);
+        return select;
+    }
+
+    function choices(label, options, value, change) {
+        const group = element('div', 'lv-choices');
+        group.setAttribute('role', 'group');
+        group.setAttribute('aria-label', label);
+        for (const [id, text, glyph] of options) {
+            const toggle = button(text, () => change(id), '', icon(glyph));
+            if (glyph === 'thumb') toggle.append(text);
+            toggle.dataset.choice = id;
+            toggle.setAttribute('aria-pressed', id === value);
+            toggle.title = text;
+            group.append(toggle);
+        }
+        return group;
+    }
+
+    // Keep the first render bounded even for listeners with thousands of
+    // ratings. Filtering and sorting always operate on the entire collection.
+    function appendRows(parent, items, render, pageSize = 80, initial = pageSize) {
+        let index = 0;
+        function more(limit) {
+            const page = items.slice(index, index + limit);
+            const fragment = document.createDocumentFragment();
+            for (const item of page) fragment.append(render(item));
+            parent.dataset.limit = index + limit;
+            index += page.length;
+            const first = fragment.firstElementChild;
+            parent.append(fragment);
+            if (index < items.length) {
+                const label = 'Show more (' + (items.length - index).toLocaleString() + ' left)';
+                const next = button(label, () => {
+                    next.remove();
+                    const row = more(pageSize);
+                    (row.querySelector('button, summary') || row).focus({ preventScroll: true });
+                }, 'lv-action lv-more', label);
+                parent.append(next);
+            }
+            return first;
+        }
+        more(initial);
+    }
+
+    function record(items) {
+        const cover = element('div', 'lv-sleeve');
+        if (!items.length) cover.append(art());
+        for (const item of items.slice(0, items.length >= 4 ? 4 : 1)) cover.append(art(item));
+        return element('div', 'lv-record', cover);
+    }
+
+    function syncText(status, library) {
+        if (status.loading) return 'Loading saved library…';
+        if (status.running) {
+            if (status.retryInSeconds > 0) return 'Sync paused · Retrying in ' + status.retryInSeconds + 's';
+            if (status.totalStations > 0 && status.station > 0) {
+                return 'Syncing ratings · Station ' + status.station + ' of ' + status.totalStations;
+            }
+            return 'Syncing library…';
+        }
+        if (status.error || (library?.attempted && !library.lastSync)) return 'Library sync incomplete. Retry in Settings.';
+        return '';
+    }
+
+    function mount(root, handlers) {
+        const tabs = element('div', 'lv-tabs');
+        tabs.setAttribute('role', 'tablist');
+        tabs.setAttribute('aria-label', 'Library');
+        const statusLine = element('span', 'lv-status');
+        statusLine.setAttribute('role', 'status');
+        const panel = element('div', 'lv-panel');
+        panel.id = 'library-section';
+        panel.setAttribute('role', 'tabpanel');
+        root.classList.add('library-view');
+        root.replaceChildren(element('div', 'lv-nav', tabs, statusLine), panel);
+        const grid = document.getElementById('library-cards');
+        grid?.setAttribute('role', 'tabpanel');
+        grid?.setAttribute('aria-labelledby', 'library-tab-stations');
+
+        let data, query, stations, rating = 'liked', station = '', layout = 'grid', bothOnly = false;
+        let pages;
+        const selected = {};
+        const sort = { songs: 'recent', playlists: 'recent' };
+
+        function buildTabs(premium) {
+            tabs.replaceChildren();
+            for (const id of Object.keys(titles)) {
+                if (!premium && !['stations', 'mixes', 'liked'].includes(id)) continue;
+                const tab = button(titles[id], () => handlers.selectTab(id), 'lv-tab', titles[id]);
+                tab.dataset.tab = id;
+                tab.id = 'library-tab-' + id;
+                tab.setAttribute('role', 'tab');
+                tab.setAttribute('aria-controls', id === 'stations' ? 'library-cards' : panel.id);
+                tabs.append(tab);
+            }
+        }
+
+        tabs.onkeydown = event => {
+            if (event.defaultPrevented || event.isComposing || event.altKey || event.ctrlKey || event.shiftKey || event.metaKey) return;
+            const buttons = [...tabs.children];
+            const i = buttons.indexOf(event.target);
+            const dest = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: buttons.length - 1 };
+            if (i < 0 || !Object.hasOwn(dest, event.key)) return;
+            event.preventDefault();
+            const next = buttons[(dest[event.key] + buttons.length) % buttons.length];
+            next.focus();
+            next.click();
+        };
+
+        function empty(text, hint = '') {
+            return element('div', 'lv-empty', element('strong', '', text), element('p', '', hint));
+        }
+
+        function noItems(unit, filtered) {
+            if (filtered) return empty('No matches', 'Try another search or filter.');
+            if (data.status.running || data.status.loading) {
+                return empty('Loading ' + unit + '…', 'You can keep listening while the library syncs.');
+            }
+            if (!data.library.lastSync || data.status.error) {
+                return empty('No ' + unit + ' loaded', 'Sync your library in Settings to load this list.');
+            }
+            return empty('No ' + unit + ' yet');
+        }
+
+        function rows(parent, items, renderRow, size = 80) {
+            appendRows(parent, items, renderRow, size, Math.max(size, pages.get(parent.className) || 0));
+        }
+
+        function matches(item) {
+            return !query || [item.name, item.artist, item.album].some(value => key(value).includes(query));
+        }
+
+        function toolbar(label, ...controls) {
+            const bar = element('div', 'lv-toolbar', element('h3', '', label), ...controls);
+            panel.append(bar);
+            return bar;
+        }
+
+        function sortBy(items, unit) {
+            const tab = data.tab;
+            const options = [['recent', 'Recently added'], ['name', 'Title A–Z']];
+            if (tab === 'songs') options.push(['artist', 'Artist A–Z']);
+            const field = sort[tab];
+            items.sort((a, b) => field === 'recent' ? (b.addedTime || 0) - (a.addedTime || 0)
+                : collator.compare(a[field] || '', b[field] || '') || collator.compare(title(a), title(b)));
+            return toolbar(count(items.length, unit), picker('Sort ' + tab, options, field, value => {
+                sort[tab] = value;
+                render();
+            }));
+        }
+
+        function choose(items, label) {
+            const id = item => item.id ?? item.name;
+            const current = items.find(item => id(item) === selected[data.tab]) || items[0];
+            const bar = toolbar(count(items.length, label));
+            if (items.length > 1) bar.append(picker('Choose ' + label, items.map(item =>
+                [id(item), [title(item), item.artist].filter(Boolean).join(' · ')]), id(current), value => {
+                selected[data.tab] = value;
+                render();
+            }));
+            return { current, bar };
+        }
+
+        function mixes() {
+            const all = data.mixes;
+            const items = all.filter(item => matches(item) || item.ids.some(id => key(stations.get(String(id))?.name).includes(query)));
+            const { current, bar } = choose(items, 'saved mix');
+            bar.append(action('Pandora Shuffle', 'shuffle', () => handlers.playMix(null)),
+                action('New mix', 'add', () => handlers.editMix(null)));
+            if (!current) {
+                panel.append(all.length ? empty('No matching mixes') : empty('No saved mixes', 'Choose New mix to combine your stations.'));
+                return;
+            }
+            const { ids, name, weights, tuneMode, progress } = current;
+            const members = ids.map(id => ({ id, item: stations.get(String(id)), turns: weights?.[id] ?? 1 }))
+                .sort((a, b) => b.turns - a.turns);
+            const available = members.filter(m => m.item && m.item.canShuffleStation !== false);
+            const summary = [count(ids.length, 'station'), weights ? 'Weighted' : 'Even', tuneMode].filter(Boolean);
+            const hero = element('div', 'lv-hero', record(available.map(m => m.item)), element('h2', '', name),
+                element('p', '', summary.join(' · ')));
+            if (progress?.total) {
+                const meter = element('progress');
+                meter.max = progress.total;
+                meter.value = progress.completed;
+                meter.setAttribute('aria-label', 'Round progress');
+                hero.append(element('div', 'lv-round', 'Round progress', meter, progress.completed + ' / ' + progress.total));
+            }
+            const play = action(progress?.total ? 'Resume mix' : 'Play mix', 'play', () => handlers.playMix(name), true);
+            play.disabled = !available.length;
+            hero.append(element('div', 'lv-actions', play, action('Edit mix', 'edit', () => handlers.editMix(name))));
+            const list = element('section', 'lv-details', element('h3', '', 'Stations in this mix'));
+            rows(list, members, ({ id, item, turns }) => {
+                const name = item?.name || 'Unavailable station';
+                const row = button('Play ' + name, () => handlers.playStation(id), 'lv-member', art(item),
+                    element('span', 'lv-name', name), element('span', '', turns + '×'));
+                row.disabled = !item || item.canShuffleStation === false;
+                row.dataset.id = id;
+                return row;
+            });
+            panel.append(element('div', 'lv-split', hero, list));
+        }
+
+        function sources(song) {
+            const ids = song.stationIds || [];
+            const first = station || ids[0];
+            const name = id => stations.get(String(id))?.name || 'Unavailable station';
+            const source = element('div', 'lv-sources');
+            if (!first) return source;
+            function stationLink(id) {
+                if (!stations.has(String(id))) return element('span', '', name(id));
+                const play = button('Play station ' + name(id), () => handlers.playStation(id), 'lv-station', name(id));
+                play.title = 'Play station · ' + name(id);
+                return play;
+            }
+            if (ids.length === 1) source.append(stationLink(first));
+            else {
+                const summary = element('summary', '', element('span', 'lv-name', name(first)),
+                    element('span', 'lv-badge', '+' + (ids.length - 1)));
+                summary.title = 'Show all stations';
+                summary.setAttribute('aria-label', 'Stations for ' + title(song));
+                source.append(element('details', '', summary, ...ids.map(stationLink)));
+            }
+            return source;
+        }
+
+        function songList(items, mode = 'compact') {
+            const list = element('div', 'lv-songs lv-' + mode);
+            if (mode !== 'compact') {
+                const label = mode === 'collected' ? 'Date added' : rating === 'liked' ? 'Liked on' : 'Disliked on';
+                list.append(element('div', 'lv-row lv-head', element('span', '', 'Title'),
+                    element('span', 'lv-album', 'Album'), element('span', 'lv-meta', label), element('span', 'lv-time', 'Time')));
+            }
+            rows(list, items, song => {
+                const cover = art(song);
+                const name = title(song);
+                const track = element('span', 'lv-track', cover,
+                    element('span', 'lv-name', element('strong', '', name), element('small', '', song.artist || '')));
+                const row = element('div', 'lv-row');
+                row.dataset.id = song.id;
+                if (data.premium) {
+                    const overlay = icon('play');
+                    overlay.classList.add('lv-overlay');
+                    cover.append(overlay);
+                    row.append(button('Play ' + name, () => handlers.playSong(song), 'lv-play', track));
+                } else row.append(track);
+                if (mode !== 'compact') {
+                    const album = element('span', 'lv-album lv-name', song.album || '—');
+                    album.title = song.album || '';
+                    row.append(album, mode === 'feedback' ? sources(song) : element('span', 'lv-meta', date(song.addedTime) || '—'));
+                }
+                row.append(element('span', 'lv-time', duration(song.duration)));
+                if (data.premium) {
+                    const queue = button('Add ' + name + ' to queue', () => handlers.queueSong(song), 'lv-queue', icon('add'));
+                    queue.title = 'Add to queue';
+                    row.append(queue);
+                }
+                return row;
+            });
+            return list;
+        }
+
+        function feedback() {
+            const { liked = [], disliked = [] } = data.library;
+            // Compare recording IDs, not names. Different stations can have
+            // opposite feedback for the same song.
+            const down = new Set(disliked.map(item => item.id));
+            const both = new Set(liked.filter(item => down.has(item.id)).map(item => item.id));
+            if (!both.size) bothOnly = false;
+            const ids = new Set([...liked, ...disliked].flatMap(item => item.stationIds || []));
+            if (!ids.has(station)) station = '';
+            const names = [...ids].map(id => [id, stations.get(String(id))?.name || 'Unavailable station'])
+                .sort((a, b) => collator.compare(a[1], b[1]));
+            const filter = item => (!bothOnly || both.has(item.id)) && (!station || item.stationIds?.includes(station)) && (matches(item)
+                || item.stationIds?.some(id => key(stations.get(String(id))?.name).includes(query)));
+            const rows = { liked: liked.filter(filter), disliked: disliked.filter(filter) };
+            const toggles = choices('Ratings', [['liked', 'Liked ' + rows.liked.length, 'thumb'],
+                ['disliked', 'Disliked ' + rows.disliked.length, 'thumb']], rating, value => {
+                rating = value;
+                render();
+            });
+            const select = picker('Filter ratings by station', [['', 'All stations'], ...names], station, value => {
+                station = value;
+                render();
+            });
+            const bar = element('div', 'lv-toolbar', toggles, select);
+            if (both.size) {
+                const label = 'Rated both ways · ' + both.size;
+                const toggle = button(label, () => {
+                    bothOnly = !bothOnly;
+                    render();
+                }, 'lv-action' + (bothOnly ? ' lv-primary' : ''), label);
+                toggle.title = 'Only show recordings with both a thumbs up and a thumbs down. Switch between Liked and Disliked to compare stations.';
+                toggle.setAttribute('aria-pressed', bothOnly);
+                bar.append(toggle);
+            }
+            panel.append(bar);
+            const items = rows[rating];
+            if (!items.length) {
+                panel.append(noItems(rating + ' songs', station || (query && data.library[rating]?.length)));
+                return;
+            }
+            const votes = items.flatMap(item => station ? [station] : item.stationIds || []);
+            const sentiment = rating === 'liked' ? 'up' : 'down';
+            const label = count(votes.length, 'thumb') + ' ' + sentiment + ' across ' + count(new Set(votes).size, 'station');
+            items.sort((a, b) => collator.compare(title(a), title(b)));
+            panel.append(element('p', 'lv-votes', label), songList(items, 'feedback'));
+        }
+
+        function artistView(items) {
+            const current = items.find(item => item.id === selected.artists) || items[0];
+            const list = element('div', 'lv-artists', element('h3', '', count(items.length, 'artist')));
+            for (const artist of items) {
+                const link = button(title(artist), () => {
+                    selected.artists = artist.id;
+                    render();
+                }, 'lv-member', art(artist), element('span', 'lv-name', title(artist)));
+                link.setAttribute('aria-pressed', artist === current);
+                link.dataset.id = artist.id;
+                list.append(link);
+            }
+            const byArtist = item => current.name && key(item.artist) === key(current.name);
+            const songs = (data.library.songs || []).filter(byArtist);
+            const albums = (data.library.albums || []).filter(byArtist);
+            const browse = button('Browse artist', () => handlers.openArtist(current), 'lv-action lv-primary', 'Browse artist ›');
+            const banner = element('div', 'lv-banner', art(current), element('h2', '', title(current)), browse);
+            const detail = element('div', 'lv-artist-detail', banner);
+            if (songs.length) detail.append(element('section', '', element('h3', '', 'Collected songs'), songList(songs)));
+            if (albums.length) {
+                const shelf = element('div', 'lv-shelf');
+                rows(shelf, albums, album => button('Play ' + title(album), () => handlers.openAlbum(album),
+                    'lv-release', art(album), element('span', 'lv-name', title(album))), 12);
+                detail.append(element('section', '', element('h3', '', 'Collected albums'), shelf));
+            }
+            if (!songs.length && !albums.length) detail.append(empty('No collected songs or albums', 'Browse this artist to find music on Pandora.'));
+            panel.append(element('div', 'lv-artist-split', list, detail));
+        }
+
+        function albumView(items) {
+            const { current } = choose(items, 'album');
+            // A saved album may have only some tracks collected separately.
+            // Never call these the full track list or infer an album by title alone.
+            const songs = (data.library.songs || []).filter(item => item.albumId ? item.albumId === current.id :
+                current.artist && current.name && key(item.artist) === key(current.artist) && key(item.album) === key(current.name));
+            const info = [current.artist, current.trackCount != null && count(current.trackCount, 'song'), date(current.addedTime)];
+            const hero = element('div', 'lv-hero', record([current]), element('h2', '', title(current)),
+                element('p', '', info.filter(Boolean).join(' · ')),
+                action('Play album', 'play', () => handlers.openAlbum(current), true));
+            const detail = element('section', 'lv-details', element('h3', '', 'Collected songs'),
+                songs.length ? songList(songs) : empty('No individual songs collected', 'Play the album to hear all its tracks.'));
+            panel.append(element('div', 'lv-split', hero, detail));
+        }
+
+        function playlists(items) {
+            sortBy(items, 'playlist').append(choices('Playlist layout',
+                [['grid', 'Grid view', 'grid'], ['list', 'List view', 'list']], layout, value => {
+                    layout = value;
+                    render();
+                }));
+            const cards = element('div', 'lv-playlists lv-' + layout);
+            rows(cards, items, item => {
+                const info = [item.trackCount != null && count(item.trackCount, 'song'), date(item.addedTime)];
+                const card = element('article', '', art(item), element('div', '',
+                    element('h4', 'lv-name', title(item)), element('small', '', info.filter(Boolean).join(' · '))));
+                card.tabIndex = -1;
+                card.title = title(item);
+                return card;
+            }, 40);
+            panel.append(cards);
+        }
+
+        function render(refresh = false) {
+            const focus = document.activeElement;
+            const control = node => node.dataset.choice || node.getAttribute('aria-label');
+            const restore = panel.contains(focus) && control(focus);
+            const listScroll = panel.querySelector('.lv-artists')?.scrollTop;
+            // A partial snapshot can arrive while the listener is reading
+            // a later page or has expanded a song's list of source stations.
+            pages = new Map();
+            const expanded = new Set();
+            if (refresh) {
+                for (const list of panel.querySelectorAll('[data-limit]')) pages.set(list.className, +list.dataset.limit);
+                for (const list of panel.querySelectorAll('details[open]')) expanded.add(list.closest('[data-id]').dataset.id);
+            }
+            panel.replaceChildren();
+            const { tab, library, premium } = data;
+            panel.hidden = tab === 'stations';
+            if (panel.hidden) return;
+            panel.setAttribute('aria-labelledby', 'library-tab-' + tab);
+            panel.classList.toggle('lv-premium', premium);
+            if (tab === 'mixes') mixes();
+            else if (tab === 'liked') feedback();
+            else {
+                const all = library[tab] || [];
+                const items = all.filter(matches);
+                if (!items.length) panel.append(noItems(tab, query && all.length));
+                else if (tab === 'artists') artistView(items);
+                else if (tab === 'albums') albumView(items);
+                else if (tab === 'playlists') playlists(items);
+                else {
+                    sortBy(items, 'collected song');
+                    panel.append(songList(items, 'collected'));
+                }
+            }
+            if (listScroll && tab === 'artists') panel.querySelector('.lv-artists')?.scrollTo?.(0, listScroll);
+            if (expanded.size) {
+                for (const list of panel.querySelectorAll('details')) list.open = expanded.has(list.closest('[data-id]').dataset.id);
+            }
+            if (restore) {
+                const id = focus.closest('[data-id]')?.dataset.id;
+                const replacement = [...panel.querySelectorAll('button, select, summary')].find(el =>
+                    control(el) === restore && el.closest('[data-id]')?.dataset.id === id);
+                replacement?.focus({ preventScroll: true });
+            }
+        }
+
+        function update(next) {
+            const premium = next.premium === true;
+            const status = next.status || {};
+            const previous = data;
+            if (premium !== previous?.premium) buildTabs(premium);
+            const active = [...tabs.children].find(node => node.dataset.tab === next.tab) || tabs.firstElementChild;
+            for (const tab of tabs.children) {
+                tab.setAttribute('aria-selected', tab === active);
+                tab.tabIndex = tab === active ? 0 : -1;
+            }
+            const message = syncText(status, next.library);
+            if (statusLine.textContent !== message) statusLine.textContent = message;
+            // Status ticks during a long import must not churn list DOM, focus or artwork.
+            const tab = active.dataset.tab;
+            const refresh = previous?.tab === tab && previous.premium === premium && previous.query === next.query;
+            if (refresh && previous.library === next.library && previous.stations === next.stations &&
+                previous.mixes === next.mixes && previous.status.running === status.running &&
+                previous.status.loading === status.loading && previous.status.error === status.error) return;
+            data = { ...next, tab, status, premium, library: next.library || {}, mixes: next.mixes || [] };
+            query = key(next.query);
+            stations = new Map((next.stations || []).map(item => [String(item.stationId ?? item.id), item]));
+            render(refresh);
+        }
+
+        return { update };
+    }
+
+    window.PanedoraLibrary = { mount };
+})();
