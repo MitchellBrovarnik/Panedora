@@ -7760,6 +7760,68 @@ test('a failed refill between consecutive weighted turns leaves the unheard turn
     assert.deepEqual(pending(), remaining);
 });
 
+test('an end during a pending Next saves the finished weighted turn before the refill resolves', async () => {
+    for (const preload of [true, false]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        s.save({ name: 'Pair', ids: ['a', 'b'], weights: { a: 3 }, smart: { preload } });
+        await s.play();
+        const pending = () => JSON.parse(profile.json).rounds[0].remaining;
+        for (let i = 0; i < 2 && pending()[1] !== pending()[0]; i++) await s.skipTrack();
+        assert.deepEqual(pending().slice(0, 2), ['a', 'a']);
+        const before = pending();
+        const gate = Promise.withResolvers();
+        const getPlaylist = s.api.getPlaylist;
+        s.api.getPlaylist = async () => { await gate.promise; return getPlaylist(); };
+        const skip = s.command('next', s.position(179));
+        await tick();
+        assert.deepEqual(pending(), before, 'Next alone has not finished this song');
+        const end = { ...s.position(180), natural: true };
+        const finished = s.command('next', end);
+        const duplicate = s.command('next', end);
+        await tick();
+        const snapshot = { ...profile };
+        gate.resolve();
+        await Promise.all([skip, finished, duplicate]);
+        assert.deepEqual(pending(), before.slice(1), 'only one turn spent when the refill finishes');
+        const reopened = await roundPlayer(snapshot);
+        assert.equal((await reopened.play()).stationId, 'a');
+        assert.deepEqual(JSON.parse(snapshot.json).rounds[0].remaining, before.slice(1));
+    }
+});
+
+test('a 3× station available again on restart is spaced around the unfinished weighted round', async () => {
+    for (const preload of [true, false]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const ids = ['a', 'b', 'c', 'd', 'e'];
+        s.save({ name: 'Trip', ids, weights: { a: 3 }, smart: { preload } });
+        s.api.getStations = async () => ids.map(stationId => ({ stationId, canShuffleStation: stationId !== 'a' }));
+        await s.loadStations();
+        const first = await s.play();
+        await s.command('next', { ...first, natural: true });
+        const unfinished = s.getCurrentState().stationId;
+        const reopened = await roundPlayer(profile);
+        let current = await reopened.play();
+        assert.equal(current.stationId, unfinished);
+        const heard = [first.stationId, unfinished];
+        for (let completed = 1; completed < 6; completed++) {
+            assert.equal(reopened.progress('Trip').completed, completed);
+            const ready = await reopened.invoke('PLAYER:PREPARE_MIX', { ...current, remaining: 120 });
+            if (preload) {
+                assert.ok(ready);
+                assert.equal(reopened.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+            } else assert.equal(ready, null);
+            await reopened.command('next', { ...current, natural: true });
+            current = reopened.getCurrentState();
+            if (preload) assert.equal(current.trackToken, ready.trackToken);
+            assert.equal(current.stationId === 'a', completed % 2 === 1, 'alternate the three returning turns');
+            heard.push(current.stationId);
+        }
+        assert.deepEqual([...heard].sort(), ['a', 'a', 'a', 'b', 'c', 'd', 'e']);
+    }
+});
+
 test('a returning 3× station cannot displace a weighted preload in flight or ready at a natural ending', async () => {
     for (const pending of [true, false]) {
         const profile = { reads: 0 };

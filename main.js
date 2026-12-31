@@ -2019,7 +2019,12 @@ function skipTrack(recovering = false, ending = null) {
     if (streamReclaimed || stationLoading) return Promise.resolve(getCurrentState());
     if (skipOperation?.generation === playbackGeneration) {
         // Next may already be waiting on a refill when the audio finishes.
-        if (ending && skipOperation.track === currentPlaylist[currentTrackIndex]) skipOperation.ending = ending;
+        if (ending && skipOperation.track === currentPlaylist[currentTrackIndex]) {
+            // A consecutive weighted turn is still in the bag. Save the
+            // finished song even if we leave this mix before the refill lands.
+            if (!skipOperation.ending && activeMix?.weights) rememberRound(activeMix, true);
+            skipOperation.ending = ending;
+        }
         return skipOperation.promise;
     }
     const operation = { generation: playbackGeneration, pauseRevision, track: currentPlaylist[currentTrackIndex], ending };
@@ -3465,6 +3470,9 @@ function playLocalShuffle(saved) {
         if (preset?.weights && SmartShuffle.validWeights(preset.weights, preset.ids)) mix.weights = preset.weights;
         const round = savedRound(profile, preset);
         if (round) {
+            // Unavailable turns were saved at the end. If their station
+            // returned while away, space them out behind the unfinished turn.
+            if (mix.weights) SmartShuffle.spaceTurns(round.remaining, round.remaining[0], 1);
             mix.bag = round.remaining.reverse();
             mix.deferred = round.deferred;
             mix.recentIds = round.recent;
