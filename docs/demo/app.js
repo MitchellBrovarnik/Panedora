@@ -1695,6 +1695,11 @@ async function editLocalMix(fresh = false) {
               </div>
             </div>
             <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
+            <div class="mix-filters" role="group" aria-label="Filter by snooze status">
+              <button type="button" data-mix-filter="all" title="All available stations">All <span></span></button>
+              <button type="button" data-mix-filter="awake" title="Selected stations that can play">Awake <span></span></button>
+              <button type="button" data-mix-filter="snoozed" title="Stations snoozed in this mix">Snoozed <span></span></button>
+            </div>
             <div class="mix-options"></div>
           </div>
         </section>
@@ -1795,6 +1800,10 @@ async function editLocalMix(fresh = false) {
     smart.onchange = () => { describeSmart(); updateActions(); };
     const boxes = [];
     const list = find('.mix-options');
+    const search = find('#mix-filter');
+    const filters = find('.mix-filters');
+    filters.hidden = demo;
+    let stationFilter = 'all';
     const distribution = find('#mix-distribution');
     const weighted = () => distribution.value === 'weighted';
     // Keep the draft separate from the saved preset, even across filter and selection changes.
@@ -1802,6 +1811,7 @@ async function editLocalMix(fresh = false) {
     const turns = id => weights.get(id) ?? 1;
     const snoozeDurations = new Map([[1, '1 hour'], [6, '6 hours'], [24, '24 hours'], [168, '7 days'], [0, 'Until I wake it']]);
     function selectStations(preset) {
+        stationFilter = 'all';
         distribution.value = preset?.weights && !demo ? 'weighted' : 'even';
         weights = new Map(Object.entries(preset?.weights || {}));
         // Existing deadlines never move. New durations start when Save is pressed.
@@ -1823,12 +1833,31 @@ async function editLocalMix(fresh = false) {
             }
         }
         if (expired) void refreshRoundProgress();
+        // One timer for the open editor. Between deadlines only the time
+        // labels change, leaving the station controls and focus alone.
         if (next < Infinity) expiryTimer = setTimeout(() => {
             if (!dialog.open) return;
-            scheduleExpiry(saved, now);
-            updateStationControls();
-            updateActions();
-        }, Math.min(next - now, 2147483647));
+            if (scheduleExpiry(saved, now)) {
+                const field = document.activeElement?.closest('.mix-station select');
+                updateStationControls();
+                // Chromium can keep a hidden picker open and show it again
+                // under Awake. Reattach only the field whose row just left.
+                if (field?.parentElement?.querySelector('label[hidden]')) field.replaceWith(field);
+                updateActions();
+            } else {
+                for (const time of list.querySelectorAll('time')) {
+                    time.textContent = snoozeRemaining(Date.parse(time.dateTime));
+                }
+            }
+        }, Math.min(next - now, 60000));
+        return expired;
+    }
+    function snoozeRemaining(until) {
+        const minutes = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+        const hours = Math.floor(minutes / 60);
+        if (hours >= 24) return Math.floor(hours / 24) + 'd' + (hours % 24 ? ' ' + hours % 24 + 'h' : '') + ' left';
+        if (!hours) return minutes + 'm left';
+        return hours + 'h' + (minutes % 60 ? ' ' + minutes % 60 + 'm' : '') + ' left';
     }
     function snoozeOptions(keep) {
         const now = Date.now();
@@ -1864,6 +1893,8 @@ async function editLocalMix(fresh = false) {
             field.onchange = () => {
                 if (field.value === '') snoozes.delete(box.value);
                 else snoozes.set(box.value, { hours: Number(field.value) });
+                // Return focus before hiding the selected Wake now option.
+                filterStations();
                 updateSnooze(box);
                 updateActions();
             };
@@ -1874,6 +1905,12 @@ async function editLocalMix(fresh = false) {
             month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
         }) : item.hours ? 'For ' + snoozeDurations.get(item.hours) + ' after saving' : 'Until you wake it';
         caption.textContent = detail;
+        if (item?.until) {
+            const time = document.createElement('time');
+            time.dateTime = new Date(item.until).toISOString();
+            time.textContent = snoozeRemaining(item.until);
+            caption.prepend(time, ' ');
+        }
         field.title = item ? 'Snoozed in this mix · ' + detail : 'Temporarily skip this station in this mix';
         field.classList.toggle('is-snoozed', !!item);
         field.options[0].textContent = item ? 'Snoozed' : 'Snooze';
@@ -1881,6 +1918,7 @@ async function editLocalMix(fresh = false) {
         field.value = 'status';
     }
     function updateStationControls() {
+        filterStations();
         if (demo) return;
         const enabled = weighted();
         for (const box of boxes) {
@@ -1929,19 +1967,45 @@ async function editLocalMix(fresh = false) {
         list.append(row);
     }
     const empty = document.createElement('span');
-    empty.textContent = boxes.length ? 'No matching stations.' : 'No stations available for Shuffle.';
-    empty.hidden = !!boxes.length;
     list.append(empty);
-    find('#mix-filter').oninput = event => {
-        const query = event.target.value.trim().toLowerCase();
+    function filterStations() {
+        const query = search.value.trim().toLowerCase();
+        const filtered = !!query || stationFilter !== 'all';
         // Keep the centered dialog and search field still as results shrink.
-        if (!query) list.style.height = '';
+        if (!filtered) list.style.height = '';
         else if (!list.style.height) list.style.height = list.getBoundingClientRect().height + 'px';
-        for (const box of boxes) box.parentElement.hidden = !box.dataset.stationName.toLowerCase().includes(query);
+        const counts = { all: 0, awake: 0, snoozed: 0 };
+        const focused = document.activeElement?.closest('.mix-station');
+        for (const box of boxes) {
+            const matches = box.dataset.stationName.toLowerCase().includes(query);
+            const group = box.checked && (snoozes.has(box.value) ? 'snoozed' : 'awake');
+            if (matches) {
+                counts.all++;
+                if (group) counts[group]++;
+            }
+            box.parentElement.hidden = !matches || (stationFilter !== 'all' && group !== stationFilter);
+        }
+        for (const button of filters.children) {
+            const key = button.dataset.mixFilter;
+            button.setAttribute('aria-pressed', String(key === stationFilter));
+            button.querySelector('span').textContent = '(' + counts[key] + ')';
+            if (key === stationFilter && focused?.querySelector('label[hidden]')) button.focus({ preventScroll: true });
+        }
+        empty.hidden = counts[stationFilter] > 0;
+        empty.textContent = !boxes.length ? 'No stations available for Shuffle.' :
+            query || stationFilter === 'all' ? 'No matching stations.' : 'No ' + stationFilter + ' stations in this mix.';
+        const all = find('#mix-all'), none = find('#mix-none');
+        const selected = stationFilter === 'all' ? counts.awake + counts.snoozed : counts[stationFilter];
+        all.textContent = filtered ? 'Select matches' : 'Select all';
+        none.textContent = filtered ? 'Clear matches' : 'Clear selection';
+        all.disabled = saving || counts[stationFilter] === selected;
+        none.disabled = saving || !selected;
+    }
+    search.oninput = () => { filterStations(); list.scrollTop = 0; };
+    for (const button of filters.children) button.onclick = () => {
+        stationFilter = button.dataset.mixFilter;
+        filterStations();
         list.scrollTop = 0;
-        empty.hidden = boxes.some(box => !box.parentElement.hidden);
-        find('#mix-all').textContent = query ? 'Select matches' : 'Select all';
-        find('#mix-none').textContent = query ? 'Clear matches' : 'Clear selection';
     };
     const presets = [...(settings.presets || [])];
     const removedPresets = [];
@@ -2206,7 +2270,7 @@ async function editLocalMix(fresh = false) {
     dialog.oncancel = event => { if (saving) event.preventDefault(); };
     function setSaving(value) {
         saving = value;
-        for (const control of dialog.querySelectorAll('input, select, .mix-selection-actions button, .mix-round button')) {
+        for (const control of dialog.querySelectorAll('input, select, .mix-selection-actions button, .mix-filters button, .mix-round button')) {
             control.disabled = value;
         }
         update();

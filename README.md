@@ -68,6 +68,8 @@ On the Shuffle Stations card, choose **Edit mix → Custom · Local** to save na
 
 Choose **Snooze** beside a selected station to skip it in this mix for 1 hour, 6 hours, 24 hours, 7 days or until you choose **Wake now**. Save to apply the change. The current song can finish. Other mixes and individual station playback stay available.
 
+In **Edit mix**, **All** shows every available station. **Awake** and **Snoozed** show only stations selected for this mix. Search narrows the list and the three counts. **Select matches** and **Clear matches** affect only visible stations. A timed snooze shows the time left and the local wake time once saved.
+
 Keep at least one station awake. If you snooze every station in the current rotation and add a new one, the new one joins on save. Snoozes survive restarts and signing back into the same account. The round counts only awake stations, and waking a station restores any turns it still has due in the current round.
 
 Each saved mix remembers its own shuffled order on this computer. Switch mixes or quit halfway through a song and you’ll return to the unfinished station. Pandora may play a different song. Finishing a song, skipping it or giving it a thumbs-down advances the round. Preloading a station leaves its turn available. After the last turn, Panedora shuffles again.

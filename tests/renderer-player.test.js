@@ -302,6 +302,111 @@ test('station snoozes begin on save, preserve weights and wake independently in 
     assert.deepEqual(settings.presets.find(p => p.name === 'Night'), night);
 });
 
+test('station filters combine with search and keep hidden weights and snoozes on save', async t => {
+    const { window, AppState, editLocalMix, find } = setupLibrary(t);
+    AppState.stations.push({ stationId: '2', name: 'Third Radio' }, { stationId: '3', name: 'Fourth Radio' });
+    const mix = { name: 'Trip', ids: ['0', '1', '2'], weights: { 0: 2, 1: 3 }, snoozes: { 1: 0, 2: 0 },
+        smart: { preload: true }, progress: { completed: 1, total: 2, stationId: '0' } };
+    let saved;
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: mix.ids, activePreset: mix.name, presets: [mix] });
+    window.api.content.saveMix = async draft => { saved = structuredClone(draft); return true; };
+    await editLocalMix();
+    const visible = () => Array.from(window.document.querySelectorAll('.mix-options label:not([hidden]) input'), b => b.value);
+    const counts = () => Array.from(window.document.querySelectorAll('.mix-filters button'), b => b.textContent);
+    const search = value => {
+        find('#mix-filter').value = value;
+        find('#mix-filter').dispatchEvent(new window.Event('input'));
+    };
+    const snoozed = find('[data-mix-filter="snoozed"]');
+    assert.equal(find('[data-mix-filter="all"]').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(counts(), ['All (4)', 'Awake (1)', 'Snoozed (2)']);
+    find('[data-mix-filter="awake"]').click();
+    assert.deepEqual(visible(), ['0']);
+    snoozed.click();
+    assert.deepEqual(visible(), ['1', '2']);
+    search('  SECOND ');
+    assert.deepEqual(counts(), ['All (1)', 'Awake (0)', 'Snoozed (1)']);
+    assert.deepEqual(visible(), ['1']);
+    assert.ok(find('#mix-save').disabled && find('#mix-play').disabled);
+    const field = find('[aria-label="Snooze Second Radio"]');
+    field.focus();
+    field.value = '';
+    field.dispatchEvent(new window.Event('change'));
+    assert.equal(window.document.activeElement, snoozed);
+    assert.deepEqual(visible(), []);
+    assert.equal(find('.mix-options > span').hidden, false);
+    assert.deepEqual(counts(), ['All (1)', 'Awake (1)', 'Snoozed (0)']);
+    search('');
+    assert.deepEqual(visible(), ['2']);
+    assert.equal(find('#mix-round-count').textContent, '1 of 2 turns completed');
+    find('#mix-save').click();
+    assert.deepEqual(saved.ids, mix.ids);
+    assert.deepEqual(saved.presets[0].weights, mix.weights);
+    assert.deepEqual(saved.presets[0].snoozes, { 2: 0 });
+    assert.deepEqual(saved.presets[0].smart, mix.smart);
+    assert.equal('progress' in saved.presets[0], false);
+});
+
+test('bulk changes use the visible rows and changing mixes resets the snooze filter', async t => {
+    const { window, editLocalMix, find } = setupLibrary(t);
+    const day = { name: 'Day', ids: ['0', '1'], snoozes: { 1: 0 } };
+    const night = { name: 'Night', ids: ['1'] };
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: day.ids, activePreset: day.name, presets: [day, night] });
+    await editLocalMix();
+    find('[data-mix-filter="snoozed"]').click();
+    find('#mix-none').click();
+    assert.equal(find('.mix-options input[value="0"]').checked, true);
+    assert.equal(find('.mix-options input[value="1"]').checked, false);
+    assert.equal(find('[data-mix-filter="snoozed"]').textContent, 'Snoozed (0)');
+    assert.equal(find('#mix-none').disabled, true);
+    find('[data-mix-filter="all"]').click();
+    find('#mix-all').click();
+    assert.equal(find('#mix-save').disabled, true, 'reselecting restores the same snooze');
+    find('[data-mix-filter="snoozed"]').click();
+    const picker = find('.mix-presets select');
+    picker.value = night.name;
+    picker.dispatchEvent(new window.Event('change'));
+    assert.equal(find('[data-mix-filter="all"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(find('[data-mix-filter="snoozed"]').textContent, 'Snoozed (0)');
+    assert.equal(find('[data-mix-filter="awake"]').textContent, 'Awake (1)');
+});
+
+test('the countdown updates in place and a timed wake leaves the filtered list without a save', async t => {
+    const { window, editLocalMix, find } = setupLibrary(t);
+    let now = Date.now(), tick;
+    window.Date.now = () => now;
+    const original = window.setTimeout;
+    window.setTimeout = (fn, delay) => {
+        if (delay === 60000) { tick = fn; return; }
+        return original(fn, delay);
+    };
+    const until = now + 120000;
+    const day = { name: 'Day', ids: ['0', '1'], weights: { 0: 2 } };
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: day.ids, activePreset: day.name,
+        presets: [{ ...day, snoozes: now < until ? { 0: until } : {} }] });
+    await editLocalMix();
+    const button = find('[data-mix-filter="snoozed"]');
+    button.click();
+    const time = find('.mix-station time');
+    assert.equal(time.textContent, '2m left');
+    assert.equal(Date.parse(time.dateTime), until);
+    assert.match(time.parentElement.textContent, /Until /);
+    const field = find('[aria-label="Snooze First Radio"]');
+    field.focus();
+    now += 60000;
+    tick();
+    assert.equal(time.textContent, '1m left');
+    assert.equal(window.document.activeElement, field);
+    now = until;
+    tick();
+    assert.equal(window.document.activeElement, button);
+    assert.equal(button.textContent, 'Snoozed (0)');
+    assert.equal(find('.mix-station time'), null);
+    assert.equal(find('.mix-options label:not([hidden])'), null);
+    assert.equal(find('[data-mix-filter="awake"]').textContent, 'Awake (2)');
+    assert.ok(find('#mix-save').disabled && find('#mix-play').disabled);
+});
+
 test('open editor wakes expired stations and preserves hidden snoozes through filtering, import and rename', async t => {
     const { window, editLocalMix, find } = setupLibrary(t);
     let now = Date.UTC(2026, 11, 31, 12);
@@ -411,6 +516,7 @@ test('station snoozing is absent from the sample editor', async t => {
     await editLocalMix();
     find('#mix-all').click();
     assert.equal(find('.mix-snooze'), null);
+    assert.equal(find('.mix-filters').hidden, true);
 });
 
 test('import and rename preserve unavailable weights without submitting a stale progress snapshot', async t => {

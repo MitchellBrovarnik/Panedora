@@ -4470,10 +4470,17 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 #mix-editor .mix-station:has(label[hidden]) { display: none; }
 #mix-editor .mix-station label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #mix-editor .mix-station label small:not(:empty) {
-    display: block;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 8px;
     margin-top: 2px;
     color: var(--text-2);
     font-size: 12px;
+}
+#mix-editor .mix-station time {
+    color: var(--text-1);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 #mix-editor select:is(.mix-weight, .mix-snooze) {
     flex: none;
@@ -4983,6 +4990,28 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
     background: var(--glass) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-opacity='.6' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='m15 15 6 6'/%3E%3C/svg%3E") 11px center / 16px no-repeat;
     color: inherit;
 }
+#mix-editor .mix-filters:not([hidden]) {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}
+#mix-editor .mix-filters button {
+    border-radius: 16px;
+    padding: 4px 11px;
+    min-height: 30px;
+    font-size: 12px;
+    font-weight: 600;
+}
+#mix-editor .mix-filters button[aria-pressed="true"] {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+#mix-editor .mix-filters span {
+    color: var(--text-2);
+    font-variant-numeric: tabular-nums;
+}
+#mix-editor .mix-options > span { color: var(--text-2); font-size: 13px; }
 #mix-editor .mix-options img { flex: none; width: 34px; height: 34px; object-fit: cover; border-radius: 8px; }
 #mix-editor .mix-station { border-radius: 9px; padding-inline: 4px; }
 #mix-editor .mix-station:hover { background: var(--glass); }

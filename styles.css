@@ -4469,10 +4469,17 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 #mix-editor .mix-station:has(label[hidden]) { display: none; }
 #mix-editor .mix-station label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 #mix-editor .mix-station label small:not(:empty) {
-    display: block;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: 8px;
     margin-top: 2px;
     color: var(--text-2);
     font-size: 12px;
+}
+#mix-editor .mix-station time {
+    color: var(--text-1);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
 #mix-editor select:is(.mix-weight, .mix-snooze) {
     flex: none;
