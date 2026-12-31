@@ -46,7 +46,7 @@ function listing(category, type) {
 
     async function next(read, sameListener) {
         const request = { offset, limit: size, annotationLimit: size,
-            sortOrder: playlist ? 'MOST_RECENT_MODIFIED' : 'MOST_RECENT_ADDED' };
+            sortOrder: playlist ? 'MOST_RECENT_MODIFIED' : type === 'AR' ? 'ALPHA' : 'MOST_RECENT_ADDED' };
         const reply = playlist
             ? await read(stage, '/v6/collections/getSortedPlaylists',
                 { request, isRecentModifiedPlaylists: false, allowedTypes: ['TR', 'AM'] })

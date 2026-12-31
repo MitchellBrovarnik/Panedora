@@ -3287,6 +3287,10 @@ test('library checks show progress across all stations and let users review and 
     checks[0].progress({ stage: 'Checking thumbs up', requests: 156, station: 114, totalStations: 125 });
     assert.equal(status.textContent, 'Checking thumbs up · Station 114 of 125 · 156 requests');
     assert.equal(node('library-check-cancel').hidden, false);
+    checks[0].progress({ stage: 'Waiting for Pandora · Retrying in 90s', requests: 156,
+        station: 114, totalStations: 125, retryInSeconds: 90 });
+    assert.match(status.textContent, /Retrying in 90s · Station 114 of 125/);
+    assert.equal(node('library-check-cancel').hidden, false);
     checks[0].progress({ stage: 'Checking albums', requests: 267 });
     assert.equal(status.textContent, 'Checking albums · 267 requests');
     checks[0].resolve({ text: 'Summary', partial: true, error: 'private reason' });

@@ -11,13 +11,17 @@ function libraryAccess(login, premium) {
     return { plan: premium ? 'Premium' : plus && !onDemandFlag ? 'Plus' : 'Unconfirmed', onDemandFlag };
 }
 
-function failure(error) {
+function failure(error, api) {
     const status = Number(error?.status);
     const code = Number(error?.errorCode);
-    if (status === 429 || code === 429) return 'rate limited';
+    // Pandora can also use HTTP 429 for a concurrent stream. Never retry a
+    // stream conflict, verification challenge or expired session in a check.
+    if (error?.errorString === 'STREAM_VIOLATION' || api.constructor?.isStreamConflict?.(error)) return 'stream conflict';
     if (code === 1215) return 'verification required';
     if (status === 401 || code === 1000) return 'sign-in required';
     if (status === 403 || error?.errorString === 'NO_ENTITLEMENTS') return 'access denied';
+    if (status === 429 || code === 429) return 'rate limited';
+    if (status === 400 || status === 422) return 'invalid request';
     if (status === 404) return 'unavailable';
     if (status >= 500) return 'service error';
     if (error?.error === 'Request timed out' || error?.name === 'TimeoutError') return 'timeout';
@@ -168,11 +172,13 @@ const labels = {
 };
 
 async function checkLibrary(api, { access, signal, isCurrent, progress, isShuffleStation, mixes,
-    listenerId, currentId, currentTrack, recent = [], delayMs = 250, deadlineMs = 600000, requestMs = 15000 }) {
+    listenerId, currentId, currentTrack, recent = [], delayMs, sleep = wait, deadlineMs = 1200000, requestMs = 15000 }) {
+    const expires = Date.now() + deadlineMs;
     const deadline = AbortSignal.timeout(deadlineMs);
     const run = AbortSignal.any([signal, deadline]);
     const premium = access.plan === 'Premium';
-    const report = { format: 'Panedora library check v2', access, requests: 0, outcomes: {}, partial: false };
+    const report = { format: 'Panedora library check v3', access, requests: 0, outcomes: {}, partial: false,
+        feedbackPauses: 0, feedbackRetriesSucceeded: 0 };
     const consecutiveFailures = {};
     const valid = () => {
         signal.throwIfAborted();
@@ -180,11 +186,19 @@ async function checkLibrary(api, { access, signal, isCurrent, progress, isShuffl
         if (deadline.aborted) report.stopped = 'time limit';
         return !report.stopped;
     };
-    async function read(stage, path, data, position) {
+    async function pause(ms) {
+        try { await sleep(ms, undefined, { signal: run }); }
+        catch (error) { if (!run.aborted) throw error; }
+        return valid();
+    }
+    async function read(stage, path, data, position, retry = false) {
         if (!valid()) return null;
         if (report.requests >= 1200) { report.stopped = 'request limit'; return null; }
-        if (report.requests && delayMs) await wait(delayMs, undefined, { signal: run }).catch(() => {});
-        if (!valid()) return null;
+        const feedback = stage === 'thumbsUp' || stage === 'thumbsDown';
+        // Space reads from the previous response, so a slow request can't
+        // produce a catch-up burst. Only the diagnostic uses this schedule.
+        const spacing = delayMs ?? (feedback ? 1500 : 250);
+        if (!retry && report.requests && spacing && !await pause(spacing)) return null;
         progress({ stage: labels[stage], requests: ++report.requests, ...position });
         const outcomes = report.outcomes[stage] ??= {};
         const attempt = AbortSignal.any([run, AbortSignal.timeout(requestMs)]);
@@ -197,15 +211,33 @@ async function checkLibrary(api, { access, signal, isCurrent, progress, isShuffl
             if (!response || typeof response !== 'object' || response.error || response.errorString ||
                 response.errors?.length || Number(response.errorCode) > 0) throw response;
             counter(outcomes, 'ok');
+            if (retry) report.feedbackRetriesSucceeded++;
             consecutiveFailures[stage] = 0;
             return response;
         } catch (error) {
             valid();
-            const reason = attempt.aborted ? 'timeout' : failure(error);
+            const reason = attempt.aborted ? 'timeout' : failure(error, api);
             counter(outcomes, reason);
+            // Keep the same station, direction and page. A second rejection
+            // of that page stops the check. Never shorten a server cooldown.
+            if (feedback && reason === 'rate limited' && !retry && report.feedbackPauses < 4 &&
+                report.requests < 1200) {
+                const serverDelay = error?.status === 429 ? error.retryAfterMs : undefined;
+                const cooldown = Math.max(90000, serverDelay ?? 0);
+                if (cooldown < expires - Date.now()) {
+                    report.feedbackPauses++;
+                    for (let left = cooldown; left > 0; left -= 1000) {
+                        const seconds = Math.ceil(left / 1000);
+                        progress({ stage: 'Waiting for Pandora · Retrying in ' + seconds + 's',
+                            requests: report.requests, retryInSeconds: seconds, ...position });
+                        if (!await pause(Math.min(1000, left))) return null;
+                    }
+                    return read(stage, path, data, position, true);
+                }
+            }
             counter(consecutiveFailures, stage);
             report.partial = true;
-            if (['rate limited', 'verification required', 'sign-in required', 'timeout', 'service error'].includes(reason)) {
+            if (['rate limited', 'stream conflict', 'verification required', 'sign-in required', 'timeout', 'service error'].includes(reason)) {
                 report.stopped ??= reason;
             }
             return null;

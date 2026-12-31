@@ -3026,7 +3026,7 @@ function openLibraryCheck() {
     dialog.innerHTML = `
         <div class="stream-dialog-copy">
             <h2 id="library-check-title">Check library availability</h2>
-            <p id="library-check-description">Check thumbs up and down on every eligible station and search Pandora for “Katy Perry”. On Premium, this also checks your saved artists, albums, songs and playlists plus the current song, if available. This can take a few minutes. You can keep listening or cancel at any time.</p>
+            <p id="library-check-description">Check thumbs up and down on every eligible station and search Pandora for “Katy Perry”. On Premium, this also checks your saved artists, albums, songs and playlists plus the current song, if available. Allow about 7–10 minutes for 125 stations, longer if Pandora asks us to wait. You can keep listening or cancel at any time.</p>
             <p id="library-check-privacy">This check won’t change your library. The report omits names and account IDs. Nothing is shared automatically.</p>
             <textarea id="library-check-report" aria-label="Library availability report" rows="12" readonly spellcheck="false" hidden></textarea>
             <p class="stream-dialog-status" id="library-check-status" role="status"></p>

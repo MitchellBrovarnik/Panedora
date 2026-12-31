@@ -21,9 +21,10 @@ async function run(replies, options = {}) {
         delayMs: 0, ...options
     });
     assert.equal(calls.length, report.requests);
-    assert.equal(updates.length, calls.length);
+    const requests = updates.filter(u => !u.retryInSeconds);
+    assert.equal(requests.length, calls.length);
     assert.ok(calls.every(c => c.config.background && c.config.signal && c.config.isCurrent));
-    assert.ok(updates.every((u, i) => u.stage && u.requests === i + 1));
+    assert.ok(requests.every((u, i) => u.stage && u.requests === i + 1));
     assert.doesNotMatch(JSON.stringify({ updates, report }), /SECRET|https?:|TR:\d|AR:\d|AL:\d|Katy Perry/);
     return { calls, report, updates };
 }
@@ -73,7 +74,7 @@ test('every eligible station is checked in both directions, including pages afte
             return { total, feedback };
         }
     }, { currentId: 'SECRET-104' });
-    assert.equal(report.format, 'Panedora library check v2');
+    assert.equal(report.format, 'Panedora library check v3');
     assert.equal(report.partial, false);
     assert.deepEqual(report.feedbackCoverage, { eligible: 125, completeBothDirections: 125, incompleteOrUnchecked: 0 });
     assert.equal(report.thumbsUp.currentStation.accepted, 5);
@@ -251,7 +252,7 @@ test('Premium reads separate saved lists with pagination, excludes related catal
     assert.doesNotMatch(JSON.stringify(report), /1712645025631|7821334|9834002|PL:/);
     assert.deepEqual(calls.filter(c => c.path === '/v6/collections/getSortedByTypes').map(c => c.data),
         [['AR', 0], ['AL', 0], ['TR', 0], ['AR', 40]].map(([type, offset]) => ({
-            request: { sortOrder: 'MOST_RECENT_ADDED', typePrefixes: [type], offset, limit: 40, annotationLimit: 40 }
+            request: { sortOrder: type === 'AR' ? 'ALPHA' : 'MOST_RECENT_ADDED', typePrefixes: [type], offset, limit: 40, annotationLimit: 40 }
         })));
     assert.deepEqual(calls.find(c => c.path === '/v6/collections/getSortedPlaylists').data, {
         request: { sortOrder: 'MOST_RECENT_MODIFIED', offset: 0, limit: 40, annotationLimit: 40 },
@@ -362,4 +363,112 @@ test('mislabeled feedback cannot be counted as an empty station', async () => {
     assert.equal(report.partial, true);
     assert.equal(report.thumbsUp.currentStation.outcome, 'unreliable total');
     assert.equal(report.thumbsDown.currentStation.outcome, 'unreliable total');
+});
+
+test('a throttle after 60 feedback reads waits and continues at station 31 without double counting', async () => {
+    let elapsed = 0;
+    const times = [];
+    const { calls, report, updates } = await run({
+        getStations: () => ({ stations: stations(125), totalStations: 125 }),
+        getSortedByTypes: () => ({ totalCount: 0 }),
+        getSortedPlaylists: ({ request: { offset } }) => ({ totalCount: 50, offset,
+            items: Array.from({ length: offset ? 10 : 40 }, (_, i) => collectionItem('PL:' + (offset + i + 1))) }),
+        getStationFeedback: ({ positive, stationId }) => {
+            times.push(elapsed);
+            if (times.length === 61) throw { status: 429, errorString: 'SECRET' };
+            return positive ? { total: 1, feedback: [entry(1, stationId)] } : empty;
+        }
+    }, { delayMs: undefined, sleep: async ms => { elapsed += ms; } });
+    assert.equal(calls[66].data.stationId, 'SECRET-30');
+    assert.equal(calls[66].data.positive, true);
+    assert.deepEqual(calls[67].data, calls[66].data);
+    assert.equal(calls[68].data.positive, false);
+    assert.equal(times.length, 251);
+    for (let i = 1; i < times.length; i++) assert.equal(times[i] - times[i - 1], i === 61 ? 90000 : 1500);
+    const countdown = updates.filter(u => u.retryInSeconds);
+    assert.equal(countdown[0].retryInSeconds, 90);
+    assert.equal(countdown.at(-1).retryInSeconds, 1);
+    assert.ok(countdown.every(u => u.station === 31 && u.totalStations === 125 && u.requests === 67));
+    assert.equal(report.feedbackPauses, 1);
+    assert.equal(report.feedbackRetriesSucceeded, 1);
+    assert.equal(report.outcomes.thumbsUp['rate limited'], 1);
+    assert.equal(report.partial, false);
+    assert.equal(report.thumbsUp.rows, 125);
+    assert.equal(report.thumbsUp.distinctRecordings, 1);
+    assert.equal(report.feedbackCoverage.completeBothDirections, 125);
+});
+
+test('respect a longer server delay on a later page and keep the first page intact', async () => {
+    const offsets = [];
+    let elapsed = 0;
+    const { report } = await run({
+        getStations: () => ({ stations: stations(1), totalStations: 1 }),
+        getStationFeedback: ({ startIndex, stationId, positive }) => {
+            if (positive) return empty;
+            offsets.push(startIndex);
+            if (offsets.length === 2) throw { status: 429, retryAfterMs: 122500 };
+            return { total: 101, feedback: Array.from({ length: startIndex ? 1 : 100 },
+                (_, i) => entry(startIndex + i, stationId)) };
+        }
+    }, { access: plus, sleep: async ms => { elapsed += ms; } });
+    assert.deepEqual(offsets, [0, 100, 100]);
+    assert.equal(elapsed, 122500);
+    assert.equal(report.thumbsDown.rows, 101);
+    assert.equal(report.thumbsDown.duplicates, 0);
+    assert.equal(report.partial, false);
+});
+
+test('stream conflicts, repeated throttles and waits outside the deadline stop safely', async () => {
+    for (const [error, stopped, attempts] of [
+        [{ status: 429, errorString: 'STREAM_VIOLATION' }, 'stream conflict', 1],
+        [{ status: 429, errorCode: 1215 }, 'verification required', 1],
+        [{ status: 429, retryAfterMs: Infinity }, 'rate limited', 1],
+        [{ status: 429, retryAfterMs: 1200001 }, 'rate limited', 1],
+        [{ status: 429 }, 'rate limited', 2]
+    ]) {
+        const { report, calls } = await run({
+            getStations: () => ({ stations: stations(2), totalStations: 2 }),
+            getStationFeedback: () => { throw error; }
+        }, { access: plus, sleep: async () => {} });
+        assert.equal(report.stopped, stopped);
+        assert.equal(report.partial, true);
+        assert.equal(calls.length, 1 + attempts);
+        assert.equal(report.feedbackPauses, attempts - 1);
+        assert.equal(report.feedbackRetriesSucceeded, 0);
+        assert.equal(report.feedbackCoverage.incompleteOrUnchecked, 2);
+    }
+});
+
+test('stop after four separate pauses even when each retry succeeded', async () => {
+    let attempts = 0;
+    const { report } = await run({
+        getStations: () => ({ stations: stations(125), totalStations: 125 }),
+        getStationFeedback: () => {
+            if (++attempts % 2) throw { status: 429 };
+            return empty;
+        }
+    }, { access: plus, sleep: async () => {} });
+    assert.equal(report.stopped, 'rate limited');
+    assert.equal(attempts, 9);
+    assert.equal(report.feedbackPauses, 4);
+    assert.equal(report.feedbackRetriesSucceeded, 4);
+    assert.equal(report.feedbackCoverage.completeBothDirections, 2);
+});
+
+test('cancel and session replacement interrupt the cooldown with no subsequent request', async () => {
+    for (const action of ['cancel', 'replace']) {
+        const controller = new AbortController();
+        let attempts = 0, current = true;
+        const pending = run({
+            getStations: () => ({ stations: stations(125), totalStations: 125 }),
+            getStationFeedback: () => { attempts++; throw { status: 429 }; }
+        }, { access: plus, signal: controller.signal, isCurrent: () => current,
+            sleep: async (_ms, _, { signal }) => {
+                if (action === 'cancel') controller.abort();
+                else current = false;
+                signal.throwIfAborted();
+            } });
+        await assert.rejects(pending, action === 'cancel' ? { name: 'AbortError' } : /Check cancelled/);
+        assert.equal(attempts, 1);
+    }
 });
