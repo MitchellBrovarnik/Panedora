@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { RecentSongs, options, validOptions, reconcileRound } = require('../smart-shuffle');
+const { RecentSongs, options, validOptions, reconcileRound, weightedOrder } = require('../smart-shuffle');
 
 const song = (id, rating, token = 'play-' + id) => ({
     pandoraId: 'TR:' + id, trackToken: token, artistName: 'Artist', songTitle: 'Song ' + id,
@@ -24,6 +24,40 @@ test('damaged round data cannot duplicate a turn or inject an invalid next round
     assert.equal(reconcileRound({ ...round, recent: null }, ids), null);
     assert.deepEqual(reconcileRound({ ...round, next: ['A', 'A'] }, ids), round);
     assert.deepEqual(reconcileRound({ ...round, next: ['A', 'C'] }, ids), round);
+});
+
+test('weighted draws honor each count and avoid adjacent stations whenever the round permits it', () => {
+    // Exercise every two-, three- and four-station combination with each
+    // possible preceding station, including an unavoidable 3:1 repeat.
+    for (let size = 2; size <= 4; size++) {
+        const ids = ['a', 'b', 'c', 'd'].slice(0, size);
+        for (let pattern = 0; pattern < 3 ** size; pattern++) {
+            const weights = Object.fromEntries(ids.map((id, i) => [id, 1 + Math.floor(pattern / 3 ** i) % 3]));
+            const expected = ids.flatMap(id => Array(weights[id]).fill(id));
+            for (const previous of [null, ...ids]) {
+                const order = weightedOrder(ids, weights, previous);
+                assert.deepEqual([...order].sort(), expected);
+                const repeats = order.filter((id, i) => id === (i ? order[i - 1] : previous));
+                const minimum = Math.max(0, ...ids.map(id =>
+                    2 * weights[id] - expected.length - Number(previous !== id)));
+                assert.equal(repeats.length, minimum, [previous, ...order].join(' '));
+            }
+        }
+    }
+});
+
+test('weighted checkpoints reject extra draws and validate the full next round before reuse', () => {
+    const ids = ['a', 'b', 'c'];
+    const weights = { a: 3, b: 2 };
+    const round = { name: 'Trip', completed: ['a', 'b'], remaining: ['a', 'c', 'b', 'a'], recent: ['b'] };
+    const next = ['b', 'a', 'c', 'a', 'b', 'a'];
+    assert.deepEqual(reconcileRound({ ...round, next }, ids, weights), { ...round, next });
+    assert.equal(reconcileRound(round, ids), null);
+    assert.equal(reconcileRound({ ...round, completed: ['a', 'a', 'b'] }, ids, weights), null);
+    assert.deepEqual(reconcileRound({ ...round, next: ['c', 'a', 'c', 'a', 'b', 'a'] }, ids, weights), round);
+    const reduced = reconcileRound(round, ids, { b: 2 }, weights);
+    assert.deepEqual(reduced.remaining, ['c', 'b']);
+    assert.deepEqual(reduced.completed, ['a', 'b']);
 });
 
 test('Smart Shuffle is opt-in and keeps only recognized boolean flags', () => {

@@ -95,6 +95,113 @@ test('Save distinguishes next-song tuning from other changes to the playing mix'
     assert.match(hint(), /next time/);
 });
 
+test('Weighted Shuffle saves turns per selected station and restores them on reopen', async t => {
+    const { window, editLocalMix, find } = setupLibrary(t);
+    const ids = ['0', '1'];
+    let settings = { mode: 'custom', ids, activePreset: 'Daily', presets: [{ name: 'Daily', ids }] };
+    let starts = 0;
+    window.api.content.getMix = async () => structuredClone(settings);
+    window.api.content.saveMix = async draft => { settings = structuredClone(draft); return true; };
+    window.api.content.playShuffle = async () => { starts++; };
+    const change = (field, value) => {
+        field.value = value;
+        field.dispatchEvent(new window.Event('change'));
+    };
+    await editLocalMix();
+    const style = find('#mix-distribution');
+    assert.equal(style.value, 'even');
+    assert.equal(find('.mix-weight'), null);
+    change(style, 'weighted');
+    const first = () => find('[aria-label="Turns per round for First Radio"]');
+    assert.deepEqual(Array.from(first().options, option => option.textContent), ['1×', '2×', '3×']);
+    change(first(), '3');
+    change(find('[aria-label="Turns per round for Second Radio"]'), '2');
+    assert.match(find('#mix-editor [role=status]').textContent, /5 turns per round/);
+    const filter = find('#mix-filter');
+    filter.value = 'second';
+    filter.dispatchEvent(new window.Event('input'));
+    find('#mix-none').click();
+    assert.equal(window.document.querySelectorAll('.mix-weight').length, 1);
+    assert.equal(first().value, '3');
+    find('#mix-preload').click();
+    find('#mix-play').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(settings.ids, ['0']);
+    assert.deepEqual(settings.presets[0].weights, { 0: 3 });
+    assert.deepEqual(settings.presets[0].smart, { preload: true });
+    assert.equal(starts, 1);
+    find('#mix-editor').dispatchEvent(new window.Event('close'));
+    await editLocalMix();
+    assert.equal(find('#mix-distribution').value, 'weighted');
+    assert.equal(first().value, '3');
+    find('#mix-all').click();
+    assert.equal(find('[aria-label="Turns per round for Second Radio"]').value, '1');
+    change(find('#mix-distribution'), 'even');
+    assert.equal(find('.mix-weight'), null);
+    find('#mix-save').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal('weights' in settings.presets[0], false);
+    assert.equal(starts, 1);
+});
+
+test('import and rename preserve unavailable weights without submitting a stale progress snapshot', async t => {
+    const { window, AppState, editLocalMix, find } = setupLibrary(t);
+    const original = { name: 'Drive', ids: ['0', 'missing'], weights: { 0: 3, missing: 2 },
+        progress: { completed: 1, total: 3, stationId: '0' } };
+    AppState.playerState.shuffleMix = original;
+    const settings = { mode: 'custom', activePreset: original.name, ids: original.ids, presets: [original] };
+    window.api.content.getMix = async () => settings;
+    window.api.content.importMix = async () => ['0', '1'];
+    const saves = [];
+    window.api.content.saveMix = async draft => { saves.push(structuredClone(draft)); return saves.length > 1; };
+    await editLocalMix();
+    assert.match(find('#mix-round-count').textContent, /1 of 3 turns completed/);
+    find('#mix-import').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(find('.mix-weight').value, '3');
+    assert.match(find('#mix-editor [role=status]').textContent, /4 turns per round/);
+    find('.mix-presets input').value = 'Car';
+    find('#mix-save').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(find('#mix-editor').open, true);
+    assert.equal(find('.mix-weight').disabled, false);
+    find('#mix-save').click();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(saves[0], saves[1]);
+    assert.equal(saves[1].renamedFrom, original.name);
+    assert.equal(saves[1].presets[0].name, 'Car');
+    assert.deepEqual(saves[1].presets[0].weights, { 0: 3, missing: 2 });
+    assert.equal('progress' in saves[1].presets[0], false);
+});
+
+test('mix duplicates compare weights by station and switching presets discards the draft', async t => {
+    const { window, editLocalMix, find } = setupLibrary(t);
+    const ids = ['0', '1'];
+    const existing = { name: 'First', ids, weights: { 0: 2 } };
+    const even = { name: 'Even', ids };
+    window.api.content.getMix = async () => ({ mode: 'custom', ids, activePreset: even.name, presets: [existing, even] });
+    const choose = (selector, value) => {
+        find(selector).value = value;
+        find(selector).dispatchEvent(new window.Event('change'));
+    };
+    await editLocalMix();
+    choose('#mix-distribution', 'weighted');
+    choose('.mix-weight', '2');
+    assert.match(find('#mix-editor [role=status]').textContent, /Already saved as “First”/);
+    assert.equal(find('#mix-save').disabled, true);
+    choose('.mix-weight', '3');
+    assert.equal(find('#mix-save').disabled, false);
+    choose('.mix-presets select', 'First');
+    assert.equal(find('.mix-weight').value, '2');
+    choose('.mix-weight', '1');
+    choose('.mix-presets select', 'Even');
+    assert.equal(find('#mix-distribution').value, 'even');
+    choose('.mix-presets select', 'First');
+    assert.equal(find('.mix-weight').value, '2');
+    choose('.mix-presets select', '');
+    assert.equal(find('#mix-distribution').value, 'even');
+});
+
 test('renaming the playing mix to a removed name keeps the label when tuning updates before Save returns', async t => {
     const { window, AppState, editLocalMix, find } = setupLibrary(t);
     const playing = { name: 'Morning', ids: ['0'], tuneMode: 'Discovery' };

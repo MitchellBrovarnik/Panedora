@@ -2997,6 +2997,20 @@ test('the Premium Search queue button never activates the parent song or starts 
     assert.match(choose('#song-queue ol').textContent, /Thunder/);
 });
 
+test('New Home can start a saved weight change while the original mix keeps playing', async t => {
+    const { window, choose, ui } = radioHome(t);
+    const preset = { name: 'Focus', ids: ['station-1', 'station-2'], weights: { 'station-1': 2 } };
+    window.api.content.getMix = async () => ({ mode: 'custom', ids: preset.ids,
+        activePreset: preset.name, presets: [preset] });
+    await window.RadioHome.refreshMix();
+    for (const weights of [undefined, { 'station-2': 2 }, { 'station-1': 3 }]) {
+        ui.update({ isShuffle: true, shuffleMix: { ...preset, weights, all: false } });
+        assert.equal(choose('.radio-play-mix').title, 'Play Focus');
+    }
+    ui.update({ isShuffle: true, shuffleMix: { ...preset, all: false } });
+    assert.equal(choose('.radio-play-mix').title, 'New local mix');
+});
+
 test('New Home uses the editor’s legacy preset matching, preserves unnamed mixes and retries failed reads', async t => {
     const { window, choose, node, ui } = radioHome(t);
     const settings = { mode: 'custom', ids: ['station-1'], presets: [{ name: 'Focus', ids: ['station-1'] }] };

@@ -129,6 +129,81 @@ class RecentSongs {
     }
 }
 
+// A named weighted preset stores only the stations with extra turns.
+function stationTurns(id, weights) {
+    const n = weights?.[id];
+    return n === 2 || n === 3 ? n : 1;
+}
+
+// Keep the proposed order unless a repeat is imminent or one station needs
+// every other remaining slot. In the latter case it must go first to fit.
+// An unfinished turn can be pinned at index zero when editing a saved round.
+function spaceTurns(order, previous, start = 0) {
+    const left = counts(order.slice(start));
+    for (let i = start; i < order.length; i++) {
+        let pick = i;
+        // With at most three turns per station only the final five slots
+        // can have a strict majority. Earlier turns can follow the draw.
+        if (order.length - i <= 5) {
+            for (const [id, count] of left) {
+                if (id !== previous && count * 2 > order.length - i) pick = order.indexOf(id, i);
+            }
+        }
+        if (order[pick] === previous && left.size > 1) {
+            while (order[pick] === previous) pick++;
+        }
+        if (pick !== i) order.splice(i, 0, order.splice(pick, 1)[0]);
+        previous = order[i];
+        const count = left.get(previous) - 1;
+        if (count) left.set(previous, count);
+        else left.delete(previous);
+    }
+    return order;
+}
+
+function weightedOrder(ids, weights, previous) {
+    const turns = [];
+    // Randomize each station's starting point, then spread its extra draws
+    // around the round instead of putting duplicate tickets in a single bag.
+    for (const id of ids) {
+        const count = stationTurns(id, weights);
+        const offset = Math.random();
+        for (let i = 0; i < count; i++) turns.push({ id, position: (i + offset) / count });
+    }
+    turns.sort((a, b) => a.position - b.position);
+    return spaceTurns(turns.map(turn => turn.id), previous);
+}
+
+// Undefined is the original even shuffle. An empty map is a weighted
+// preset with all stations at 1×. Never accept turns from outside the mix.
+function validWeights(weights, ids) {
+    if (weights === undefined) return true;
+    if (Object.prototype.toString.call(weights) !== '[object Object]') return false;
+    const members = new Set(ids);
+    return Object.entries(weights).every(([id, count]) =>
+        members.has(id) && (count === 2 || count === 3));
+}
+
+function turnsFor(ids, weights) {
+    const turns = [];
+    for (const id of ids) {
+        for (let i = 0; i < stationTurns(id, weights); i++) turns.push(id);
+    }
+    return turns;
+}
+
+function counts(ids) {
+    const result = new Map();
+    for (const id of ids) result.set(id, (result.get(id) || 0) + 1);
+    return result;
+}
+
+function matchesRound(turns, members, weights) {
+    if (!Array.isArray(turns) || turns.length < members.size || turns.length > members.size * 3) return false;
+    const actual = counts(turns);
+    return actual.size === members.size && [...members].every(id => actual.get(id) === stationTurns(id, weights));
+}
+
 // Only station IDs belong in a saved round. The first remaining turn is the
 // unfinished station, even if audio for the following station is already ready.
 // Keep the live player's stacks independent from the stored copy.
@@ -136,49 +211,59 @@ function captureRound(mix, members, finished = false) {
     const bag = mix.deferred?.length ? mix.deferred.concat(mix.bag) : mix.bag;
     const remaining = bag.filter(id => members.has(id)).reverse();
     if (!finished && members.has(mix.currentId)) remaining.unshift(mix.currentId);
-    const pending = new Set(remaining);
+    const pending = counts(remaining);
+    const completed = [];
+    for (const id of members) {
+        for (let i = pending.get(id) || 0; i < stationTurns(id, mix.weights); i++) completed.push(id);
+    }
     return {
-        name: mix.name,
-        completed: [...members].filter(id => !pending.has(id)),
-        remaining,
+        name: mix.name, completed, remaining,
         recent: mix.recentIds.slice(finished ? 0 : 1).filter(id => members.has(id)),
         ...(mix.nextBag && { next: mix.nextBag.slice() })
     };
 }
 
-// Existing members keep their relative order. Drop removed stations and
-// insert new ones randomly after the unfinished station. Never trust a
-// saved preview after a membership change.
-function reconcileRound(round, ids) {
+// Validate against the old quotas before applying edits. Keep completed turns
+// first and retain the unfinished turn if that station still has one due.
+function reconcileRound(round, ids, weights, oldWeights = weights) {
     if (!round || !Array.isArray(round.completed) || !Array.isArray(round.remaining) ||
         !Array.isArray(round.recent)) return null;
-    const known = new Set([...round.completed, ...round.remaining]);
-    if (!known.size || known.size !== round.completed.length + round.remaining.length ||
-        round.recent.some(id => !known.has(id))) return null;
+    const known = counts([...round.completed, ...round.remaining]);
+    if (!known.size || round.recent.some(id => !known.has(id))) return null;
+    for (const [id, n] of known) if (n !== stationTurns(id, oldWeights)) return null;
+
     const members = new Set(ids);
-    const completed = round.completed.filter(id => members.has(id));
-    const remaining = round.remaining.filter(id => members.has(id));
+    const due = new Map([...members].map(id => [id, stationTurns(id, weights)]));
+    const keep = id => {
+        const n = due.get(id);
+        if (!n) return false;
+        due.set(id, n - 1);
+        return true;
+    };
+    const completed = round.completed.filter(keep);
+    const remaining = round.remaining.filter(keep);
     if (!completed.length && !remaining.length) return null;
-    const first = members.has(round.remaining[0]) ? 1 : 0;
-    for (const id of members) {
-        if (!known.has(id)) {
+    const first = remaining.length && remaining[0] === round.remaining[0] ? 1 : 0;
+    let changed = known.size !== members.size;
+    for (const [id, n] of due) {
+        if (known.get(id) !== stationTurns(id, weights)) changed = true;
+        for (let i = 0; i < n; i++) {
             const index = first + Math.floor(Math.random() * (remaining.length + 1 - first));
             remaining.splice(index, 0, id);
         }
     }
     const gap = Math.floor(members.size / 2);
     const recent = round.recent.filter(id => members.has(id)).slice(0, gap);
-    // As in syncMixRounds, a missing first draw of a new round never
-    // separated the following station from the last station we played.
-    if (!first && remaining.length > 1 && remaining[0] === recent[0]) {
+    if (changed && weights) {
+        spaceTurns(remaining, first ? remaining[0] : recent[0], first);
+    } else if (!first && remaining.length > 1 && remaining[0] === recent[0]) {
         const repeat = remaining.shift();
         remaining.splice(gap, 0, repeat);
     }
     const next = round.next;
-    const keepPreview = Array.isArray(next) && known.size === members.size &&
-        next.length === members.size && new Set(next).size === members.size &&
-        next.every(id => members.has(id) && known.has(id));
+    const keepPreview = !changed && matchesRound(next, members, weights);
     return { name: round.name, completed, remaining, recent, ...(keepPreview && { next }) };
 }
 
-module.exports = { validOptions, options, isSong, recordingId, RecentSongs, captureRound, reconcileRound };
+module.exports = { validOptions, options, isSong, recordingId, RecentSongs, captureRound, reconcileRound,
+    validWeights, turnsFor, matchesRound, weightedOrder, spaceTurns };

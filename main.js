@@ -483,8 +483,9 @@ function getCurrentState() {
     const trackEnded = !!catalogSession?.finished || !!pendingTrackEnd();
     const canReplay = !trackEnded || !!api?.hasPremiumAccess?.();
     const mixPreload = activeMix?.smart?.preload;
-    const preloadNextStation = mixPreload && mixCandidates(activeMix.all ? null : activeMix.ids).length > 1;
-    // Only a single-station mix can use the rest of this playlist. A station
+    const preloadNextStation = mixPreload && peekMixStation(activeMix) !== currentStation?.stationId &&
+        mixCandidates(activeMix.all ? null : activeMix.ids).length > 1;
+    // Consecutive turns on one station use its existing playlist. A station
     // change gets its cover from the song selected by the mix preloader.
     const previewPlaylistArt = !activeMix || (mixPreload && !preloadNextStation);
 
@@ -508,6 +509,7 @@ function getCurrentState() {
         ...queueState(),
         isShuffle: !!activeMix || isShuffleStation(currentStation),
         shuffleMix: activeMix ? { name: activeMix.name, ids: activeMix.ids, all: activeMix.all,
+            ...(activeMix.weights && { weights: activeMix.weights }),
             ...(shuffleTrace && { traceModes: true }),
             stationOrder: mixStationOrder(activeMix, stationLoading ? null : track?.replayStationId),
             canPreload: preloadNextStation && !activeMix.preloadBlocked,
@@ -2039,6 +2041,13 @@ function skipTrack(recovering = false, ending = null) {
             return { success: await playQueued(songQueue[0], operation.ending) };
         }
         if (activeMix) {
+            // Unequal weights can give this station consecutive turns. Leave
+            // the next one in the bag until its song is available. A failed
+            // refill or a detour through Up next still belongs to this song.
+            if (activeMix.weights && peekMixStation(activeMix) === currentStation?.stationId) {
+                if (operation.ending) rememberRound(activeMix, true);
+                return advanceTrack(operation, recovering, activeMix);
+            }
             const next = nextMixStation(activeMix);
             if (!next) {
                 sendToUI('UI:ERROR', { message:'No stations left in your local mix. Edit Shuffle Stations.' });
@@ -2176,7 +2185,7 @@ function recoverAudio(expected) {
     return operation.promise;
 }
 
-async function advanceTrack(operation, recovering) {
+async function advanceTrack(operation, recovering, repeatedTurn = null) {
     const { generation, pauseRevision: requestedPauseRevision } = operation;
     const nextIndex = currentTrackIndex + 1;
     // Refill in the background; a playable queued song must never wait for it.
@@ -2207,6 +2216,14 @@ async function advanceTrack(operation, recovering) {
         sendToUI('UI:ERROR', { message: result?.error || 'No more tracks available. Please try playing the station again.' });
         sendPlayerState({ ...getCurrentState(), pausePlayback: true });
         return getCurrentState();
+    }
+    if (repeatedTurn) {
+        // Eligibility may have changed while the playlist was loading.
+        if (peekMixStation(repeatedTurn) !== currentStation.stationId) {
+            skipOperation = null;
+            return skipTrack(recovering, operation.ending);
+        }
+        nextMixStation(repeatedTurn);
     }
     const previous = currentPlaylist[currentTrackIndex];
     recentSongs.prioritize(currentPlaylist, nextIndex, activeMix?.smart);
@@ -3075,6 +3092,10 @@ function updatePresetMembers(previous, visible, editable, checked) {
 // The bag is consumed from the end. Project the last few unplayed turns
 // into the history so a preview at the boundary is safe to preload.
 function shuffleRound(candidates, mix) {
+    if (mix.weights && Object.keys(mix.weights).length) {
+        const previous = mix.bag[0] ?? mix.currentId ?? mix.recentIds?.[0] ?? currentStation?.stationId;
+        return SmartShuffle.weightedOrder(candidates, mix.weights, previous).reverse();
+    }
     const gap = Math.floor(candidates.size / 2);
     const recent = mix.recentIds ?? [mix.currentId ?? currentStation?.stationId];
     const newest = [...mix.bag, ...recent].filter(id => candidates.has(id)).slice(0, gap);
@@ -3108,6 +3129,8 @@ function syncMixRounds(mix, draw = false) {
     if (draw && !eligible.size) return;
     // A collection refresh can temporarily hide a saved station. Put returning
     // turns at the end of the round so they don't displace a prepared song.
+    const membershipChanged = mix.weights && (mix.deferred?.some(id => eligible.has(id)) ||
+        mix.bag.some(id => !eligible.has(id)));
     if (mix.name) {
         if (mix.deferred?.length) mix.bag = mix.deferred.concat(mix.bag);
         mix.deferred = mix.bag.filter(id => !eligible.has(id));
@@ -3123,7 +3146,7 @@ function syncMixRounds(mix, draw = false) {
     if (eligible.size && mix.currentId != null && !eligible.has(mix.currentId)) {
         const recent = mix.recentIds.filter(id => eligible.has(id));
         if (draw) mix.recentIds = recent;
-        if (mix.bag.length && mix.bag.at(-1) === recent[0] && eligible.size > 1) {
+        if (!mix.weights && mix.bag.length && mix.bag.at(-1) === recent[0] && eligible.size > 1) {
             const repeat = mix.bag.pop();
             // If only the repeat was left, let a newly eligible station
             // open the next round instead.
@@ -3134,14 +3157,22 @@ function syncMixRounds(mix, draw = false) {
             mix.nextBag = null;
         }
     }
+    if (mix.weights && (membershipChanged || (mix.currentId != null && !eligible.has(mix.currentId)))) {
+        // A returning station may now have most of the remaining turns.
+        // Space those turns around a still-valid preload, never ahead of it.
+        const order = mix.bag.reverse();
+        const pinned = mixPreparation?.mix === mix && mixPreparation.stationId === order[0];
+        const previous = pinned ? order[0] : mix.recentIds?.find(id => eligible.has(id));
+        mix.bag = SmartShuffle.spaceTurns(order, previous, pinned ? 1 : 0).reverse();
+    }
     const previous = mix.bag[0] ?? mix.currentId ?? currentStation?.stationId;
-    if (mix.nextBag && (mix.nextBag.length !== eligible.size || mix.nextBag.some(id => !eligible.has(id)) ||
-        mix.nextBag.at(-1) === previous)) mix.nextBag = null;
+    if (mix.nextBag && (!SmartShuffle.matchesRound(mix.nextBag, eligible, mix.weights) ||
+        (eligible.size > 1 && mix.nextBag.at(-1) === previous))) mix.nextBag = null;
     if (draw) {
         if (!mix.bag.length) {
             mix.bag = mix.nextBag ?? shuffleRound(eligible, mix);
             mix.nextBag = null;
-            if (mix.name) mix.deferred = mix.ids.filter(id => !eligible.has(id));
+            if (mix.name) mix.deferred = SmartShuffle.turnsFor(mix.ids.filter(id => !eligible.has(id)), mix.weights);
         }
         mix.currentId = mix.bag.pop();
         mix.turnStarted = false;
@@ -3175,10 +3206,10 @@ function savedRound(saved, preset) {
     if (!preset || preset.rememberProgress === false) return null;
     const round = saved.rounds?.find(item => item?.name === preset.name);
     const eligible = mixCandidates(preset.ids);
-    const playable = SmartShuffle.reconcileRound(round, eligible);
+    const playable = SmartShuffle.reconcileRound(round, eligible, preset.weights);
     if (playable && eligible.length < preset.ids.length) {
-        const accounted = new Set([...eligible, ...round.completed]);
-        playable.deferred = preset.ids.filter(id => !accounted.has(id));
+        const available = new Set(eligible);
+        playable.deferred = round.remaining.filter(id => !available.has(id)).reverse();
     }
     return playable;
 }
@@ -3187,11 +3218,11 @@ function rememberRound(mix, finished = false) {
     if (!mix?.name || mix.discardRound || !config.setLocalMix) return;
     const saved = config.getLocalMix?.();
     const preset = saved?.presets?.find(item => item.name === mix.name);
-    if (!preset || preset.rememberProgress === false || preset.ids.length < 2) return;
+    if (!preset || preset.rememberProgress === false || (preset.ids.length < 2 && !preset.weights)) return;
     // Persist the whole preset. Only the live player and editor filter out
     // unavailable stations, which may have already played or still be due.
     const snapshot = SmartShuffle.captureRound(mix, new Set(mix.ids), finished);
-    const round = SmartShuffle.reconcileRound(snapshot, preset.ids);
+    const round = SmartShuffle.reconcileRound(snapshot, preset.ids, preset.weights, mix.weights ?? null);
     if (!round) return;
     const rounds = (saved.rounds || []).filter(item => item?.name !== mix.name);
     rounds.push(round);
@@ -3256,7 +3287,8 @@ ipcMain.handle('MIX:GET', event => {
     // The editor also tunes a round interrupted by an on-demand selection.
     const mix = catalogSession?.returnStation?.mix;
     if (mix?.name && catalogContinuation(catalogSession) === 'return') {
-        settings.returnMix = { name: mix.name, ids: mix.ids, tuneMode: mix.tuneMode, ...SmartShuffle.options(mix.smart) };
+        settings.returnMix = { name: mix.name, ids: mix.ids, tuneMode: mix.tuneMode,
+            ...(mix.weights && { weights: mix.weights }), ...SmartShuffle.options(mix.smart) };
     }
     return settings;
 });
@@ -3291,7 +3323,7 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
     const ids = mixCandidates(options.ids);
     if (options.mode === 'custom' && !ids.length) return false;
     if (!Array.isArray(options.presets) || options.presets.length > 50) return false;
-    const previous = new Map((prior?.presets || []).map(preset => [preset.name, preset.ids]));
+    const previous = new Map((prior?.presets || []).map(preset => [preset.name, preset]));
     // An editor can remove a preset and reuse its name before pressing Save.
     // Its old stations and playback references must not transfer to the replacement.
     const { renamedFrom, removedPresets = [] } = options;
@@ -3316,14 +3348,17 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         const editable = item.editableIds ? new Set(item.editableIds) : eligible;
         if (presets.some(item => item.name === name)) return false;
         const original = name === options.activePreset && renamedFrom ? renamedFrom : name;
-        const preset = { name, ids: updatePresetMembers(previous.get(original), visible, editable, item.ids),
+        const before = previous.get(original);
+        const preset = { name, ids: updatePresetMembers(before?.ids, visible, editable, item.ids),
             ...SmartShuffle.options(item.smart) };
+        if (!SmartShuffle.validWeights(item.weights, preset.ids)) return false;
+        if (item.weights) preset.weights = { ...item.weights };
         if (item.tuneMode) preset.tuneMode = item.tuneMode;
         if (item.rememberProgress === false) preset.rememberProgress = false;
         if (item.resetRound) resets.add(name);
-        if (previous.has(original) && !item.resetRound && preset.rememberProgress !== false) {
+        if (before && !item.resetRound && preset.rememberProgress !== false) {
             const old = prior.rounds?.find(entry => entry?.name === original);
-            const round = SmartShuffle.reconcileRound(old, preset.ids);
+            const round = SmartShuffle.reconcileRound(old, preset.ids, preset.weights, before.weights ?? null);
             if (round) rounds.push({ ...round, name });
         }
         presets.push(preset);
@@ -3426,7 +3461,9 @@ function playLocalShuffle(saved) {
         ...SmartShuffle.options(saved.smart) };
     if (name) {
         const profile = config.getLocalMix();
-        const round = savedRound(profile, profile.presets?.find(item => item.name === name));
+        const preset = profile.presets?.find(item => item.name === name);
+        if (preset?.weights && SmartShuffle.validWeights(preset.weights, preset.ids)) mix.weights = preset.weights;
+        const round = savedRound(profile, preset);
         if (round) {
             mix.bag = round.remaining.reverse();
             mix.deferred = round.deferred;
