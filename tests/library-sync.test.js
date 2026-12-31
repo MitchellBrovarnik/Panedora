@@ -83,6 +83,58 @@ test('concurrent rating and undo beat an older page, including across reload', a
     await fresh.close();
 });
 
+test('sync keeps live Shuffle and Thumbprint ratings while clearing empty or removed stations', async t => {
+    const { options, api, last } = await fixture(t);
+    options.premium = false;
+    api.hasPremiumAccess = () => false;
+    const stations = [{ stationId: '11', stationType: 'QUICKMIX' }, { stationId: '12', isThumbprint: true },
+        { stationId: '13' }, { stationId: '14' }];
+    const feedback = [];
+    api.request = async (endpoint, body) => {
+        if (endpoint.endsWith('/getStations')) return { totalStations: stations.length, stations };
+        feedback.push(body.stationId);
+        return { total: 0, feedback: [] };
+    };
+    options.read = (client, params) => readLibrary(client, { ...params, delayMs: 0 });
+    const sync = new LibrarySync(options);
+    await sync.open();
+    await sync.pending;
+    sync.rate('11', song, true);
+    sync.rate('12', other, false);
+    sync.rate('13', song, true);
+    sync.rate('14', other, false);
+    assert.deepEqual(last().liked[0].stationIds, ['11', '13']);
+    assert.deepEqual(last().disliked[0].stationIds, ['12', '14']);
+    stations.pop();
+    assert.equal(sync.start(), true);
+    await sync.pending;
+    await sync.close();
+    const fresh = new LibrarySync(options);
+    await fresh.open();
+    assert.deepEqual(feedback, ['13', '13', '14', '14', '13', '13']);
+    assert.deepEqual(last().liked, [{ ...song, positive: true, stationIds: ['11'] }]);
+    assert.deepEqual(last().disliked, [{ ...other, positive: false, stationIds: ['12'] }]);
+    await fresh.close();
+});
+
+test('a successful thumb write clears the save warning after retrying earlier changes', async t => {
+    const { options, changes } = await fixture(t);
+    const sync = new LibrarySync({ ...options, read: async () => ({ complete: true }) });
+    await sync.open();
+    await sync.pending;
+    const failure = t.mock.method(fs, 'rename', async () => { throw new Error('temporary lock'); });
+    sync.rate('1', song, true);
+    assert.equal(await sync.store.flush(), false);
+    assert.match(changes.at(-1).status.error, /could not save/);
+    failure.mock.restore();
+    sync.rate('1', other, false);
+    assert.equal(await sync.store.flush(), true);
+    assert.equal(changes.at(-1).status.error, null);
+    await sync.close();
+    const cache = JSON.parse(await fs.readFile(sync.store.file, 'utf8'));
+    assert.deepEqual(cache.stations['1'], [{ ...song, positive: true }, { ...other, positive: false }]);
+});
+
 test('cancelling preserves verified rows, rejects stale callbacks and requires a manual retry', async t => {
     const { options, changes, last } = await fixture(t);
     const started = Promise.withResolvers();
@@ -103,6 +155,9 @@ test('cancelling preserves verified rows, rejects stale callbacks and requires a
     await sync.pending;
     assert.match(changes.at(-1).status.error, /cancelled/);
     assert.equal(last().lastSync, null);
+    sync.rate('1', song, true);
+    assert.equal(await sync.store.flush(), true);
+    assert.match(changes.at(-1).status.error, /cancelled/);
     await sync.close();
     const next = new LibrarySync(options);
     await next.open();

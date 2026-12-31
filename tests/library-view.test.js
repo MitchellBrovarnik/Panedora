@@ -144,6 +144,10 @@ test('mix choices respect weights, progress, missing stations, edit, new and shu
         ['playMix', 'Work'], ['editMix', null], ['playMix', null]]);
     update({ query: 'beach' });
     assert.equal(one('h2').textContent, 'Weekend');
+    update({ mixes: [{ ...mixes[0], rememberProgress: false }] });
+    assert.equal(one('progress').value, 2, 'show the live round even when the next start uses a new one');
+    assert.ok(control('Play mix'));
+    assert.equal(control('Resume mix'), null);
     update({ mixes: [], query: '' });
     assert.ok(control('New mix'));
     assert.equal(one('.lv-hero'), null);

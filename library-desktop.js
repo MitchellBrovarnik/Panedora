@@ -3,12 +3,12 @@
 window.DesktopLibrary = (() => {
     let session, view, root, settingsRequest = 0;
     let library = {}, status = {}, tab = 'stations', mixes = [];
-    let selectingMix = false;
+    let selectingMix = null;
 
     function login(login) {
         session = login.isLoggedIn ? login.historySession : undefined;
         settingsRequest++;
-        selectingMix = false;
+        selectingMix = null;
         view?.destroy?.();
         view = root = null;
         mixes = [];
@@ -62,8 +62,11 @@ window.DesktopLibrary = (() => {
             stations: AppState.stations, mixes, library, status });
     }
 
-    async function refreshMixes() {
+    async function refreshMixes(editedMix) {
         if (tab !== 'mixes' || !root?.isConnected) return;
+        // Save can move a preset to the end of the list or rename it. Keep
+        // the edited mix selected even if playback requests a newer snapshot.
+        if (editedMix) view.selectMix(editedMix);
         const request = ++settingsRequest;
         const settings = await window.api.content.getMix().catch(() => null);
         if (request !== settingsRequest || tab !== 'mixes' || !root?.isConnected) return;
@@ -81,21 +84,23 @@ window.DesktopLibrary = (() => {
     }
 
     async function playMix(name) {
-        if (selectingMix) return;
-        const current = session;
-        selectingMix = true;
+        // A slow playlist must not swallow a different selection. Ignore
+        // double clicks and late replies from a previous selection or login.
+        if (selectingMix?.name === name) return;
+        const request = selectingMix = { name };
         try {
             // Select by name in main, which owns the latest saved round and weights.
             const saved = await window.api.content.saveMix({ selectOnly: true,
                 mode: name == null ? 'pandora' : 'custom', activePreset: name });
-            if (current !== session) return;
+            if (request !== selectingMix) return;
             if (!saved) return showErrorToast('Could not start this mix. Check its stations in Edit mix.');
-            const result = await returnAfterSelection(window.api.content.playShuffle());
-            if (current === session && result?.error) showErrorToast(result.error);
+            const result = await returnAfterSelection(window.api.content.playShuffle().then(result =>
+                request === selectingMix ? result : { success: false }));
+            if (request === selectingMix && result?.error) showErrorToast(result.error);
         } catch {
-            if (current === session) showErrorToast('Could not start Shuffle.');
+            if (request === selectingMix) showErrorToast('Could not start Shuffle.');
         } finally {
-            if (current === session) selectingMix = false;
+            if (request === selectingMix) selectingMix = null;
         }
     }
 
@@ -113,9 +118,14 @@ window.DesktopLibrary = (() => {
         view?.destroy?.();
         root = element;
         root.parentElement.querySelector('.library-header h2').textContent = 'Library';
+        if (tab !== 'stations') AppState.libraryFilter = '';
         tab = 'stations';
         view = window.PanedoraLibrary.mount(root, {
             selectTab, playMix,
+            clearFilter() {
+                AppState.libraryFilter = '';
+                document.getElementById('library-filter').value = '';
+            },
             editMix: name => editLocalMix(name == null, name),
             playStation: id => {
                 const station = AppState.stations.find(item => String(item.stationId ?? item.id) === String(id));

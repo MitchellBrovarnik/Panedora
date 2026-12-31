@@ -1643,14 +1643,16 @@ function preparationCurrent(slot) {
 // a fresh fragment on refill instead of jumping ahead within this one.
 async function stationFragment(...args) {
     if (shuffleTrace && activeMix) args[3] = { ...args[3], inspectModes: true };
+    const version = feedbackRevision;
     const result = await api.getPlaylist(...args);
     if (result?.streamConflict || result?.cancelled || result?.error) return { ...result, tracks: [] };
     const tracks = result?.tracks;
     if (Array.isArray(tracks)) {
         const broken = tracks.findIndex(track => !track?.trackToken ||
             typeof track.audioURL !== 'string' || !track.audioURL.trim());
-        if (broken === -1) return result;
-        if (broken > 0) return { ...result, tracks: tracks.slice(0, broken) };
+        if (broken !== 0) {
+            return { ...result, tracks: broken === -1 ? tracks : tracks.slice(0, broken), feedbackRevision: version };
+        }
     }
     return { tracks: [], error: 'The station returned an incomplete playlist. Press Play to try again.' };
 }
@@ -1749,10 +1751,12 @@ async function prepareMix(expected) {
         if (result.streamConflict) return conflict();
         if (result.error || result.cancelled || !Array.isArray(result.tracks)) return stop('The background playlist request failed', !result.cancelled);
         if (!result.tracks.length) return stop('Pandora returned an empty playlist', true);
+        applyNewerFeedback(result, stationId);
         const song = result.tracks[recentSongs.pick(result.tracks, 0, mix.smart, Date.now(), 'Preload')];
         if (!SmartShuffle.isSong(song) || !/^https:\/\//i.test(song.audioURL)) return stop('No eligible song to buffer');
         const artwork = PandoraAPI.getArtUrls(song.albumArt);
         slot.tracks = result.tracks;
+        slot.feedbackRevision = result.feedbackRevision;
         if (attempt) attempt.status = 'buffering';
         if (shuffleTrace) slot.modeHint = result.modeHint;
         slot.mode = offer.currentModeId;
@@ -1808,6 +1812,7 @@ async function getStationPlaylist(stationId, generation, options = {}) {
             shuffleTrace.add('failed', check);
         }
         if (generation !== playbackGeneration || result.streamConflict || isCurrent()) {
+            if (isCurrent()) applyNewerFeedback(result, stationId);
             return replacementStation ? { ...result, replacementStation } : result;
         }
     }
@@ -1863,7 +1868,7 @@ async function readStationPlaylist(stationId, { start = false, startingAtTrackId
             prepared.stationId === stationId &&
             prepared.session === api.loginGeneration && Date.now() < prepared.expires &&
             before.currentModeId === prepared.mode && matchesMixMode(mix, before)) {
-            return forMode({ tracks: prepared.tracks, preparedId: prepared.id,
+            return forMode({ tracks: prepared.tracks, preparedId: prepared.id, feedbackRevision: prepared.feedbackRevision,
                 ...(check && { modeHint: prepared.modeHint }) }, mixTargetMode(mix.tuneMode, before), before);
         }
     }
@@ -2499,14 +2504,54 @@ ipcMain.handle('PLAYER:REPLAY', async (event, id) => {
     return true;
 });
 
-// Use the originating station, even if the listener switched while a thumb
-// was being saved, or rated an older song from a different station in a mix.
-function libraryRating(track, stationId, positive) {
+// A recording can have opposite ratings on two stations. A replay can also
+// occupy multiple playlist slots, even after Shuffle has moved to a new station.
+function sameStationSong(track, stationId, item) {
+    return String(stationId) === String(item.stationId) &&
+        (track.trackToken === item.trackToken ||
+            (item.catalogId && SmartShuffle.recordingId(track) === item.catalogId));
+}
+
+function applyStationFeedback(tracks, stationId, item) {
+    const rating = item.feedback === 'liked' ? 1 : item.feedback === 'disliked' ? -1 : 0;
+    for (const track of tracks) {
+        if (track.catalogId || !sameStationSong(track, track.replayStationId || track.stationId || stationId, item)) continue;
+        track.rating = track.songRating = rating;
+        track.feedbackId = item.feedbackId;
+    }
+}
+
+// Only overlay changes confirmed since the playlist read began. A fresh response
+// can contain newer Pandora edits. History bounds the lifetime of the stamps.
+let feedbackRevision = 0;
+const confirmedRatings = new WeakMap();
+function applyNewerFeedback({ tracks, feedbackRevision: version }, stationId) {
+    if (!tracks?.length || version === feedbackRevision) return;
+    for (const item of songHistory) {
+        if (confirmedRatings.get(item) > version) applyStationFeedback(tracks, stationId, item);
+    }
+}
+
+function confirmFeedback(track, positive) {
     const target = library;
-    return () => {
+    const account = accountRevision;
+    const stationId = track.replayStationId || track.stationId || currentStation?.stationId;
+    const catalogId = SmartShuffle.recordingId(track);
+    return (feedbackId = null) => {
+        if (account !== accountRevision) return;
+        const feedback = positive === null ? null : positive ? 'liked' : 'disliked';
+        const change = { stationId, catalogId, trackToken: track.trackToken, feedback, feedbackId };
+        const version = ++feedbackRevision;
+        for (const row of songHistory) {
+            if (row.stationFeedback === false || !sameStationSong(row, row.stationId, change)) continue;
+            row.feedback = feedback;
+            row.feedbackId = feedbackId;
+            confirmedRatings.set(row, version);
+        }
+        applyStationFeedback(currentPlaylist, currentStation?.stationId, change);
         if (!target || target !== library || !stationId) return;
         target.rate(stationId, {
-            id: SmartShuffle.recordingId(track), name: track.songTitle,
+            id: catalogId, name: track.songTitle,
             artist: track.artistName, album: track.albumTitle,
             duration: track.trackLength || track.duration, image: track.coverArt || PandoraAPI.getHighResArt(track.albumArt)
         }, positive);
@@ -2517,25 +2562,16 @@ async function setTrackFeedback(isPositive) {
     const track = currentPlaylist[currentTrackIndex];
     if (track?.catalogId) return { success: false, error: 'Thumbs are available on stations.' };
     if (!track?.trackToken) return { success: false, error: 'No track selected.' };
-    const rating = isPositive ? 1 : -1;
     if (feedbackForTrack(track) === (isPositive ? 'thumbUp' : 'thumbDown')) return { success: true };
     const selection = selectionRevision;
     const pause = pauseRevision;
-    const confirmed = libraryRating(track, track.stationId || currentStation?.stationId, isPositive);
+    const confirmed = confirmFeedback(track, isPositive);
     const result = await api.addFeedback(track.trackToken, isPositive);
     if (!result.success) {
         sendPlayerState(getCurrentState());
         return { success: false, error: 'Could not save your thumb. Please try again.' };
     }
-    confirmed();
-    track.rating = rating;
-    track.songRating = rating;
-    track.feedbackId = result.feedbackId || null;
-    const histItem = songHistory.find(h => h.trackToken === track.trackToken);
-    if (histItem) {
-        histItem.feedback = isPositive ? 'liked' : 'disliked';
-        histItem.feedbackId = track.feedbackId;
-    }
+    confirmed(result.feedbackId || null);
     // A later selection, mode change or pause wins over a delayed dislike.
     if (!isPositive && currentPlaylist[currentTrackIndex] === track &&
         selection === selectionRevision && pause === pauseRevision && pendingSelection?.revision !== selectionRevision) {
@@ -2555,20 +2591,13 @@ async function setHistoryFeedback(isPositive, trackToken) {
     if (histItem.stationFeedback === false) return { success: false, error: 'Thumbs are available on stations.' };
     const wanted = isPositive ? 'liked' : 'disliked';
     if (histItem.feedback === wanted) return { success: true };
-    const confirmed = libraryRating(histItem, histItem.stationId, isPositive);
+    const confirmed = confirmFeedback(histItem, isPositive);
     const result = await api.addFeedback(trackToken, isPositive);
     if (!result.success) {
         sendPlayerState(getCurrentState());
         return { success: false, error: 'Could not save your thumb. Please try again.' };
     }
-    const rating = isPositive ? 1 : -1;
-    confirmed();
-    const feedbackId = result.feedbackId || null;
-    histItem.feedback = wanted;
-    histItem.feedbackId = feedbackId;
-    // Keep the queued copy of the track in sync so a replay shows the same state.
-    const queued = currentPlaylist.find(t => t.trackToken === trackToken);
-    if (queued) { queued.rating = rating; queued.songRating = rating; queued.feedbackId = feedbackId; }
+    confirmed(result.feedbackId || null);
     sendPlayerState(getCurrentState());
     return { success: true };
 }
@@ -2592,10 +2621,15 @@ function isAppRenderer(event) {
         (!event.senderFrame || event.senderFrame === uiWindow.webContents.mainFrame);
 }
 
+// A window close or sign-out can start the final cache write before app.quit().
+const closingLibraries = new Set();
 function closeLibrary() {
-    const previous = library;
+    if (!library) return;
+    const closing = library.close();
     library = null;
-    void previous?.close();
+    closingLibraries.add(closing);
+    const finished = () => closingLibraries.delete(closing);
+    closing.then(finished, finished);
 }
 
 ipcMain.handle('LIBRARY:SYNC', (event, session) => isAppRenderer(event) && !playbackBlocked() &&
@@ -3027,16 +3061,14 @@ ipcMain.handle('PLAYER:CATALOG_EVENT', async (event, report) => {
 ipcMain.handle('PLAYER:UNDO_FEEDBACK', async (event, { trackToken }) => {
     const histItem = songHistory.find(h => h.trackToken === trackToken);
     const track = currentPlaylist.find(t => t.trackToken === trackToken);
-    const feedbackId = track?.feedbackId || histItem?.feedbackId;
+    const feedbackId = histItem ? histItem.feedbackId : track?.feedbackId;
     if (!feedbackId) {
         return { success: false, error: 'This saved thumb could not be removed here. You can change it in Pandora.' };
     }
-    const confirmed = libraryRating(histItem || track, histItem?.stationId || track?.stationId || currentStation?.stationId, null);
+    const confirmed = confirmFeedback(histItem || track, null);
     const result = await api.deleteFeedback(feedbackId);
     if (result.success) {
         confirmed();
-        if (track) { track.rating = 0; track.songRating = 0; track.feedbackId = null; }
-        if (histItem) { histItem.feedback = null; histItem.feedbackId = null; }
         sendPlayerState(getCurrentState());
     }
     return result.success ? result : { success: false, error: 'Could not remove your thumb. Please try again.' };
@@ -3759,8 +3791,25 @@ app.on('window-all-closed', () => {
     }
 });
 
-app.on('before-quit', () => {
+let waitingForLibrary = false;
+let libraryQuitReady = false;
+app.on('before-quit', event => {
     closeLibrary();
+    if (event && !libraryQuitReady && closingLibraries.size) {
+        event.preventDefault();
+        if (waitingForLibrary) return;
+        waitingForLibrary = true;
+        // A stalled filesystem must not prevent the app from exiting.
+        const resume = () => {
+            if (libraryQuitReady) return;
+            libraryQuitReady = true;
+            clearTimeout(timeout);
+            app.quit();
+        };
+        const timeout = setTimeout(resume, 2000);
+        Promise.allSettled([...closingLibraries]).then(resume);
+        return;
+    }
     cancelMixPreparation();
     // Quit can arrive before the pause finishes or after a temporary file lock.
     if (pendingLogout || signOutUnsaved) config.clearAll();

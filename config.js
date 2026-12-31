@@ -501,7 +501,10 @@ module.exports = {
 
     // CSRF Token (from cookies)
     getCsrfToken: () => getConfig().csrfToken,
-    setCsrfToken: (token) => setConfig('csrfToken', token),
+    // Every library page checks this cookie. Avoid a synchronous profile
+    // replacement for an unchanged token, but retry a failed save.
+    setCsrfToken: token => configCache && !unsaved && configCache.csrfToken === token
+        ? true : setConfig('csrfToken', token),
 
     // A stable player identity prevents each catalog selection looking like another device.
     getPlaybackDeviceId: () => {

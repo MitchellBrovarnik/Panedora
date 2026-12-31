@@ -118,10 +118,10 @@ class LibrarySync {
         this.store.rate(String(stationId), track, positive);
         if (!this.status.loading) this.send(true);
         void this.store.flush().then(ok => {
-            if (!ok && !this.closed) {
-                this.status = { ...this.status, error: saveWarning };
-                this.send();
-            }
+            // A successful flush also saved any earlier pending ratings.
+            if (this.closed || (ok && this.status.error !== saveWarning)) return;
+            this.status = { ...this.status, error: ok ? null : saveWarning };
+            this.send();
         });
     }
 

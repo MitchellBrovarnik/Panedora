@@ -253,10 +253,12 @@ async function readLibrary(api, { premium, listenerId, signal, isCurrent = () =>
             }
         });
         await readLists([stations]);
-        const ids = [...stations.rows.values()].filter(row => row.eligible).map(row => row.id);
         check();
-        if (stations.complete) await onStations(ids);
+        // Prune only missing stations. Shuffle and Thumbprint can have live
+        // ratings even though we skip their feedback requests.
+        if (stations.complete) await onStations([...stations.rows.keys()]);
         if (premium === true) await readLists(Object.entries(categories).map(([category, type]) => savedList(category, type, read)));
+        const ids = [...stations.rows.values()].filter(row => row.eligible).map(row => row.id);
         totalStations = ids.length;
         for (const stationId of ids) {
             station++;

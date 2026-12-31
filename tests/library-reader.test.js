@@ -16,7 +16,7 @@ const defaults = {
 
 async function run(replies, options = {}) {
     const calls = [], updates = [], collections = {}, ratings = {};
-    let eligible;
+    let stationIds;
     const api = { request(path, data, config) {
         calls.push({ path, data, config });
         const operation = path.split('/').at(-1);
@@ -25,7 +25,7 @@ async function run(replies, options = {}) {
     const result = await readLibrary(api, {
         premium: false, listenerId: 'private-listener', delayMs: 0,
         progress: update => updates.push(update),
-        onStations: ids => { eligible = ids; },
+        onStations: ids => { stationIds = ids; },
         onCollection: (category, items) => { collections[category] = items; },
         onStation: (stationId, entries) => { ratings[stationId] = entries; },
         ...options
@@ -34,11 +34,11 @@ async function run(replies, options = {}) {
     assert.ok(updates.every(u => u.stage && Number.isInteger(u.station) && Number.isInteger(u.totalStations)));
     assert.doesNotMatch(JSON.stringify({ result, updates }), /private|https?:|station-\d|TR:|AL:|AR:|PL:|Song \d/);
     assert.doesNotMatch(JSON.stringify({ ratings, collections }), /private|feedbackId|authToken|trackToken|listenerId|audioURL/);
-    return { result, calls, updates, eligible, ratings, collections };
+    return { result, calls, updates, stationIds, ratings, collections };
 }
 
 test('Plus reads a fresh paged station list, skips Shuffle and Thumbprint and imports both signs per station', async () => {
-    const { result, calls, eligible, ratings } = await run({
+    const { result, calls, stationIds, ratings } = await run({
         getStations: ({ startIndex }) => ({ totalStations: '254', stations: startIndex ? [
             { stationId: 'custom-shuffle', name: 'Shuffle Stations' }, { stationId: 'radio', isThumbprint: true },
             { stationId: 'thumbprint', stationType: 'THUMBPRINT' }, { stationId: 1234 }
@@ -52,8 +52,8 @@ test('Plus reads a fresh paged station list, skips Shuffle and Thumbprint and im
     assert.deepEqual(result, { complete: true });
     assert.deepEqual(calls.slice(0, 2).map(c => c.data), [{ startIndex: 0, pageSize: 250 }, { startIndex: 250, pageSize: 250 }]);
     assert.deepEqual([...new Set(calls.map(c => c.path))], ['/v1/station/getStations', '/v1/station/getStationFeedback']);
-    assert.equal(eligible.length, 251);
-    assert.equal(eligible.at(-1), '1234');
+    assert.equal(stationIds.length, 254);
+    assert.deepEqual(stationIds.slice(-4), ['custom-shuffle', 'radio', 'thumbprint', '1234']);
     assert.equal(Object.keys(ratings).length, 251);
     assert.deepEqual(ratings['station-0'], []);
     assert.deepEqual(ratings['1234'], [{ id: 'TR:14', name: 'Song 1', artist: 'Artist', album: 'Album',
@@ -127,11 +127,11 @@ test('Premium reads four saved lists before feedback and only uses annotations f
 });
 
 test('only confirmed empty lists may clear cached stations and saved categories', async () => {
-    const { result, eligible, collections, ratings } = await run({
+    const { result, stationIds, collections, ratings } = await run({
         getStations: () => ({ stations: [], totalStations: '0' })
     }, { premium: true });
     assert.deepEqual(result, { complete: true });
-    assert.deepEqual(eligible, []);
+    assert.deepEqual(stationIds, []);
     assert.deepEqual(collections, { artists: [], albums: [], playlists: [], songs: [] });
     assert.deepEqual(ratings, {});
     for (const reply of [{}, { stations: [] }, { stations: [{}], totalStations: 0 }, { stations: stations(1), totalStations: 2 },
@@ -139,7 +139,7 @@ test('only confirmed empty lists may clear cached stations and saved categories'
         { stations: stations(1), totalStations: -1 }, { stations: stations(1), totalStations: 0 }]) {
         const read = await run({ getStations: () => reply });
         assert.equal(read.result.complete, false);
-        assert.equal(read.eligible, undefined);
+        assert.equal(read.stationIds, undefined);
     }
 });
 
@@ -299,17 +299,17 @@ test('cancellation and sign-out interrupt cooldowns and discard late responses',
 
 test('individual request timeouts and the overall deadline reject late station lists', async () => {
     for (const [option, reason] of [['requestMs', 'timeout'], ['deadlineMs', 'time limit']]) {
-        const { result, calls, eligible } = await run({
+        const { result, calls, stationIds } = await run({
             getStations: async () => { await new Promise(resolve => setTimeout(resolve, 15)); return firstStation(); }
         }, { [option]: 1 });
         assert.deepEqual(result, { complete: false, reason });
         assert.equal(calls.length, 1);
-        assert.equal(eligible, undefined);
+        assert.equal(stationIds, undefined);
     }
 });
 
 test('per-list page caps and the total request budget leave oversized imports incomplete', async () => {
-    const { result, calls, eligible, ratings } = await run({
+    const { result, calls, stationIds, ratings } = await run({
         getStations: ({ startIndex }) => ({ totalStations: 1500, stations: stations(250, startIndex) }),
         getStationFeedback: ({ stationId, startIndex }) => ({ total: 60, feedback: [entry(startIndex, stationId)] })
     });
@@ -317,6 +317,6 @@ test('per-list page caps and the total request budget leave oversized imports in
     assert.equal(calls.length, 1200);
     assert.equal(calls.filter(c => c.path === '/v1/station/getStations').length, 4);
     assert.equal(calls.filter(c => c.data.stationId === 'station-0').length, 100);
-    assert.equal(eligible, undefined);
+    assert.equal(stationIds, undefined);
     assert.deepEqual(ratings, {});
 });

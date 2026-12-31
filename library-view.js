@@ -245,9 +245,18 @@
             return { current, bar };
         }
 
+        function matchesMix(item) {
+            return matches(item) || item.ids.some(id => key(stations.get(String(id))?.name).includes(query));
+        }
+
+        function selectMix(item) {
+            selected.mixes = item.name;
+            if (!matchesMix(item)) handlers.clearFilter();
+        }
+
         function mixes() {
             const all = data.mixes;
-            const items = all.filter(item => matches(item) || item.ids.some(id => key(stations.get(String(id))?.name).includes(query)));
+            const items = all.filter(matchesMix);
             const { current, bar } = choose(items, 'saved mix');
             bar.append(action('Pandora Shuffle', 'shuffle', () => handlers.playMix(null)),
                 action('New mix', 'add', () => handlers.editMix(null)));
@@ -269,7 +278,8 @@
                 meter.setAttribute('aria-label', 'Round progress');
                 hero.append(element('div', 'lv-round', 'Round progress', meter, progress.completed + ' / ' + progress.total));
             }
-            const play = action(progress?.total ? 'Resume mix' : 'Play mix', 'play', () => handlers.playMix(name), true);
+            const resume = current.rememberProgress !== false && progress?.total;
+            const play = action(resume ? 'Resume mix' : 'Play mix', 'play', () => handlers.playMix(name), true);
             play.disabled = !available.length;
             hero.append(element('div', 'lv-actions', play, action('Edit mix', 'edit', () => handlers.editMix(name))));
             const list = element('section', 'lv-details', element('h3', '', 'Stations in this mix'));
@@ -521,7 +531,7 @@
             render(refresh);
         }
 
-        return { update };
+        return { update, selectMix };
     }
 
     window.PanedoraLibrary = { mount };

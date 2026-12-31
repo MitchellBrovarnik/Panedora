@@ -35,7 +35,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
     const appEvents = new Map();
     const electron = {
         app: { isPackaged: true, getVersion: () => '1.2.8', commandLine: { appendSwitch() {} },
-            on: (event, fn) => appEvents.set(event, fn), emit: event => appEvents.get(event)?.(), whenReady: () => new Promise(() => {}) },
+            on: (event, fn) => appEvents.set(event, fn), emit: (event, ...args) => appEvents.get(event)?.(...args), whenReady: () => new Promise(() => {}) },
         shell: { openExternal: async url => { calls.push(['openExternal', url]); } },
         ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
         screen: { getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1920, height: 1080 } }) }
@@ -8160,9 +8160,11 @@ test('saved rounds honor a late natural end after Pause without starting audio b
     assert.equal(restarted.progress('Trip').completed, 1);
 });
 
-test('library receives only confirmed thumbs on the originating station and rejects stale sync requests', async t => {
+async function libraryPlayer(t) {
     const directory = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'panedora-player-library-'));
-    const s = setup();
+    const ids = ['12', '13'];
+    const s = setup({ getRememberedShuffle: () => null, clearAll() {},
+        getLocalMix: () => ({ mode: 'custom', ids, smart: { preload: true } }) });
     s.electron.app.getPath = () => directory;
     const event = { sender: s.window.webContents };
     const invoke = (name, ...args) => s.handlers.get(name)(event, ...args);
@@ -8170,7 +8172,7 @@ test('library receives only confirmed thumbs on the originating station and reje
     s.api.hasPremiumAccess = () => false;
     s.api.isAuthenticated = () => true;
     s.api.request = async () => ({ totalStations: 0, stations: [] });
-    s.api.getStations = async () => [{ stationId: '12' }, { stationId: '13' }];
+    s.api.getStations = async () => ids.map(stationId => ({ stationId }));
     assert.equal((await invoke('AUTH:LOGIN', { username: 'test@example.invalid', password: 'fixture' })).success, true);
     const sync = s.getLibrary();
     t.after(async () => {
@@ -8180,6 +8182,11 @@ test('library receives only confirmed thumbs on the originating station and reje
     await sync.store.load();
     await tick();
     await sync.pending;
+    return { s, sync, invoke, ids };
+}
+
+test('library receives only confirmed thumbs on the originating station and rejects stale sync requests', async t => {
+    const { s, sync, invoke } = await libraryPlayer(t);
     const { historySession } = s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data;
     assert.equal(s.handlers.get('LIBRARY:SYNC')({ sender: {} }, historySession), false);
     assert.equal(invoke('LIBRARY:SYNC', historySession + 1), false);
@@ -8208,4 +8215,256 @@ test('library receives only confirmed thumbs on the originating station and reje
     await invoke('PLAYER:UNDO_FEEDBACK', { trackToken: 'first' });
     assert.equal(snapshot().disliked.length, 0);
     assert.deepEqual(snapshot().liked[0].stationIds, ['13']);
+});
+
+test('a thumb during a custom Shuffle replay belongs to the replayed station, even during sync', async t => {
+    const { s, sync, invoke, ids } = await libraryPlayer(t);
+    const gate = Promise.withResolvers();
+    sync.read = async (_, { onStation }) => {
+        await gate.promise;
+        for (const id of ids) onStation(id, []);
+        return { complete: true };
+    };
+    assert.equal(sync.start(), true);
+    s.playlists.push({ tracks: [{ ...track(0, 'first'), rights: ['allowReplay'], musicId: 'S42' }] },
+        { tracks: [{ ...track(0, 'second'), musicId: 'S43' }] });
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    const first = s.getCurrentState();
+    const slot = await invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 17 });
+    invoke('PLAYER:MIX_BUFFER', slot.id, true);
+    await s.skipTrack();
+    assert.notEqual(first.stationId, s.getCurrentState().stationId);
+    const replay = radioReplay(s);
+    assert.equal(await replay.play(replay.prepare('first').id), true);
+    assert.equal((await s.thumbUp('first')).success, true);
+    gate.resolve();
+    await sync.pending;
+    assert.deepEqual(sync.store.snapshot().liked[0].stationIds, [first.stationId]);
+    assert.equal((await invoke('PLAYER:UNDO_FEEDBACK', { trackToken: 'first' })).success, true);
+    assert.equal(sync.store.snapshot().liked.length, 0);
+});
+
+test('undo on a replayed song clears its active playlist slot as well as history', async () => {
+    const s = setup();
+    s.playlists.push({ tracks: [{ ...track(0, 'first'), rights: ['allowReplay'] },
+        track(0, 'second'), track(0, 'third')] });
+    await s.playStation('station-1');
+    await s.skipTrack();
+    const replay = radioReplay(s);
+    assert.equal(await replay.play(replay.prepare('first').id), true);
+    assert.equal((await s.thumbUp()).success, true);
+    assert.equal(s.getCurrentState().feedback, 'thumbUp');
+    assert.equal((await s.handlers.get('PLAYER:UNDO_FEEDBACK')({ sender: s.window.webContents }, { trackToken: 'first' })).success, true);
+    assert.equal(s.getCurrentState().history.at(-1).feedback, null);
+    assert.equal(s.getCurrentState().feedback, null);
+});
+
+test('a late thumb on a song that has since been replayed reaches the playing copy without skipping it', async () => {
+    const s = setup();
+    s.playlists.push({ tracks: [{ ...track(0, 'first'), rights: ['allowReplay'] },
+        track(0, 'second'), track(0, 'third')] });
+    await s.playStation('station-1');
+    const gate = Promise.withResolvers();
+    s.api.addFeedback = () => gate.promise;
+    const saving = s.thumbDown();
+    await s.skipTrack();
+    const replay = radioReplay(s);
+    assert.equal(await replay.play(replay.prepare('first').id), true);
+    gate.resolve({ success: true, feedbackId: 'saved' });
+    assert.equal((await saving).success, true);
+    assert.equal(s.getCurrentState().trackToken, 'first');
+    assert.equal(s.getCurrentState().history.at(-1).feedback, 'disliked');
+    assert.equal(s.getCurrentState().feedback, 'thumbDown');
+});
+
+test('undo after switching a replayed thumb removes the newest saved feedback ID', async () => {
+    const s = setup();
+    s.playlists.push({ tracks: [
+        { ...track(1, 'first'), rights: ['allowReplay'], feedbackId: 'old-like' },
+        track(0, 'second'), track(0, 'third'), track(0, 'fourth')
+    ] });
+    await s.playStation('station-1');
+    await s.skipTrack();
+    const replay = radioReplay(s);
+    assert.equal(await replay.play(replay.prepare('first').id), true);
+    assert.equal((await s.thumbDown('first')).success, true);
+    assert.equal(s.getCurrentState().trackToken, 'third');
+    assert.equal(s.getCurrentState().history.at(-2).feedbackId, 'new-feedback');
+    assert.equal((await s.handlers.get('PLAYER:UNDO_FEEDBACK')({ sender: s.window.webContents }, { trackToken: 'first' })).success, true);
+    assert.deepEqual(s.calls.at(-1), ['deleteFeedback', 'new-feedback']);
+});
+
+test('rating a past song also updates a preloaded repeat on its own station, without leaking to another station', async () => {
+    for (const timing of ['buffered', 'handoff', 'playing']) {
+        const s = await smartMix({ preload: true });
+        const first = s.getCurrentState();
+        await s.skipTrack();
+        const other = s.getCurrentState();
+        assert.notEqual(other.stationId, first.stationId);
+        assert.equal(first.catalogId, other.catalogId);
+        const slot = await s.prepare();
+        assert.equal(slot.stationId, first.stationId);
+        s.invoke('PLAYER:MIX_BUFFER', slot.id, true);
+        const pause = Promise.withResolvers();
+        s.api.playbackPaused = () => pause.promise;
+        const saving = Promise.withResolvers();
+        s.api.addFeedback = () => saving.promise;
+        const saved = s.thumbUp(first.trackToken);
+        const end = () => s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), natural: true } });
+        const advance = timing !== 'buffered' && end();
+        if (timing === 'playing') {
+            pause.resolve(true);
+            await advance;
+        }
+        saving.resolve({ success: true, feedbackId: 'live-thumb' });
+        assert.equal((await saved).success, true);
+        if (timing === 'buffered') assert.equal(s.getCurrentState().feedback, null);
+        pause.resolve(true);
+        await (advance || end());
+        const now = s.getCurrentState();
+        assert.equal(now.trackToken, slot.trackToken);
+        assert.notEqual(now.trackToken, first.trackToken);
+        assert.equal(now.catalogId, first.catalogId);
+        assert.equal(now.feedback, 'thumbUp', timing);
+        assert.equal(now.history.at(-1).feedback, 'liked');
+        assert.equal((await s.invoke('PLAYER:UNDO_FEEDBACK', { trackToken: now.trackToken })).success, true);
+        assert.deepEqual(s.calls.at(-1), ['deleteFeedback', 'live-thumb']);
+        assert.equal(s.getCurrentState().history[0].feedback, null);
+    }
+});
+
+test('undo removes the stale saved thumb on an already buffered repeat of the same station song', async () => {
+    const s = await smartMix({ preload: true });
+    const first = s.getCurrentState();
+    await s.thumbUp();
+    await s.skipTrack();
+    s.api.getPlaylist = async () => ({ tracks: [
+        { ...track(1, 'next-play'), musicId: 'S42', feedbackId: 'new-feedback' }
+    ] });
+    const ready = await s.prepare();
+    assert.equal(ready.stationId, first.stationId);
+    s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+    assert.equal((await s.invoke('PLAYER:UNDO_FEEDBACK', { trackToken: first.trackToken })).success, true);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+    assert.equal(s.getCurrentState().feedback, null);
+    assert.equal(s.getCurrentState().history.at(-1).feedback, null);
+});
+
+test('a playlist read started before a History thumb cannot lose that rating at Shuffle handoff', async () => {
+    const s = await smartMix({ preload: true });
+    const first = s.getCurrentState();
+    await s.skipTrack();
+    const read = Promise.withResolvers(), started = Promise.withResolvers();
+    s.api.getPlaylist = () => {
+        started.resolve();
+        return read.promise;
+    };
+    const preparing = s.prepare();
+    await started.promise;
+    assert.equal((await s.thumbDown(first.trackToken)).success, true);
+    assert.equal(s.getCurrentState().feedback, null);
+    read.resolve({ tracks: [{ ...track(0, 'third'), musicId: 'S42' }] });
+    const ready = await preparing;
+    assert.equal(ready.stationId, first.stationId);
+    s.invoke('PLAYER:MIX_BUFFER', ready.id, true);
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().trackToken, 'third');
+    assert.equal(s.getCurrentState().feedback, 'thumbDown');
+});
+
+test('a running two-station custom Shuffle and real library reader keep live thumbs and undo through stale replies', async t => {
+    const { s, sync, invoke } = await libraryPlayer(t);
+    const gate = Promise.withResolvers(), reading = Promise.withResolvers();
+    sync.read = (api, options) => require('../library-reader').readLibrary(api, { ...options, delayMs: 0 });
+    s.playlists.push({ tracks: [{ ...track(0, 'first'), musicId: 'S42' }] },
+        { tracks: [{ ...track(0, 'second'), musicId: 'S42' }] });
+    await invoke('CONTENT:PLAY_SHUFFLE');
+    const first = s.getCurrentState();
+    const station = first.stationId;
+    s.api.request = async (path, params, options) => {
+        assert.equal(options.background, true);
+        if (path.endsWith('/getStations')) return { totalStations: 2, stations: await s.api.getStations() };
+        assert.equal(path, '/v1/station/getStationFeedback');
+        reading.resolve();
+        await gate.promise;
+        const feedback = params.stationId === station && params.positive ? [{ musicId: 'S42' }] : [];
+        return { total: feedback.length, feedback };
+    };
+    assert.equal(sync.start(), true);
+    await reading.promise;
+    const slot = await invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 17 });
+    invoke('PLAYER:MIX_BUFFER', slot.id, true);
+    const snapshot = () => sync.store.snapshot();
+    await s.thumbUp(first.trackToken);
+    assert.deepEqual(snapshot().liked[0].stationIds, [station]);
+    await s.thumbDown(first.trackToken);
+    assert.equal(s.getCurrentState().trackToken, 'second');
+    assert.equal(s.getCurrentState().feedback, null);
+    assert.deepEqual(snapshot().disliked[0].stationIds, [station]);
+    assert.equal(snapshot().liked.length, 0);
+    await s.thumbUp('second');
+    assert.deepEqual(snapshot().liked[0].stationIds, [slot.stationId]);
+    assert.equal((await invoke('PLAYER:UNDO_FEEDBACK', { trackToken: first.trackToken })).success, true);
+    gate.resolve();
+    await sync.pending;
+    assert.equal(sync.status.error, null);
+    assert.deepEqual(snapshot().liked[0].stationIds, [slot.stationId]);
+    assert.equal(snapshot().disliked.length, 0);
+    assert.equal(s.getCurrentState().feedback, 'thumbUp');
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.equal(s.started.length, 2);
+});
+
+for (const duringLogout of [false, true]) {
+    test('quit waits for confirmed thumbs to reach disk' + (duringLogout ? ' after logout started' : ''), async t => {
+        const entered = Promise.withResolvers(), release = Promise.withResolvers();
+        t.after(() => release.resolve());
+        const { s, sync } = await libraryPlayer(t);
+        const app = s.electron.app;
+        const fsp = require('node:fs/promises');
+        const rename = fsp.rename;
+        t.mock.method(fsp, 'rename', async (...args) => {
+            entered.resolve();
+            await release.promise;
+            return rename(...args);
+        });
+        s.seed([{ ...track(0, 'first'), musicId: 'S42' }], { stationId: '12' });
+        await s.thumbUp();
+        await entered.promise;
+        if (duringLogout) await s.handlers.get('AUTH:LOGOUT')();
+        let prevented = false, resumes = 0;
+        app.quit = () => { resumes++; };
+        app.emit('before-quit', { preventDefault() { prevented = true; } });
+        assert.equal(prevented, true);
+        assert.equal(resumes, 0);
+        release.resolve();
+        await sync.close();
+        await tick();
+        assert.equal(resumes, 1);
+        const cache = JSON.parse(fs.readFileSync(sync.store.file, 'utf8'));
+        assert.equal(cache.stations['12'][0].id, 'TR:42');
+        assert.equal(cache.stations['12'][0].positive, true);
+    });
+}
+
+test('a History thumb during a foreground Shuffle playlist request survives the natural ending', async () => {
+    const s = await smartMix({ preload: false });
+    const first = s.getCurrentState();
+    await s.skipTrack();
+    const read = Promise.withResolvers(), started = Promise.withResolvers();
+    s.api.getPlaylist = () => {
+        started.resolve();
+        return read.promise;
+    };
+    const ending = s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), natural: true } });
+    await started.promise;
+    assert.equal((await s.thumbUp(first.trackToken)).success, true);
+    read.resolve({ tracks: [{ ...track(0, 'third'), musicId: 'S42' }] });
+    await ending;
+    const now = s.getCurrentState();
+    assert.equal(now.stationId, first.stationId);
+    assert.equal(now.trackToken, 'third');
+    assert.equal(now.feedback, 'thumbUp');
+    assert.equal(now.history.at(-1).feedback, 'liked');
 });

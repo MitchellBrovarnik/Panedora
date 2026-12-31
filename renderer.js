@@ -1228,7 +1228,7 @@ async function editLocalMix(fresh = false, presetName = null) {
             refreshPlaybackSource();
         }
         void window.RadioHome?.refreshMix();
-        void window.DesktopLibrary?.refreshMixes();
+        void window.DesktopLibrary?.refreshMixes(saved.find(item => item.name === activePreset));
         if (request !== mixRequest || !dialog.open) return;
         dialog.close();
         if (id === '#mix-play') {
@@ -1279,9 +1279,9 @@ function mountLibrary() {
 }
 
 function renderLibraryPage() {
-    const filterQuery = AppState.libraryFilter || '';
     // Preserve the live search input and its caret across syncs and tab changes.
     if (!document.getElementById('library-cards')) mountLibrary();
+    const filterQuery = AppState.libraryFilter || '';
     const filterInput = document.getElementById('library-filter');
     if (filterInput.value !== filterQuery) filterInput.value = filterQuery;
     if (window.DesktopLibrary && !window.DesktopLibrary.render()) return;
