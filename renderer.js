@@ -921,22 +921,26 @@ async function editLocalMix(fresh = false) {
         weights = new Map(Object.entries(preset?.weights || {}));
         // Existing deadlines never move. New durations start when Save is pressed.
         snoozes = new Map(Object.entries(preset?.snoozes || {}).map(([id, until]) => [id, { until }]));
-        scheduleExpiry();
+        scheduleExpiry(preset?.snoozes);
     }
-    function scheduleExpiry() {
+    function scheduleExpiry(saved, checkedAt = 0) {
         clearTimeout(expiryTimer);
-        const previous = snoozes.size;
         const now = Date.now();
-        let next = Infinity;
-        for (const [id, { until }] of snoozes) {
-            if (!until) continue;
-            if (until <= now) snoozes.delete(id);
-            else next = Math.min(next, until);
+        let next = Infinity, expired = false;
+        // Wake now can remove a deadline from the draft. Its saved expiry
+        // still changes the round total and can make that edit unnecessary.
+        for (const [id, until] of Object.entries(saved || {})) {
+            if (until <= checkedAt) continue;
+            if (until > now) next = Math.min(next, until);
+            else {
+                if (snoozes.get(id)?.until === until) snoozes.delete(id);
+                expired = true;
+            }
         }
-        if (snoozes.size !== previous) void refreshRoundProgress();
+        if (expired) void refreshRoundProgress();
         if (next < Infinity) expiryTimer = setTimeout(() => {
             if (!dialog.open) return;
-            scheduleExpiry();
+            scheduleExpiry(saved, now);
             updateStationControls();
             updateActions();
         }, Math.min(next - now, 2147483647));
@@ -1070,21 +1074,21 @@ async function editLocalMix(fresh = false) {
         smart.removeAttribute('name');
         round.open = smart.open = true;
     }
-    let progress, confirming = false, progressRequest;
+    const progressByName = items => new Map(items.map(item => [item.name, item.progress]));
+    let rounds = progressByName(presets), confirming = false, progressRequest;
     async function refreshRoundProgress() {
-        // A returning station may have already spent some of its turns. Ask
-        // the player for the new counts without replacing the editor draft.
-        const selected = picker.value;
+        // Playback can advance while editing a different preset. Refresh only
+        // the counters so switching back is accurate and the draft stays intact.
         const pending = progressRequest = window.api.content.getMix().catch(() => null);
         const latest = await pending;
-        if (!dialog.open || request !== mixRequest || pending !== progressRequest || selected !== picker.value) return;
-        const preset = latest?.presets?.find(item => item.name === selected);
-        if (!preset) return;
-        progress = preset.progress;
+        if (!dialog.open || request !== mixRequest || pending !== progressRequest || !latest?.presets) return;
+        rounds = progressByName(latest.presets);
         showRound();
     }
+    if (!demo) dialog.addEventListener('mix-progress', refreshRoundProgress);
     function showRound() {
         if (round.hidden) return;
+        const progress = rounds.get(picker.value);
         const station = progress && AppState.stations.find(item => item.stationId === progress.stationId);
         const meter = round.querySelector('progress');
         meter.hidden = !progress;
@@ -1105,7 +1109,6 @@ async function editLocalMix(fresh = false) {
             : 'Keep your place in this mix when you switch mixes or close Panedora.';
     }
     function selectRound(preset) {
-        progress = preset?.progress;
         remember.checked = !round.hidden && preset?.rememberProgress !== false;
         confirming = false;
         showRound();
@@ -3946,6 +3949,10 @@ function updatePlayerUI(state) {
     const changedStation = (state.stationId !== undefined && state.stationId !== AppState.playerState.stationId) ||
         (state.playbackGeneration !== undefined && state.playbackGeneration !== AppState.playerState.playbackGeneration);
     const changedTrack = state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken;
+    if (!state.stationLoading && (changedStation || changedTrack || state.reloadAudio) &&
+        (state.shuffleMix || AppState.playerState.shuffleMix)) {
+        document.querySelector('#mix-editor[open]')?.dispatchEvent(new Event('mix-progress'));
+    }
     if (changedStation || changedTrack || state.stationLoading || state.streamBlocked) dismissMixToast();
     if (changedStation) stationModesRequest = null;
     // A refill can deliberately restart a repeated token. Releasing a drag

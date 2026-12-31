@@ -340,6 +340,43 @@ test('open editor wakes expired stations and preserves hidden snoozes through fi
     assert.deepEqual(draft.presets[0].snoozes, { 1: 0, unavailable: preset.snoozes.unavailable });
 });
 
+test('a pending Wake now stops counting as an edit when its saved snooze expires after another one', async t => {
+    const { window, AppState, editLocalMix, find } = setupLibrary(t);
+    AppState.stations.push({ id: '2', stationId: '2', name: 'Third Radio' });
+    let now = Date.now(), wake;
+    const deadlines = { 0: now + 5000, 1: now + 12000 };
+    window.Date.now = () => now;
+    const original = window.setTimeout;
+    window.setTimeout = (fn, delay) => {
+        if (delay === 5000 || delay === 7000) { wake = fn; return; }
+        return original(fn, delay);
+    };
+    const ids = ['0', '1', '2'];
+    const day = { name: 'Day', ids, weights: { 1: 2 }, snoozes: deadlines };
+    window.api.content.getMix = async () => {
+        const total = 1 + (now >= deadlines[0] ? 1 : 0) + (now >= deadlines[1] ? 2 : 0);
+        const progress = { completed: 0, total, stationId: '2' };
+        return { mode: 'custom', ids, activePreset: day.name, presets: [{ ...day, progress }] };
+    };
+    await editLocalMix();
+    const second = find('[aria-label="Snooze Second Radio"]');
+    second.value = '';
+    second.dispatchEvent(new window.Event('change'));
+    assert.equal(find('#mix-play').disabled, false);
+    for (const until of Object.values(deadlines)) {
+        now = until;
+        const fire = wake;
+        wake = null;
+        assert.ok(fire);
+        fire();
+        await new Promise(resolve => setImmediate(resolve));
+        const done = now === deadlines[1];
+        assert.equal(find('.mix-round progress').max, done ? 4 : 2);
+        assert.equal(find('#mix-save').disabled, done);
+        assert.equal(find('#mix-play').disabled, done);
+    }
+});
+
 test('a timed wake refreshes the open round meter without overwriting the draft', async t => {
     const { window, editLocalMix, find } = setupLibrary(t);
     let now = Date.now(), wake;

@@ -1760,6 +1760,48 @@ test('the mix limit blocks only new entries and a removed name can be reused in 
     assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-mix-shortcuts-first')), ['Mix 1', 'Mix 2']);
 });
 
+test('an open editor follows weighted turns without replacing the draft or accepting a late count', async t => {
+    const { window, choose, node, events } = radioHome(t);
+    const day = { name: 'Day', ids: ['station-1', 'station-2'], weights: { 'station-1': 2 } };
+    const night = { name: 'Night', ids: ['station-3'] };
+    const snapshot = (completed, stationId) => ({
+        mode: 'custom', ids: day.ids, activePreset: day.name,
+        presets: [{ ...day, progress: { completed, total: 3, stationId } }, night]
+    });
+    const play = (trackToken, stationId) => events.State({ trackToken, stationId, isShuffle: true, shuffleMix: day });
+    play('one', 'station-1');
+    window.api.content.getMix = async () => snapshot(0, 'station-1');
+    choose('.radio-edit').click();
+    await tick();
+    const name = choose('.mix-presets input');
+    name.value = 'Commute';
+    name.dispatchEvent(new window.Event('input'));
+    window.api.content.getMix = async () => snapshot(1, 'station-2');
+    play('two', 'station-2');
+    await tick();
+    assert.equal(node('mix-round-count').textContent, '1 of 3 turns completed');
+    assert.match(node('mix-round-help').textContent, /Station 2/);
+    assert.equal(name.value, 'Commute');
+    assert.equal(node('mix-save').disabled, false);
+
+    const picker = choose('.mix-presets select');
+    const pick = value => { picker.value = value; picker.dispatchEvent(new window.Event('change')); };
+    pick('Night');
+    const pending = Promise.withResolvers();
+    window.api.content.getMix = () => pending.promise;
+    play('three', 'station-1');
+    window.api.content.getMix = async () => snapshot(0, 'station-1');
+    play('four', 'station-1');
+    await tick();
+    pending.resolve(snapshot(2, 'station-1'));
+    await tick();
+    assert.equal(node('mix-round-count').textContent, 'New round');
+    pick('Day');
+    assert.equal(node('mix-round-count').textContent, '0 of 3 turns completed');
+    assert.equal(node('mix-play').disabled, true);
+    assert.equal(node('mix-save').disabled, true);
+});
+
 test('Edit mix keeps round progress per preset and sends only a confirmed reset for the renamed mix', async t => {
     const { window, choose, node } = radioHome(t);
     const presets = [
