@@ -106,7 +106,9 @@ test('editing, renaming and creating a mix keep Play on the saved selection thro
         find(create ? '[aria-label="New mix"]' : '[aria-label="Edit mix"]').click();
         await tick();
         if (create) find('#mix-all').click();
+        else find('#mix-unrated').click();
         change('.mix-presets input', name, 'input');
+        assert.equal(find('#mix-save').disabled, false);
         find('#mix-save').click();
         await tick();
         publish({ liked: [] });
@@ -137,7 +139,7 @@ test('Browse artist returns to the filtered Library selection and leaves Search 
     const artists = [{ id: 'AR:1', name: 'First Artist' }, { id: 'AR:2', name: 'Second Artist' }];
     const album = { id: 'AL:1', name: 'A release', artist: 'Second Artist' };
     const plays = [];
-    content.playItem = async item => { plays.push(item.id); };
+    content.playItem = async item => { plays.push({ ...item }); };
     content.artist = async () => ({ onDemand: true, albums: [{ ...album, type: 'album' }] });
     publish({ artists, albums: [album] });
     find('#library-tab-artists').click();
@@ -153,7 +155,7 @@ test('Browse artist returns to the filtered Library selection and leaves Search 
     assert.equal(AppState.currentPage, 'library');
     assert.equal(find('#main-scroll').scrollTop, 0);
     find('#search-albums .card').click();
-    assert.deepEqual(plays, ['AL:1']);
+    assert.deepEqual(plays, [{ id: 'AL:1', type: 'album' }]);
     // Simulate a library refresh and a fresh station list while browsing.
     publish({ artists, albums: [album], songs: [{ id: 'TR:2', name: 'Added', artist: 'Second Artist' }] });
     renderLibraryPage();
@@ -166,7 +168,7 @@ test('Browse artist returns to the filtered Library selection and leaves Search 
     assert.equal(find('#main-scroll').scrollTop, 125);
     assert.equal(find('.lv-artists').scrollTop, 35);
     find('.lv-release').click();
-    assert.deepEqual(plays, ['AL:1', 'AL:1']);
+    assert.deepEqual(plays, Array(2).fill({ id: 'AL:1', type: 'album' }));
     find('.lv-banner button').click();
     renderPage('library');
     await tick();
@@ -191,7 +193,7 @@ test('Back during a slow artist lookup ignores its late response and preserves t
     content.artist = () => slow.promise;
     find('.lv-banner button').click();
     find('#catalog-back').click();
-    slow.resolve({ albums: [{ id: 'AL:1', name: 'Stale' }] });
+    slow.resolve({ onDemand: true, albums: [{ id: 'AL:1', name: 'Stale' }] });
     await tick();
     assert.equal(find('#catalog-back'), null);
     assert.equal(find('.lv-banner h2')?.textContent, 'Saved artist');
@@ -241,7 +243,7 @@ test('Now Playing returns to a pending Library artist detail before returning to
     content.artist = () => request.promise;
     find('.lv-banner button').click();
     renderPage('nowplaying');
-    request.resolve({ albums: [{ id: 'AL:1', name: 'Release' }] });
+    request.resolve({ onDemand: true, albums: [{ id: 'AL:1', name: 'Release' }] });
     await tick();
     find('#np-back-btn').click();
     assert.equal(AppState.currentPage, 'library');
@@ -284,7 +286,7 @@ test('sidebar navigation preserves the artist catalog and its Back destination u
     find('#library-tab-artists').click();
     filter('artist');
     find('.lv-member[data-id="AR:2"]').click();
-    content.artist = async () => ({ albums: [{ id: 'AL:1', name: 'Record' }] });
+    content.artist = async () => ({ onDemand: true, albums: [{ id: 'AL:1', name: 'Record' }] });
     find('.lv-banner button').click();
     find('#main-scroll').scrollTop = 42;
     renderPage('search');

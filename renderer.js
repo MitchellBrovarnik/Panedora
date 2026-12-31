@@ -762,11 +762,15 @@ function renderCatalogResults(view, library) {
     container.querySelector('#artist-radio')?.addEventListener('click', () => play(view.artist));
     const bindRows = (selector, items, activate) => {
         container.querySelectorAll(selector).forEach((row, index) => {
-            row.addEventListener('click', event => activate(items[index], event.target.closest('button')));
+            const item = items[index];
+            // Albums inside a Library artist use the same action as the
+            // Library album shelf, independent of Search navigation.
+            const select = library && item.type === 'album' ? library.openAlbum : activate;
+            row.addEventListener('click', event => select(item, event.target.closest('button')));
             row.addEventListener('keydown', event => {
                 if (event.target === row && (event.key === 'Enter' || event.key === ' ')) {
                     event.preventDefault();
-                    activate(items[index], null);
+                    select(item, null);
                 }
             });
         });

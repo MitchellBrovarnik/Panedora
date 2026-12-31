@@ -114,6 +114,10 @@ window.DesktopLibrary = (() => {
         }
     }
 
+    function openAlbum(album) {
+        return play(album, 'album');
+    }
+
     function openArtist(artist) {
         // Leave the picker mounted so incoming sync results still update it
         // while the catalog is open. Search has its own query and Back target.
@@ -134,7 +138,7 @@ window.DesktopLibrary = (() => {
             scroll.scrollTop = top;
             list.querySelector('.lv-banner button')?.focus({ preventScroll: true });
         }
-        void openCatalogArtist({ ...artist, type: 'artist' }, { container, back });
+        void openCatalogArtist({ ...artist, type: 'artist' }, { container, back, openAlbum });
     }
 
     // Keep filters, pagination and artist details across page changes, even
@@ -190,8 +194,7 @@ window.DesktopLibrary = (() => {
                     else showErrorToast('Could not add this song. Check your queue.');
                 }
             },
-            openArtist,
-            openAlbum: album => play(album, 'album')
+            openArtist, openAlbum
         });
     }
 
