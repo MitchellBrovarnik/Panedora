@@ -267,24 +267,80 @@
 .radio-choose small, .radio-song small { color: #fff9; font-size: clamp(11px, .68vw, 16px); }
 #home-history-row { margin-top: 12px; }
 #home-history-row[hidden], #mix-editor label[hidden] { display: none; }
-/* On short desktop windows only the station list should scroll. */
-#mix-editor[open], #mix-editor section:not([hidden]) {
-    display: flex;
-    flex-direction: column;
-    min-height: 0;
-}
+/* The source picker stays available in the compact Pandora dialog. */
 #mix-editor[open] { max-height: calc(100vh - 32px); }
-#mix-editor > :not(section), #mix-editor section > :not(.mix-options) { flex: none; }
-#mix-editor .mix-options { min-height: min(58px, 12vh); }
+#mix-editor :is(.mix-header, .mix-list-heading) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+}
+#mix-editor .mix-header h2 {
+    display: flex;
+    align-items: center;
+    margin: 0;
+    gap: 10px;
+    font-size: 21px;
+    letter-spacing: -.025em;
+}
+#mix-editor .mix-header svg {
+    width: 21px;
+    height: 21px;
+    fill: none;
+    stroke: var(--accent);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+#mix-editor .mix-header label, #mix-editor .mix-presets label {
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 600;
+}
+#mix-editor .mix-header select { width: auto; }
+#mix-editor .mix-presets { align-items: end; }
+#mix-editor .mix-presets label { display: grid; gap: 5px; }
+#mix-editor :is(.mix-header, .mix-presets) :is(input, select) {
+    color: var(--text-1);
+    font-size: 14px;
+    font-weight: 500;
+}
+#mix-editor:not(.mix-custom) .mix-settings > :not(.mix-explanation) { display: none; }
+#mix-editor h3 { font-size: 15px; margin: 0; }
+#mix-editor .mix-list-heading { margin-top: 4px; gap: 6px; }
+#mix-editor .mix-selection-actions { gap: 5px; }
+#mix-editor .mix-selection-actions button {
+    font-size: 12px;
+    min-height: 30px;
+    padding: 4px 8px;
+}
+#mix-editor .mix-settings h3 { margin-bottom: 12px; }
+#mix-editor #mix-filter {
+    width: 100%;
+    margin-top: 10px;
+    padding: 9px 12px 9px 34px;
+    border: 1px solid var(--glass-border-hover);
+    border-radius: 10px;
+    background: var(--glass) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-opacity='.6' stroke-width='2'%3E%3Ccircle cx='10' cy='10' r='7'/%3E%3Cpath d='m15 15 6 6'/%3E%3C/svg%3E") 11px center / 16px no-repeat;
+    color: inherit;
+}
+#mix-editor .mix-options img { flex: none; width: 34px; height: 34px; object-fit: cover; border-radius: 8px; }
+#mix-editor .mix-station { border-radius: 9px; padding-inline: 4px; }
+#mix-editor .mix-station:hover { background: var(--glass); }
+#mix-editor .mix-station label { font-size: 13px; gap: 10px; }
 #mix-editor :is(.mix-smart, .mix-round) {
     border-top: 1px solid var(--glass-border);
-    padding-top: 5px;
+    padding-block: 8px;
     font-size: 13px;
 }
 #mix-editor :is(.mix-smart, .mix-round) summary {
     cursor: pointer;
     font-weight: 600;
-    padding: 5px 2px;
+    padding: 6px 2px;
 }
 #mix-editor :is(.mix-smart, .mix-round) summary::marker { color: var(--text-2); }
 #mix-editor :is(.mix-smart, .mix-round) summary > span {
@@ -298,55 +354,97 @@
     font-size: 12px;
     font-weight: 400;
 }
-#mix-editor .mix-round progress { width: 68px; accent-color: var(--accent); }
+#mix-editor .mix-round progress { width: 60px; accent-color: var(--accent); }
 #mix-editor .mix-round-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #mix-editor .mix-round-controls label { margin-right: auto; padding: 5px 2px; gap: 9px; }
 #mix-editor .mix-round-controls button { font-size: 12px; min-height: 30px; padding: 4px 8px; }
-#mix-editor #mix-round-help { margin: 2px 2px 8px; overflow-wrap: anywhere; }
+#mix-editor #mix-round-help { margin: 2px 2px 6px; overflow-wrap: anywhere; }
 #mix-editor .mix-smart label {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 2px 9px;
-    padding: 5px 2px;
+    padding: 6px 2px;
 }
-#mix-editor .mix-smart .mix-help { grid-column: 2 / -1; line-height: 1.3; }
+#mix-editor .mix-smart .mix-help { grid-column: 2 / -1; line-height: 1.35; }
 #mix-editor .mix-smart label:hover { color: var(--text-1); background: var(--glass); border-radius: 6px; }
 #mix-editor :is(.mix-smart, .mix-round) summary:focus-visible { outline: 2px solid var(--accent); border-radius: 4px; }
+#mix-editor #mix-tune::picker(select) { max-height: 50vh; min-width: 200px; }
+#mix-editor [role="status"] { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+#mix-editor :is(.mix-header, .mix-actions, .mix-presets) button { font-size: 13px; }
+#mix-editor #mix-play { font-weight: 650; }
+
+/* Keep Save and the filter in place as the lists, help and status change. */
+@media (min-width: 820px) and (min-height: 520px) {
+    #mix-editor.mix-custom[open] {
+        display: grid;
+        width: min(1060px, calc(100vw - 40px));
+        height: min(778px, calc(100vh - 32px));
+        grid-template-columns: minmax(0, 1fr) minmax(344px, 39%);
+        grid-template-rows: auto minmax(0, 1fr) auto;
+        column-gap: 22px;
+        row-gap: 16px;
+        overflow: hidden;
+    }
+    #mix-editor.mix-custom .mix-header {
+        grid-column: 1 / -1;
+        padding-bottom: 15px;
+        border-bottom: 1px solid var(--glass-border);
+    }
+    #mix-editor.mix-custom section, #mix-editor .mix-library {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        min-height: 0;
+    }
+    #mix-editor .mix-library { flex: 1; }
+    #mix-editor.mix-custom .mix-options {
+        flex: 1;
+        min-height: 0;
+        max-height: none;
+        margin: 10px 0 0;
+        scrollbar-gutter: stable;
+        overscroll-behavior: contain;
+    }
+    #mix-editor.mix-custom .mix-settings {
+        min-width: 0;
+        overflow: auto;
+        border-left: 1px solid var(--glass-border);
+        padding: 2px 6px 2px 22px;
+        overscroll-behavior: contain;
+    }
+    #mix-editor .mix-explanation { font-size: 12px; line-height: 1.45; }
+    #mix-editor #mix-mode-help { margin-top: 4px; }
+    #mix-editor.mix-custom [role="status"] {
+        margin: 0;
+        align-self: center;
+        max-height: 4.2em;
+        overflow: auto;
+    }
+    #mix-editor.mix-custom .mix-actions {
+        align-items: center;
+        gap: 8px;
+    }
+    #mix-editor.mix-custom #mix-cancel { margin-inline-end: 0; }
+    #mix-editor .mix-round summary > span:not(:has(progress[hidden])) {
+        float: none;
+        margin: 8px 0 0;
+        flex-wrap: wrap;
+    }
+    #mix-editor .mix-round progress { flex: 1; }
+}
 @media (max-height: 700px) {
     #mix-editor { padding: 16px 20px; }
-    #mix-editor h2 { margin-bottom: 8px; }
-    #mix-editor p { margin: 7px 0 10px; }
-    #mix-editor .mix-options { margin-bottom: 0; }
-    #mix-editor .mix-smart { margin-top: 6px; }
-}
-/* Fit all eight listening modes even at the 600px minimum window height. */
-#mix-editor #mix-tune::picker(select) { max-height: 50vh; }
-#mix-editor #mix-filter {
-    border-radius: 10px;
-    width: 100%;
-    margin-top: 10px;
-    padding: 9px 12px;
-    background: var(--glass);
-    color: inherit;
-    border: 1px solid var(--glass-border-hover);
-}
-#mix-editor .mix-options img { width: 34px; height: 34px; object-fit: cover; border-radius: 8px; }
-
-/* Keep a full station row and a two-line status visible with either panel open. */
-@media (max-height: 800px) {
-    #mix-editor:has(section:not([hidden]) details[open]) {
-        padding-block: 8px;
-        & h2 { margin-bottom: 5px; }
-        & p { margin: 4px 0; font-size: 13px; line-height: 1.35; }
-        & p[role="status"] { font-size: 12px; }
-        & :is(select, div > button, input[type="text"], #mix-filter) { min-height: 32px; padding-block: 5px; }
-        & .mix-presets { margin-bottom: 6px; }
-        & #mix-filter { margin-top: 6px; }
-        & .mix-options { margin: 6px 0 0; min-height: 50px; }
-        & :is(.mix-smart, .mix-round) { margin-top: 0; padding-top: 2px; }
-        & summary { padding-block: 2px; }
-        & .mix-smart label { padding-block: 2px; row-gap: 0; }
-    }
+    #mix-editor.mix-custom[open] { row-gap: 10px; }
+    #mix-editor.mix-custom .mix-header { padding-bottom: 10px; }
+    #mix-editor .mix-settings h3 { margin-bottom: 5px; }
+    #mix-editor p { margin: 6px 0 8px; }
+    #mix-editor .mix-explanation { line-height: 1.25; margin: 4px 0 6px; }
+    #mix-editor :is(.mix-smart, .mix-round) { padding-block: 2px; }
+    #mix-editor .mix-smart label { padding-block: 3px; row-gap: 0; }
+    #mix-editor .mix-smart .mix-help { line-height: 1.23; }
+    /* The turn count still fits beside the heading without the bar. */
+    #mix-editor .mix-round summary > span:not(:has(progress[hidden])) { float: right; margin: 0; }
+    #mix-editor .mix-round progress { display: none; }
 }
 
 .mix-mode-toast {

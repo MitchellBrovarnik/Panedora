@@ -780,40 +780,56 @@ async function editLocalMix(fresh = false) {
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
-    dialog.innerHTML = `<h2>Shuffle Stations</h2>
-        <div class="mix-sources">
+    dialog.innerHTML = `<div class="mix-header">
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c2 0 3.5-1.5 5-3.5m4-5C15.5 7.5 17 6 19 6h2m-3-3 3 3-3 3"/></svg>Edit mix</h2>
           <label>Shuffle source
             <select aria-label="Shuffle source" aria-describedby="mix-source-description">
               <option value="pandora">Pandora Shuffle</option>
               <option value="custom">Custom · Local</option>
             </select>
           </label>
-          <label id="mix-tune-field" hidden>Listening mode
-            <select id="mix-tune" aria-label="Listening mode" aria-describedby="mix-mode-help">
-              <option value="">My Station</option>
-            </select>
-          </label>
-          <label id="mix-distribution-field" hidden>Shuffle style
-            <select id="mix-distribution" aria-label="Shuffle style" aria-describedby="mix-source-description">
-              <option value="even">Even</option>
-              <option value="weighted">Weighted</option>
-            </select>
-          </label>
         </div>
-        <p class="mix-explanation"><span id="mix-source-description"></span>
-          <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> for now.</span></p>
-        <section><div class="mix-presets">
-          <select aria-label="Saved mixes">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option value="">New mix</option>
-          </select>
-          <input type="text" placeholder="Mix name (required)" aria-label="Mix name" maxlength="40">
-          <button type="button" id="mix-delete" hidden disabled>Remove mix</button></div>
-          <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
-          <button type="button" id="mix-none">Clear selection</button>
-          <button type="button" id="mix-import">Copy from Pandora</button></div>
-          <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
-          <div class="mix-options"></div>
+        <section>
+          <div class="mix-presets">
+            <label>Saved mixes
+              <select aria-label="Saved mixes">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="">New mix</option>
+              </select>
+            </label>
+            <label>Mix name<input type="text" placeholder="Mix name (required)" aria-label="Mix name" maxlength="40"></label>
+            <button type="button" id="mix-delete" hidden disabled>Remove mix</button>
+          </div>
+          <div class="mix-library" role="group" aria-labelledby="mix-stations-title">
+            <div class="mix-list-heading">
+              <h3 id="mix-stations-title">Stations</h3>
+              <div class="mix-selection-actions">
+                <button type="button" id="mix-all">Select all</button>
+                <button type="button" id="mix-none">Clear selection</button>
+                <button type="button" id="mix-import">Copy from Pandora</button>
+              </div>
+            </div>
+            <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
+            <div class="mix-options"></div>
+          </div>
+        </section>
+        <div class="mix-settings" role="group" aria-label="Mix settings">
+          <h3>Playback</h3>
+          <div class="mix-sources">
+            <label id="mix-tune-field" hidden>Listening mode
+              <select id="mix-tune" aria-label="Listening mode" aria-describedby="mix-mode-help">
+                <option value="">My Station</option>
+              </select>
+            </label>
+            <label id="mix-distribution-field" hidden>Shuffle style
+              <select id="mix-distribution" aria-label="Shuffle style" aria-describedby="mix-source-description">
+                <option value="even">Even</option>
+                <option value="weighted">Weighted</option>
+              </select>
+            </label>
+          </div>
+          <p class="mix-explanation"><span id="mix-source-description"></span>
+            <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> for now.</span></p>
           <details class="mix-round" name="mix-tools">
             <summary>Round progress <span><progress aria-hidden="true" hidden></progress><span id="mix-round-count"></span></span></summary>
             <div class="mix-round-controls">
@@ -831,7 +847,8 @@ async function editLocalMix(fresh = false) {
                 'Favors unrated songs. Songs you’ve thumbed up can still play.')}
             ${smartChoice('mix-preload', 'Preload next station', 'Experimental',
                 'Sets the next station’s mode on Pandora and buffers audio for faster skips and transitions.')}
-          </details></section>
+          </details>
+        </div>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
           <button type="button" id="mix-save">Save</button>
@@ -875,7 +892,8 @@ async function editLocalMix(fresh = false) {
     }
     const smart = find('.mix-smart');
     // The static site plays samples and has no station fragments.
-    smart.hidden = window.api.platform === 'demo';
+    const demo = window.api.platform === 'demo';
+    smart.hidden = demo;
     const choices = { avoidRecent: find('#mix-recent'), preferUnrated: find('#mix-unrated'), preload: find('#mix-preload') };
     const smartOptions = () => {
         const enabled = Object.entries(choices).filter(([, box]) => box.checked);
@@ -899,7 +917,7 @@ async function editLocalMix(fresh = false) {
     const turns = id => weights.get(id) ?? 1;
     const snoozeDurations = new Map([[1, '1 hour'], [6, '6 hours'], [24, '24 hours'], [168, '7 days'], [0, 'Until I wake it']]);
     function selectStations(preset) {
-        distribution.value = preset?.weights && !smart.hidden ? 'weighted' : 'even';
+        distribution.value = preset?.weights && !demo ? 'weighted' : 'even';
         weights = new Map(Object.entries(preset?.weights || {}));
         // Existing deadlines never move. New durations start when Save is pressed.
         snoozes = new Map(Object.entries(preset?.snoozes || {}).map(([id, until]) => [id, { until }]));
@@ -974,7 +992,7 @@ async function editLocalMix(fresh = false) {
         field.value = 'status';
     }
     function updateStationControls() {
-        if (smart.hidden) return;
+        if (demo) return;
         const enabled = weighted();
         for (const box of boxes) {
             const label = box.parentElement;
@@ -1044,7 +1062,14 @@ async function editLocalMix(fresh = false) {
     const picker = find('.mix-presets select'), name = find('.mix-presets input');
     const round = find('.mix-round'), remember = find('#mix-remember');
     const restart = find('#mix-restart'), keep = find('#mix-keep');
-    round.hidden = smart.hidden;
+    round.hidden = demo;
+    // In a tall window both groups can stay open. Shorter windows use
+    // one accordion so the station list and save controls remain available.
+    if (!demo && window.matchMedia?.('(min-width: 820px) and (min-height: 750px)').matches) {
+        round.removeAttribute('name');
+        smart.removeAttribute('name');
+        round.open = smart.open = true;
+    }
     let progress, restartChoice, progressRequest;
     async function refreshRoundProgress() {
         // A returning station may have already spent some of its turns. Ask
@@ -1202,7 +1227,7 @@ async function editLocalMix(fresh = false) {
                 return draft?.hours !== undefined || draft?.until !== (current === 0 || current > Date.now() ? current : undefined);
             });
             if (custom && picker.value && picker.value === playing?.name &&
-                (modeChanged || preloadChanged || snoozesChanged) && window.api.platform !== 'demo') {
+                (modeChanged || preloadChanged || snoozesChanged) && !demo) {
                 if (shuffleMix) {
                     const changes = [];
                     if (modeChanged) changes.push('Listening mode changes on this mix’s next song.');
@@ -1236,10 +1261,11 @@ async function editLocalMix(fresh = false) {
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[custom && weighted() ? 'weighted' : select.value];
         find('#mix-tune-field').hidden = !custom;
-        find('#mix-distribution-field').hidden = !custom || smart.hidden;
+        find('#mix-distribution-field').hidden = !custom || demo;
         updateStationControls();
         modeHelp.hidden = !custom;
         find('section').hidden = !custom;
+        dialog.classList.toggle('mix-custom', custom);
         name.required = custom;
         removeMix.hidden = !custom || !picker.value;
         removeMix.disabled = saving || removeMix.hidden;

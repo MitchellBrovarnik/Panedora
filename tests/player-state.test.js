@@ -560,58 +560,58 @@ test('a late startup keychain read cannot sign back in or reset a newer login', 
     }
 });
 
-test('upgrading straight to 2.0.1 shows the original 2.0 highlights until acknowledged', async () => {
-    let marker;
+test('upgrading straight to 2.1.1 shows the original 2.1 highlights until acknowledged', async () => {
+    let marker = '2.0.0';
     const s = setup({
         hasProfile: () => true,
         getWhatsNewVersion: () => marker,
         setWhatsNewVersion: version => { marker = version; }
     });
-    s.electron.app.getVersion = () => '2.0.1';
+    s.electron.app.getVersion = () => '2.1.1';
     const shown = s.handlers.get('APP:WHATS_NEW_SHOWN');
     const event = { sender: s.window.webContents };
     const highlights = s.initRelease();
-    assert.equal(highlights.version, '2.0.0');
+    assert.equal(highlights.version, '2.1.0');
     assert.equal(highlights.pending, true);
     shown({ sender: {} });
     shown({ ...event, senderFrame: {} });
-    assert.equal(marker, undefined);
+    assert.equal(marker, '2.0.0');
     assert.equal(s.initRelease().pending, true, 'An unseen update is still pending on restart');
     shown(event);
-    assert.equal(marker, '2.0.0');
+    assert.equal(marker, '2.1.0');
     assert.equal(s.initRelease().pending, false);
 
     const notes = s.handlers.get('APP:RELEASE_NOTES');
     assert.equal(await notes({ sender: {} }), false);
     assert.equal(await notes(event, 'https://example.invalid'), true);
-    assert.deepEqual(s.calls, [['openExternal', 'https://github.com/MitchellBrovarnik/Panedora/releases/tag/v2.0.0']]);
+    assert.deepEqual(s.calls, [['openExternal', 'https://github.com/MitchellBrovarnik/Panedora/releases/tag/v2.1.0']]);
 });
 
-test('the 2.0 announcement follows an unacknowledged upgrade across patches without repeating after dismissal', () => {
+test('the 2.1 announcement follows an unacknowledged upgrade across patches without repeating after dismissal', () => {
     let marker;
     const s = setup({
         hasProfile: () => true,
         getWhatsNewVersion: () => marker,
         setWhatsNewVersion: version => { marker = version; }
     });
-    s.electron.app.getVersion = () => '2.0.0';
+    s.electron.app.getVersion = () => '2.1.0';
     assert.equal(s.initRelease().pending, true);
-    s.electron.app.getVersion = () => '2.0.1';
+    s.electron.app.getVersion = () => '2.1.1';
     assert.equal(s.initRelease().pending, true);
-    marker = '2.0.0';
-    assert.equal(s.initRelease().pending, false, 'already acknowledged on 2.0.0');
-    s.electron.app.getVersion = () => '2.0.10';
+    s.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: s.window.webContents });
+    assert.equal(s.initRelease().pending, false, 'already acknowledged on 2.1.1');
+    s.electron.app.getVersion = () => '2.1.10';
     assert.equal(s.initRelease().pending, false);
-    assert.equal(marker, '2.0.0');
+    assert.equal(marker, '2.1.0');
 });
 
-test('What’s new skips fresh installs and packaged versions outside stable 2.0.x', () => {
+test('What’s new skips fresh installs and packaged versions outside stable 2.1.x', () => {
     const s = setup({
         hasProfile: () => true,
         getWhatsNewVersion: () => undefined,
         setWhatsNewVersion: () => assert.fail('Other releases must not record What’s new')
     });
-    for (const version of ['1.2.9', '2.0.0-beta.1', '2.0.1-dev', '2.1.0', '2.10.0', 'malformed']) {
+    for (const version of ['1.2.9', '2.0.4', '2.1.0-beta.1', '2.1.1-dev', '2.2.0', '2.10.0', 'malformed']) {
         s.electron.app.getVersion = () => version;
         assert.equal(s.initRelease(), null, `No highlights in ${version}`);
         s.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: s.window.webContents });
@@ -619,9 +619,9 @@ test('What’s new skips fresh installs and packaged versions outside stable 2.0
 
     const saved = [];
     const fresh = setup({ hasProfile: () => false, setWhatsNewVersion: version => saved.push(version) });
-    fresh.electron.app.getVersion = () => '2.0.1';
+    fresh.electron.app.getVersion = () => '2.1.1';
     assert.equal(fresh.initRelease().pending, false);
-    assert.deepEqual(saved, ['2.0.0']);
+    assert.deepEqual(saved, ['2.1.0']);
 });
 
 test('source previews never write an installed version', () => {
@@ -629,6 +629,11 @@ test('source previews never write an installed version', () => {
     s.electron.app.isPackaged = false;
     assert.equal(s.initRelease().pending, false);
     s.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: s.window.webContents });
+    const preview = setup({ setWhatsNewVersion: () => assert.fail('Preview must not record What’s new') },
+        { argv: ['panedora', '--preview-whats-new'], setTimeout, clearTimeout });
+    preview.electron.app.isPackaged = false;
+    assert.equal(preview.initRelease().pending, true);
+    preview.handlers.get('APP:WHATS_NEW_SHOWN')({ sender: preview.window.webContents });
 });
 
 test('update checks and choices require the app renderer and a verified notice', async () => {

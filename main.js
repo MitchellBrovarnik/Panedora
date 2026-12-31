@@ -55,7 +55,7 @@ const MIX_TUNES = new Set(['Discovery', 'Deep Cuts', 'Newly Released', 'Crowd Fa
 const tracePreload = process.argv.includes('--preload-station-mode');
 const shuffleTrace = tracePreload || process.argv.includes('--shuffle-diagnostics') ?
     new ShuffleModeTrace(MIX_TUNES, tracePreload) : null;
-const WHATS_NEW_RELEASE_VERSION = '2.0.0';
+const WHATS_NEW_RELEASE_VERSION = '2.1.0';
 
 // Current state
 let currentStations = [];

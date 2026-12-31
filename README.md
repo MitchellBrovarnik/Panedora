@@ -54,7 +54,7 @@ On New Home, **Jump back in** shows up to eight of your newest pins (six in smal
 
 | Action | How it works |
 | --- | --- |
-| Preview the layout | When upgrading from 1.x to 2.0.x, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
+| Preview the layout | When upgrading to 2.1.x, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
 | Keep the preview | Choose **Use New Home** to save the layout and dismiss **What’s new**. |
 | End the preview | Click **Exit preview** or press **Esc** on Home to return to Classic and reopen **What’s new**. |
 | Dismiss the update | **Got it** closes **What’s new** without changing your layout. |
@@ -66,13 +66,15 @@ On New Home, **Jump back in** shows up to eight of your newest pins (six in smal
 
 **Tune your station** shows the modes Pandora offers for that station and account, such as Discovery, Deep Cuts and Artist Only. Artist Only requires Premium.
 
-On the Shuffle Stations card, choose **Edit mix** to save named mixes on this computer. Pick the stations and a listening mode for each mix. If a station doesn’t offer that mode, it plays in My Station until the mode returns. **Pandora Shuffle** still uses the selection saved with Pandora.
+On the Shuffle Stations card, choose **Edit mix → Custom · Local** to save named mixes on this computer. Pick stations, weights and snoozes on the left. On the right, choose a listening mode and shuffle style, check round progress and adjust playback options. If a station doesn’t offer the chosen mode, it plays in My Station until the mode returns. **Pandora Shuffle** still uses the selection saved with Pandora.
 
 **Even** is the default shuffle style. Each station gets one turn per round. Choose **Weighted** in **Edit mix** to give selected stations **1×**, **2×** or **3×** turns. A mix with weights 3×, 2× and 1× plays six songs per round. Panedora spreads the extra turns out and avoids back-to-back stations when possible. With two stations at 3× and 1×, some consecutive turns are unavoidable.
 
 **Save** keeps the current rotation playing. Your new weights apply the next time you start that mix. **Save and play** applies them immediately. Finished turns still count up to the new limit for each station. Choose **Restart round** for a fresh order.
 
-Choose **Snooze** beside a selected station to skip it in this mix for 1 hour, 6 hours, 24 hours, 7 days or until you choose **Wake now**. Save to apply the change. The current song can finish. Other mixes and individual station playback stay available. Keep at least one station awake. Snoozes survive restarts and signing back into the same account. The round counts only awake stations, and waking a station restores any turns it still has due in the current round.
+Choose **Snooze** beside a selected station to skip it in this mix for 1 hour, 6 hours, 24 hours, 7 days or until you choose **Wake now**. Save to apply the change. The current song can finish. Other mixes and individual station playback stay available.
+
+Keep at least one station awake. If you snooze every station in the current rotation and add a new one, the new one joins on save. Snoozes survive restarts and signing back into the same account. The round counts only awake stations, and waking a station restores any turns it still has due in the current round.
 
 Each saved mix remembers its own shuffled order on this computer. Switch mixes or quit halfway through a song and you’ll return to the unfinished station. Pandora may play a different song. Finishing a song, skipping it or giving it a thumbs-down advances the round. Preloading a station leaves its turn available. After the last turn, Panedora shuffles again.
 

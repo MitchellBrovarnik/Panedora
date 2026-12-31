@@ -95,6 +95,29 @@ test('Save distinguishes next-song tuning from other changes to the playing mix'
     assert.match(hint(), /next time/);
 });
 
+test('a tall Edit mix window shows both groups and keeps the draft when switching sources', async t => {
+    const { window, editLocalMix, find } = setupLibrary(t);
+    window.matchMedia = () => ({ matches: true });
+    const mix = { name: 'Drive', ids: ['0', '1'], weights: { 0: 2 }, snoozes: { 1: 0 } };
+    window.api.content.getMix = async () => ({ mode: 'custom', activePreset: mix.name, ids: mix.ids, presets: [mix] });
+    await editLocalMix();
+    const editor = find('#mix-editor');
+    const source = find('.mix-header select');
+    assert.ok(find('.mix-settings .mix-round').open && find('.mix-settings .mix-smart').open);
+    assert.equal(find('.mix-library .mix-weight').value, '2');
+    find('#mix-preload').click();
+    for (const value of ['pandora', 'custom']) {
+        source.value = value;
+        source.dispatchEvent(new window.Event('change'));
+        assert.equal(editor.classList.contains('mix-custom'), value === 'custom');
+        assert.equal(find('#mix-editor section').hidden, value === 'pandora');
+    }
+    assert.equal(find('#mix-preload').checked, true);
+    assert.equal(find('.mix-weight').value, '2');
+    assert.ok(find('.mix-snooze.is-snoozed'));
+    assert.match(find('#mix-editor [role=status]').textContent, /1 snoozed · 2 turns/);
+});
+
 test('Weighted Shuffle saves turns per selected station and restores them on reopen', async t => {
     const { window, editLocalMix, find } = setupLibrary(t);
     const ids = ['0', '1'];

@@ -565,7 +565,7 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
     const s = setup(t, { updates: { whatsNewShown: async () => shown++, releaseNotes: async () => false } });
     const dialog = s.node('whats-new');
     s.events.MiniMode({ isMini: true });
-    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.1.0', pending: true } });
     assert.equal(dialog.open, false);
     s.ui.update({ streamPrompt: { id: 1, pending: false } });
     s.events.MiniMode({ isMini: false });
@@ -574,14 +574,20 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
     s.ui.update({ streamPrompt: null });
     s.node('stream-conflict-dialog').dispatchEvent(new s.window.Event('close'));
     assert.equal(dialog.open, true);
-    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.0.0');
+    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.1.0');
+    const highlights = dialog.querySelector('.release-body');
+    assert.match(highlights.querySelector('li').textContent, /Preload next station/);
+    for (const text of ['Edit mix', 'Weighted', '1×', '2×', '3×', 'Snooze', 'Remember progress', 'AppImage']) {
+        assert.ok(highlights.textContent.includes(text), text);
+    }
+    assert.equal(highlights.querySelector('details').open, false);
     assert.equal(shown, 0);
     dialog.querySelector('.release-notes').click();
     await tick();
     assert.equal(dialog.querySelector('.release-error').hidden, false);
     dialog.querySelector('.release-done').click();
     assert.equal(dialog.open, false);
-    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', whatsNew: { version: '2.0.0', pending: false } });
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.1.0', whatsNew: { version: '2.1.0', pending: false } });
     s.ui.render('settings');
     assert.equal(s.node('show-whats-new'), null);
     assert.equal(dialog.open, false);
@@ -593,8 +599,8 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
 function upgradeHome(t, savedLayout) {
     const s = setup(t, { updates: { whatsNewShown: async () => {} } });
     if (savedLayout) s.window.localStorage.setItem('panedora-home-layout', savedLayout);
-    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', historyKey: 'listener',
-        whatsNew: { version: '2.0.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.1.0', historyKey: 'listener',
+        whatsNew: { version: '2.1.0', pending: true } });
     assert.ok(s.node('whats-new').open);
     return s;
 }
@@ -654,7 +660,7 @@ test('Use New Home saves the preview in place and acknowledges the update once',
     let shown = 0;
     const { node, events, window, ui } = setup(t, { updates: { whatsNewShown: async () => shown++ } });
     const login = () => events.LoginStatus({ isLoggedIn: true, defaultHomeLayout: 'classic',
-        whatsNew: { version: '2.0.0', pending: !shown } });
+        whatsNew: { version: '2.1.0', pending: !shown } });
     login();
     node('try-new-home').click();
     const home = node('radio-home');
@@ -677,7 +683,7 @@ test('Got it acknowledges the update after repeated previews and mini mode', t =
     let acknowledgements = 0;
     const { node, events, window } = setup(t, { updates: { whatsNewShown: async () => acknowledgements++ } });
     const dialog = node('whats-new');
-    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: !acknowledgements } });
+    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.1.0', pending: !acknowledgements } });
     login();
     dialog.querySelector('.release-body').scrollTop = 12;
     for (let i = 0; i < 2; i++) {
