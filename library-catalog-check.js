@@ -76,7 +76,7 @@ function searchSample(reply) {
     return { sample, candidates };
 }
 
-async function checkCatalog({ premium, read, likedIds, currentTrack }) {
+async function checkCatalog({ premium, read, likedIds, currentTrack, listed }) {
     const report = {};
     const query = { query: 'Katy Perry', listener: null, start: 0, count: 50 };
     const full = await read('fullSearch', '/v1/search/fullSearch', { ...query, types: ['TR', 'AR', 'SF', 'AL', 'PL'] });
@@ -116,6 +116,8 @@ async function checkCatalog({ premium, read, likedIds, currentTrack }) {
         const annotations = reply.annotations || reply;
         const rows = pandoraIds.map(id => annotations[id]).filter(object);
         report[label] = { requested: pandoraIds.length, ...coverage(rows) };
+        const category = { currentTrack: 'songs', currentArtist: 'artists', currentAlbum: 'albums' }[label];
+        if (listed && category) report[label].inSavedList = listed(category, pandoraIds[0]);
         if (label === 'likedTracks') {
             report.likedTracks.distinctArtistIds = new Set(rows.map(artistIdFor).filter(Boolean)).size;
             report.likedTracks.distinctAlbumIds = new Set(rows.map(albumIdFor).filter(Boolean)).size;

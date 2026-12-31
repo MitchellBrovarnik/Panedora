@@ -2,6 +2,7 @@
 // fixed fields, counters and broad outcomes can enter the renderer or clipboard.
 const { setTimeout: wait } = require('node:timers/promises');
 const { recordingId } = require('./smart-shuffle');
+const { checkSavedCollections } = require('./library-collections');
 const { checkCatalog } = require('./library-catalog-check');
 
 function libraryAccess(login, premium) {
@@ -59,7 +60,7 @@ async function pages({ load, list, total, pageSize, limit, accept }) {
         const before = accepted;
         for (const row of rows) if (accept(row)) accepted++;
         offset += rows.length;
-        if (reported !== null && accepted > reported) return finish('unreliable total');
+        if (reported !== null && (accepted > reported || (reported === 0 && rows.length))) return finish('unreliable total');
         if (accepted === reported) return finish(accepted ? 'complete' : 'empty');
         if (rows.length && accepted === before) return finish('no new rows');
         if (reported === null && rows.length < pageSize) return finish(accepted ? 'short page without total' : 'empty without total');
@@ -90,34 +91,23 @@ async function stations(read, isShuffleStation) {
     });
     const ids = [...unique.values()].filter(row => !isShuffleStation(row) && !row.isThumbprint &&
         row.stationType !== 'THUMBPRINT').map(row => row.stationId);
-    return { summary: { ...result, ...summary, eligibleForSample: ids.length }, ids };
+    return { summary: { ...result, ...summary, eligibleForFeedback: ids.length }, ids };
 }
 
-// Include the current radio station when possible so the tester can compare it
-// with a known station. Spread the remaining reads across the station list.
-function sample(ids, currentId) {
-    const current = ids.find(id => String(id) === String(currentId));
-    const chosen = current == null ? [] : [current];
-    const others = ids.filter(id => id !== current);
-    const n = Math.min(8 - chosen.length, others.length);
-    for (let i = 0; i < n; i++) chosen.push(others[Math.floor(i * (others.length - 1) / Math.max(1, n - 1))]);
-    return chosen;
-}
-
-async function feedback(read, ids, positive, currentId, recent, stopped) {
+function feedbackGroup() {
     const recordings = new Map();
     const stats = { stationsAttempted: 0, stationResults: {}, pages: 0, totalsSupplied: 0, sumOfReportedTotals: 0,
         rows: 0, rejected: 0, duplicates: 0, withStationId: 0, withFeedbackId: 0, withRecordingId: 0,
         withTitleAndArtist: 0, withAlbumTitle: 0, withArtwork: 0, withArtistId: 0, withAlbumId: 0,
         withDuration: 0, withTimestamp: 0, recentMatchesByFeedbackId: 0 };
-    for (const stationId of ids) {
-        if (stopped()) break;
+    async function checkStation(read, stationId, positive, currentId, recent, position) {
         const seen = new Set();
+        const rejectedBefore = stats.rejected;
         stats.stationsAttempted++;
         const result = await pages({
             load: data => read(positive ? 'thumbsUp' : 'thumbsDown', '/v1/station/getStationFeedback',
-                { stationId, positive, ...data }),
-            list: 'feedback', total: 'total', pageSize: 100, limit: 2,
+                { stationId, positive, ...data }, position),
+            list: 'feedback', total: 'total', pageSize: 100, limit: 50,
             accept(row) {
                 const id = recordingId(row);
                 if (!row || (!present(row.feedbackId) && !id && !present(row.songTitle)) ||
@@ -157,13 +147,19 @@ async function feedback(read, ids, positive, currentId, recent, stopped) {
             stats.totalsSupplied++;
             stats.sumOfReportedTotals += result.reported;
         }
+        return ['empty', 'complete'].includes(result.outcome) && stats.rejected === rejectedBefore;
     }
-    stats.distinctRecordings = recordings.size;
-    stats.onMultipleStations = [...recordings.values()].filter(set => set.size > 1).length;
-    return { stats, ids: [...recordings.keys()] };
+    function finish() {
+        stats.distinctRecordings = recordings.size;
+        stats.onMultipleStations = [...recordings.values()].filter(set => set.size > 1).length;
+        return { stats, ids: [...recordings.keys()] };
+    }
+    return { checkStation, finish };
 }
 
 const labels = {
+    savedArtists: 'Reading saved artists', savedAlbums: 'Reading saved albums',
+    savedPlaylists: 'Reading saved playlists', savedSongs: 'Reading saved songs',
     stations: 'Reading stations', thumbsUp: 'Checking thumbs up', thumbsDown: 'Checking thumbs down',
     fullSearch: 'Checking search results', premiumSearch: 'Checking Premium search', artistDetails: 'Checking artist details',
     albumDetails: 'Checking album details', albumTracks: 'Checking album tracks', playlistDetails: 'Checking playlist details',
@@ -172,23 +168,24 @@ const labels = {
 };
 
 async function checkLibrary(api, { access, signal, isCurrent, progress, isShuffleStation, mixes,
-    currentId, currentTrack, recent = [], delayMs = 180, deadlineMs = 60000, requestMs = 8000 }) {
+    listenerId, currentId, currentTrack, recent = [], delayMs = 250, deadlineMs = 600000, requestMs = 15000 }) {
     const deadline = AbortSignal.timeout(deadlineMs);
     const run = AbortSignal.any([signal, deadline]);
-    const report = { format: 'Panedora library check v1', access, requests: 0, outcomes: {},
-        savedCollectionLists: 'No connected reader for saved artists, albums, songs or playlists. Catalog results are samples only.' };
+    const premium = access.plan === 'Premium';
+    const report = { format: 'Panedora library check v2', access, requests: 0, outcomes: {}, partial: false };
+    const consecutiveFailures = {};
     const valid = () => {
         signal.throwIfAborted();
         if (!isCurrent()) throw new Error('Check cancelled');
         if (deadline.aborted) report.stopped = 'time limit';
         return !report.stopped;
     };
-    async function read(stage, path, data) {
+    async function read(stage, path, data, position) {
         if (!valid()) return null;
-        if (report.requests >= 46) { report.stopped = 'request limit'; return null; }
+        if (report.requests >= 1200) { report.stopped = 'request limit'; return null; }
         if (report.requests && delayMs) await wait(delayMs, undefined, { signal: run }).catch(() => {});
         if (!valid()) return null;
-        progress({ stage: labels[stage], requests: ++report.requests });
+        progress({ stage: labels[stage], requests: ++report.requests, ...position });
         const outcomes = report.outcomes[stage] ??= {};
         const attempt = AbortSignal.any([run, AbortSignal.timeout(requestMs)]);
         try {
@@ -200,37 +197,75 @@ async function checkLibrary(api, { access, signal, isCurrent, progress, isShuffl
             if (!response || typeof response !== 'object' || response.error || response.errorString ||
                 response.errors?.length || Number(response.errorCode) > 0) throw response;
             counter(outcomes, 'ok');
+            consecutiveFailures[stage] = 0;
             return response;
         } catch (error) {
             valid();
             const reason = attempt.aborted ? 'timeout' : failure(error);
             counter(outcomes, reason);
+            counter(consecutiveFailures, stage);
+            report.partial = true;
             if (['rate limited', 'verification required', 'sign-in required', 'timeout', 'service error'].includes(reason)) {
                 report.stopped ??= reason;
             }
             return null;
         }
     }
-    if (!['Plus', 'Premium'].includes(access.plan)) return { ...report, stopped: 'plan unconfirmed' };
+    if (!['Plus', 'Premium'].includes(access.plan)) return { ...report, partial: true, stopped: 'plan unconfirmed' };
     const { summary, ids } = await stations(read, isShuffleStation);
     report.stations = summary;
     const presets = mixes?.presets || [];
     report.localMixes = { presets: presets.length, weighted: presets.filter(p => p.weights).length,
         savedRounds: mixes?.rounds?.length || 0 };
-    const chosen = sample(ids, currentId);
-    report.stationsSelectedForSample = chosen.length;
+    let saved;
+    if (premium && valid()) {
+        saved = await checkSavedCollections({ read, valid, listenerId });
+        if (!saved) return { format: report.format, requests: report.requests, partial: true, stopped: 'collection listener changed' };
+        report.savedCollectionLists = saved.summaries;
+        if (Object.values(saved.summaries).some(list => !['complete', 'empty'].includes(list.outcome))) report.partial = true;
+    } else {
+        report.savedCollectionLists = { skipped: premium ? 'check stopped' : 'Premium only' };
+    }
+
+    // Use the station at the time Run was pressed, even if playback advances.
+    // Pair both directions per station so interruptions leave useful results.
+    const current = ids.findIndex(id => String(id) === String(currentId));
+    if (current > 0) ids.unshift(...ids.splice(current, 1));
     const matches = new Set(recent.filter(present).map(String));
     report.recentFeedbackIdsAvailable = matches.size;
+    // A station may disappear after the list was read. Continue past an
+    // isolated error, but stop that direction on denied or repeated failures.
     const stopFeedback = stage => !valid() || report.outcomes[stage]?.['access denied'] ||
-        report.outcomes[stage]?.unavailable || report.outcomes[stage]?.['request failed'] >= 2;
-    const up = await feedback(read, chosen, true, currentId, matches, () => stopFeedback('thumbsUp'));
-    const down = await feedback(read, chosen, false, currentId, matches, () => stopFeedback('thumbsDown'));
+        consecutiveFailures[stage] >= 2;
+    const positives = feedbackGroup(), negatives = feedbackGroup();
+    let complete = 0;
+    for (const [i, stationId] of ids.entries()) {
+        if (stopFeedback('thumbsUp') && stopFeedback('thumbsDown')) break;
+        const position = { station: i + 1, totalStations: ids.length };
+        const liked = !stopFeedback('thumbsUp') &&
+            await positives.checkStation(read, stationId, true, currentId, matches, position);
+        const disliked = !stopFeedback('thumbsDown') &&
+            await negatives.checkStation(read, stationId, false, currentId, matches, position);
+        if (liked && disliked) complete++;
+    }
+    const up = positives.finish(), down = negatives.finish();
     report.thumbsUp = up.stats;
     report.thumbsDown = down.stats;
-    const negatives = new Set(down.ids);
-    report.inBothDirections = up.ids.filter(id => negatives.has(id)).length;
-    if (valid()) report.catalog = await checkCatalog({ premium: access.plan === 'Premium', read, likedIds: up.ids, currentTrack });
-    valid();
+    report.feedbackCoverage = { eligible: ids.length, completeBothDirections: complete,
+        incompleteOrUnchecked: ids.length - complete };
+    if (complete !== ids.length || !['complete', 'empty'].includes(summary.outcome) || summary.missingId) report.partial = true;
+    const downIds = new Set(down.ids);
+    report.inBothDirections = up.ids.filter(id => downIds.has(id)).length;
+    if (saved) {
+        const overlap = { yes: 0, no: 0, unknown: 0 };
+        for (const id of up.ids) {
+            const listed = saved.listed('songs', id);
+            overlap[listed === null ? 'unknown' : listed ? 'yes' : 'no']++;
+        }
+        report.likedRecordingsInSavedSongs = overlap;
+    }
+    if (valid()) report.catalog = await checkCatalog({ premium, read, likedIds: up.ids, currentTrack, listed: saved?.listed });
+    if (!valid()) report.partial = true;
     return report;
 }
 

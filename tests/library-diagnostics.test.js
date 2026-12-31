@@ -25,7 +25,7 @@ async function run(replies, options = {}) {
     assert.ok(calls.every(c => c.config.background && c.config.signal && c.config.isCurrent));
     assert.ok(updates.every((u, i) => u.stage && u.requests === i + 1));
     assert.doesNotMatch(JSON.stringify({ updates, report }), /SECRET|https?:|TR:\d|AR:\d|AL:\d|Katy Perry/);
-    return { calls, report };
+    return { calls, report, updates };
 }
 
 test('count old station thumbs across overlapping pages, match known feedback and resolve distinct recordings', async () => {
@@ -43,7 +43,7 @@ test('count old station thumbs across overlapping pages, match known feedback an
     }, { currentId: 'SECRET-1', recent: ['SECRET-feedback-5'], mixes: { presets: [{ name: 'SECRET', weights: {} }],
         rounds: [{ name: 'SECRET' }] } });
     assert.deepEqual(report.localMixes, { presets: 1, weighted: 1, savedRounds: 1 });
-    assert.equal(report.stations.eligibleForSample, 2);
+    assert.equal(report.stations.eligibleForFeedback, 2);
     assert.equal(report.thumbsUp.rows, 5);
     assert.deepEqual(report.thumbsUp.stationResults, { complete: 2 });
     assert.equal(report.thumbsUp.duplicates, 1);
@@ -62,24 +62,68 @@ test('count old station thumbs across overlapping pages, match known feedback an
     assert.deepEqual(calls.at(-1).data.pandoraIds, ['TR:1', 'TR:2', 'TR:3', 'TR:4']);
 });
 
-test('Plus checks a bounded sample even for >1,000 stations and large feedback lists, without Premium calls', async () => {
+test('every eligible station is checked in both directions, including pages after the first 200 ratings', async () => {
+    const { calls, report, updates } = await run({
+        getStations: () => ({ stations: stations(125), totalStations: '125' }),
+        getSortedByTypes: () => ({ totalCount: 0 }), getSortedPlaylists: () => ({ totalCount: 0 }),
+        getStationFeedback: ({ stationId, positive, pageSize, startIndex }) => {
+            const total = stationId === 'SECRET-104' ? (positive ? 5 : 0) : (positive ? 203 : 101);
+            const feedback = Array.from({ length: Math.min(total - startIndex, pageSize) },
+                (_, i) => entry(10000 + startIndex + i, stationId));
+            return { total, feedback };
+        }
+    }, { currentId: 'SECRET-104' });
+    assert.equal(report.format, 'Panedora library check v2');
+    assert.equal(report.partial, false);
+    assert.deepEqual(report.feedbackCoverage, { eligible: 125, completeBothDirections: 125, incompleteOrUnchecked: 0 });
+    assert.equal(report.thumbsUp.currentStation.accepted, 5);
+    assert.equal(report.thumbsDown.currentStation.accepted, 0);
+    assert.equal(report.thumbsUp.rows, 124 * 203 + 5);
+    assert.equal(report.thumbsDown.rows, 124 * 101);
+    assert.equal(report.thumbsUp.pages, 124 * 3 + 1);
+    assert.equal(report.thumbsDown.pages, 124 * 2 + 1);
+    const reads = calls.filter(c => c.path === '/v1/station/getStationFeedback');
+    assert.equal(reads[0].data.stationId, 'SECRET-104');
+    for (const positive of [true, false]) {
+        const firstPages = reads.map(c => c.data).filter(d => d.positive === positive && !d.startIndex);
+        assert.equal(firstPages.length, 125);
+        assert.equal(new Set(firstPages.map(d => d.stationId)).size, 125);
+    }
+    const progress = updates.filter(u => u.station !== undefined);
+    assert.equal(progress.length, reads.length);
+    assert.equal(progress[0].station, 1);
+    assert.equal(progress.at(-1).station, 125);
+    assert.ok(progress.every(u => u.totalStations === 125));
+    assert.equal(calls.at(-1).data.pandoraIds.length, 20);
+});
+
+test('Plus pages through stations without any Premium calls', async () => {
     const { calls, report } = await run({
-        getStations: ({ startIndex }) => ({ stations: stations(250, startIndex), totalStations: 1500 }),
-        getStationFeedback: ({ stationId, startIndex }) => ({ total: 401, feedback:
-            Array.from({ length: 100 }, (_, i) => entry(i + startIndex, stationId)) })
-    }, { access: plus, currentId: 'SECRET-126' });
-    assert.equal(report.requests, 37);
+        getStations: ({ startIndex }) => ({ stations: stations(startIndex ? 15 : 250, startIndex), totalStations: 265 }),
+        getStationFeedback: () => empty
+    }, { access: plus, currentId: 'SECRET-260' });
+    assert.equal(report.requests, 533);
     assert.deepEqual([...new Set(calls.map(c => c.path))],
         ['/v1/station/getStations', '/v1/station/getStationFeedback', '/v1/search/fullSearch']);
+    assert.equal(report.stations.outcome, 'complete');
+    assert.equal(report.stations.accepted, 265);
+    assert.equal(report.feedbackCoverage.completeBothDirections, 265);
+    assert.equal(report.savedCollectionLists.skipped, 'Premium only');
+    assert.equal(calls[2].data.stationId, 'SECRET-260');
+});
+
+test('global request budget and per-station page cap keep unusually large checks bounded and partial', async () => {
+    const { report } = await run({
+        getStations: ({ startIndex }) => ({ stations: stations(250, startIndex), totalStations: 1500 }),
+        getStationFeedback: ({ stationId, startIndex }) => ({ total: 6000, feedback: [entry(startIndex, stationId)] })
+    }, { access: plus });
+    assert.equal(report.requests, 1200);
+    assert.equal(report.stopped, 'request limit');
+    assert.equal(report.partial, true);
     assert.equal(report.stations.outcome, 'page limit');
     assert.equal(report.stations.accepted, 1000);
-    assert.equal(report.thumbsUp.currentStation.accepted, 200);
-    assert.equal(report.thumbsDown.rows, 1600);
-    assert.deepEqual(report.thumbsUp.stationResults, { 'page limit': 8 });
-    const selected = calls.filter(c => c.data.positive && !c.data.startIndex).map(c => c.data.stationId);
-    assert.equal(new Set(selected).size, 8);
-    assert.equal(selected[0], 'SECRET-126');
-    assert.equal(selected.at(-1), 'SECRET-999');
+    assert.ok(report.thumbsUp.stationResults['page limit'] > 0);
+    assert.equal(report.feedbackCoverage.completeBothDirections, 0);
 });
 
 test('repeated, unrelated, missing, invalid or partial feedback is distinct from confirmed empty', async () => {
@@ -129,7 +173,7 @@ test('halt on rate limits, expired sessions, verification, and service failures 
     }
 });
 
-test('denied sample does not hammer the endpoint or turn untested stations into empty lists', async () => {
+test('denied thumbs request does not hammer the endpoint or turn untested stations into empty lists', async () => {
     const { report } = await run({
         getStations: () => ({ stations: stations(120) }),
         getStationFeedback: ({ positive }) => positive ? { errorString: 'NO_ENTITLEMENTS' } : empty,
@@ -138,7 +182,7 @@ test('denied sample does not hammer the endpoint or turn untested stations into 
     assert.equal(report.thumbsUp.stationsAttempted, 1);
     assert.equal(report.outcomes.thumbsUp['access denied'], 1);
     assert.equal(report.thumbsUp.stationResults.incomplete, 1);
-    assert.equal(report.thumbsDown.stationResults.empty, 8);
+    assert.equal(report.thumbsDown.stationResults.empty, 120);
     assert.equal(report.outcomes.fullSearch['request failed'], 1);
 });
 
@@ -157,4 +201,165 @@ test('timeout, total deadline and cancellation interrupt work without accepting 
     const pending = run(replies, { signal: controller.signal });
     controller.abort();
     await assert.rejects(pending, { name: 'AbortError' });
+});
+
+const emptyStations = () => ({ stations: [], totalStations: 0 });
+const collectionItem = id => ({ pandoraId: id, pandoraType: id.split(':')[0], name: 'SECRET',
+    addedTime: 1712645025631, updatedTime: 1712645025631 });
+
+test('Premium reads separate saved lists with pagination, excludes related catalog rows and compares current and liked songs', async () => {
+    const { calls, report } = await run({
+        getStations: () => ({ stations: stations(1), totalStations: 1 }),
+        getStationFeedback: ({ positive, stationId }) => positive ?
+            { total: 2, feedback: [entry(1, stationId), entry(2, stationId)] } : empty,
+        getSortedByTypes: ({ request: { typePrefixes: [type], offset } }) => {
+            const base = { listenerId: 'SECRET-listener', version: 9834002, offset };
+            if (type === 'AR') return { ...base, totalCount: '42', items:
+                Array.from({ length: offset ? 2 : 40 }, (_, i) => collectionItem('AR:' + (offset + i + 1))),
+                annotations: { 'AR:1': { icon: { artUrl: 'https://SECRET' } }, 'AR:89': { name: 'SECRET' } } };
+            if (type === 'AL') return { ...base, totalCount: 3, items: [
+                { ...collectionItem('AL:1'), collectedTrackCount: 4 },
+                { ...collectionItem('AL:2'), collectedTrackCount: 5 }, collectionItem('AL:3')
+            ], annotations: { 'AL:1': { trackCount: 5 }, 'AL:2': { tracks: Array(5).fill('TR:1') } } };
+            if (type === 'TR') return { ...base, totalCount: 1, items: [{ ...collectionItem('TR:2'), albumPandoraId: 'AL:1' }] };
+        },
+        getSortedPlaylists: ({ request: { offset } }) => ({
+            listenerId: 'SECRET-listener', offset, totalCount: 2, version: 9834002, items: [
+                { ...collectionItem('PL:71:7821334'), editable: true, totalTracks: 11 }, collectionItem('PL:90:7821334')
+            ]
+        }),
+        annotateObjects: () => ({ annotations: { 'TR:1': { artistId: 'AR:42', albumId: 'AL:1' },
+            'AR:42': { name: 'SECRET' }, 'AL:1': { name: 'SECRET' } } })
+    }, { currentTrack: 'TR:1', listenerId: 'SECRET-listener' });
+    assert.equal(report.partial, false);
+    const lists = report.savedCollectionLists;
+    assert.equal(lists.artists.accepted, 42);
+    assert.equal(lists.artists.pages, 2);
+    assert.equal(lists.artists.withArtwork, 1);
+    assert.equal(lists.artists.withAnnotation, 1);
+    assert.deepEqual(lists.albums.trackCoverage, { full: 1, partial: 1, unknown: 1 });
+    assert.equal(lists.playlists.accepted, 2);
+    assert.equal(lists.playlists.withName, 2);
+    assert.equal(lists.playlists.withAnnotation, 0);
+    assert.equal(lists.playlists.withTrackCount, 1);
+    assert.deepEqual(lists.playlists.editable, { yes: 1, no: 0, unknown: 1 });
+    assert.equal(lists.songs.withAlbumId, 1);
+    assert.deepEqual(report.likedRecordingsInSavedSongs, { yes: 1, no: 1, unknown: 0 });
+    assert.equal(report.catalog.currentTrack.inSavedList, false);
+    assert.equal(report.catalog.currentAlbum.inSavedList, true);
+    assert.equal(report.catalog.currentArtist.inSavedList, true);
+    assert.doesNotMatch(JSON.stringify(report), /1712645025631|7821334|9834002|PL:/);
+    assert.deepEqual(calls.filter(c => c.path === '/v6/collections/getSortedByTypes').map(c => c.data),
+        [['AR', 0], ['AL', 0], ['TR', 0], ['AR', 40]].map(([type, offset]) => ({
+            request: { sortOrder: 'MOST_RECENT_ADDED', typePrefixes: [type], offset, limit: 40, annotationLimit: 40 }
+        })));
+    assert.deepEqual(calls.find(c => c.path === '/v6/collections/getSortedPlaylists').data, {
+        request: { sortOrder: 'MOST_RECENT_MODIFIED', offset: 0, limit: 40, annotationLimit: 40 },
+        isRecentModifiedPlaylists: false, allowedTypes: ['TR', 'AM']
+    });
+    assert.deepEqual([...new Set(calls.map(c => c.path))], ['/v1/station/getStations',
+        '/v6/collections/getSortedByTypes', '/v6/collections/getSortedPlaylists', '/v1/station/getStationFeedback',
+        '/v1/search/fullSearch', '/v3/sod/search', '/v4/catalog/annotateObjects']);
+});
+
+test('confirmed empty, missing, failed and short saved lists stay distinct, including on a 200 response', async () => {
+    const { report } = await run({
+        getStations: () => ({ stations: stations(1), totalStations: 1 }),
+        getStationFeedback: ({ stationId, positive }) => positive ? { total: 1, feedback: [entry(1, stationId)] } : empty,
+        getSortedByTypes: ({ request: { typePrefixes: [type] } }) => {
+            if (type === 'AR') return { totalCount: 0 };
+            if (type === 'AL') return { totalCount: 20, annotations: { 'AL:1': { name: 'SECRET' } } };
+            return { errorString: 'NO_ENTITLEMENTS', error: 'SECRET' };
+        },
+        getSortedPlaylists: () => ({ items: [collectionItem('PL:1:2')] }),
+        annotateObjects: () => ({ 'TR:1': { artistId: 'AR:2', albumId: 'AL:3' } })
+    }, { currentTrack: 'TR:1' });
+    assert.equal(report.partial, true);
+    assert.equal(report.savedCollectionLists.artists.outcome, 'empty');
+    assert.equal(report.savedCollectionLists.albums.outcome, 'missing list');
+    assert.equal(report.savedCollectionLists.playlists.outcome, 'no total');
+    assert.equal(report.savedCollectionLists.songs.outcome, 'incomplete');
+    assert.equal(report.outcomes.savedSongs['access denied'], 1);
+    assert.equal(report.catalog.currentTrack.inSavedList, null);
+    assert.equal(report.catalog.currentArtist.inSavedList, false);
+    assert.equal(report.catalog.currentAlbum.inSavedList, null);
+    assert.deepEqual(report.likedRecordingsInSavedSongs, { yes: 0, no: 0, unknown: 1 });
+    assert.equal(report.feedbackCoverage.completeBothDirections, 1);
+});
+
+test('overlap, changing totals, malformed rows, repeated pages and changed versions cannot inflate collections', async () => {
+    const { report } = await run({
+        getStations: emptyStations,
+        getSortedByTypes: ({ request: { typePrefixes: [type], offset } }) => {
+            const items = [collectionItem(type + ':1')];
+            if (type === 'AR') return { totalCount: 2, items: offset ? [...items, collectionItem('AR:2')] : items };
+            if (type === 'AL') return { totalCount: 2, items, version: offset + 1 };
+            return { totalCount: 2 + offset, items };
+        },
+        getSortedPlaylists: () => ({ totalCount: 3,
+            items: [null, { pandoraId: 'SECRET' }, collectionItem('TR:1'), collectionItem('PL:112')] })
+    });
+    const { artists, albums, playlists, songs } = report.savedCollectionLists;
+    assert.equal(artists.duplicates, 1);
+    assert.equal(artists.accepted, 2);
+    assert.equal(artists.outcome, 'complete');
+    assert.equal(albums.outcome, 'collection changed');
+    assert.equal(songs.outcome, 'unreliable total');
+    assert.equal(playlists.rejected, 6);
+    assert.equal(playlists.outcome, 'no new rows');
+    assert.equal(playlists.accepted, 1);
+    assert.equal(report.partial, true);
+});
+
+test('mismatched listener stops the run and drops previously read counts', async () => {
+    const { calls, report } = await run({
+        getStations: emptyStations, getSortedByTypes: () => ({ listenerId: 'SECRET-other', totalCount: 0 })
+    }, { listenerId: 'SECRET-current' });
+    assert.equal(calls.length, 2);
+    assert.equal(report.stopped, 'collection listener changed');
+    assert.equal(report.partial, true);
+    assert.equal(report.savedCollectionLists, undefined);
+    assert.equal(report.stations, undefined);
+});
+
+test('rate limit stops a multi-page saved list without retrying or starting feedback reads', async () => {
+    const { calls, report } = await run({
+        getStations: () => ({ stations: stations(125), totalStations: 125 }),
+        getSortedByTypes: ({ request: { typePrefixes: [type], offset } }) => {
+            if (offset) throw { status: 429, message: 'SECRET' };
+            return { totalCount: 43, items: [collectionItem(type + ':1')] };
+        }, getSortedPlaylists: () => ({ totalCount: 0 })
+    });
+    assert.equal(calls.length, 6);
+    assert.equal(report.stopped, 'rate limited');
+    assert.equal(report.savedCollectionLists.artists.accepted, 1);
+    assert.equal(report.savedCollectionLists.artists.outcome, 'incomplete');
+    assert.equal(report.savedCollectionLists.songs.outcome, 'incomplete');
+    assert.equal(report.feedbackCoverage.incompleteOrUnchecked, 125);
+    assert.equal(report.thumbsUp.stationsAttempted, 0);
+});
+
+test('one unavailable station leaves a gap while the other 124 stations still get both reads', async () => {
+    const { report } = await run({
+        getStations: () => ({ stations: stations(125), totalStations: 125 }),
+        getStationFeedback: ({ stationId }) => {
+            if (stationId === 'SECRET-41') throw { status: 404 };
+            return empty;
+        }
+    }, { access: plus });
+    assert.equal(report.partial, true);
+    assert.equal(report.thumbsUp.stationsAttempted, 125);
+    assert.equal(report.thumbsDown.stationsAttempted, 125);
+    assert.equal(report.feedbackCoverage.completeBothDirections, 124);
+    assert.equal(report.feedbackCoverage.incompleteOrUnchecked, 1);
+});
+
+test('mislabeled feedback cannot be counted as an empty station', async () => {
+    const { report } = await run({
+        getStations: () => ({ stations: stations(1), totalStations: 1 }),
+        getStationFeedback: () => ({ feedback: [entry(1, 'SECRET-other')], total: 0 })
+    }, { access: plus, currentId: 'SECRET-0' });
+    assert.equal(report.partial, true);
+    assert.equal(report.thumbsUp.currentStation.outcome, 'unreliable total');
+    assert.equal(report.thumbsDown.currentStation.outcome, 'unreliable total');
 });

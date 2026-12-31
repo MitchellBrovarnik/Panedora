@@ -8159,6 +8159,61 @@ test('saved rounds honor a late natural end after Pause without starting audio b
     assert.equal(restarted.progress('Trip').completed, 1);
 });
 
+test('a pending Premium collection check and its cancellation preserve preloaded weighted turns at natural endings', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    s.api.login = async () => ({ success: true, listenerId: 123, config: { branding: 'PandoraPremium' } });
+    s.api.isAuthenticated = () => true;
+    await s.invoke('AUTH:LOGIN', { username: 'fixture' });
+    s.save({ name: 'Trip', ids: ['a', 'b', 'c', 'd'], weights: { a: 3, b: 2 }, smart: { preload: true } });
+    const first = await s.play();
+    const order = JSON.parse(profile.json).rounds[0].remaining;
+    assert.equal(order.length, 7);
+    async function prepare() {
+        const next = await s.invoke('PLAYER:PREPARE_MIX', { ...s.getCurrentState(), remaining: 120 });
+        assert.equal(s.invoke('PLAYER:MIX_BUFFER', next.id, true), true);
+        return next;
+    }
+    async function finish(prepared, completed) {
+        const end = { ...s.position(180), natural: true };
+        await s.command('next', end);
+        await s.command('next', end);
+        const current = s.getCurrentState();
+        assert.equal(current.stationId, order[completed]);
+        assert.equal(current.trackToken, prepared.trackToken);
+        assert.equal(profile.reads, completed + 1, 'used buffered audio without refetching');
+        s.invoke('PLAYER:HEARD', current);
+        assert.equal(s.progress('Trip').completed, completed);
+        assert.deepEqual(JSON.parse(profile.json).rounds[0].remaining, order.slice(completed));
+    }
+    const second = await prepare();
+    const started = Promise.withResolvers(), reply = Promise.withResolvers();
+    const requests = [];
+    s.api.request = async (path, _data, { signal }) => {
+        requests.push(path);
+        if (path === '/v1/station/getStations') return { stations: [{ stationId: first.stationId }], totalStations: 1 };
+        if (path === '/v1/station/getStationFeedback') return { feedback: [], total: 0 };
+        if (path === '/v6/collections/getSortedByTypes') {
+            started.resolve(signal);
+            return reply.promise;
+        }
+        return { items: [], totalCount: 0 };
+    };
+    const check = s.invoke('DIAGNOSTICS:CHECK_LIBRARY');
+    const signal = await Promise.race([started.promise, check.then(() => null)]);
+    assert.ok(signal, 'reached the Premium collection request');
+    const count = requests.length;
+    await finish(second, 1);
+    const third = await prepare();
+    assert.equal(signal.aborted, false);
+    assert.equal(s.invoke('DIAGNOSTICS:CANCEL_LIBRARY'), true);
+    assert.equal(signal.aborted, true);
+    reply.resolve({ listenerId: 123, items: [], totalCount: 0 });
+    assert.equal(await check, null, 'a late response cannot publish a report');
+    assert.equal(requests.length, count);
+    await finish(third, 2);
+});
+
 test('library checks are single-flight, restricted to the signed-in window and retired on cancel, account switch or logout', async () => {
     const s = setup();
     const sender = s.window.webContents;

@@ -3026,8 +3026,8 @@ function openLibraryCheck() {
     dialog.innerHTML = `
         <div class="stream-dialog-copy">
             <h2 id="library-check-title">Check library availability</h2>
-            <p id="library-check-description">Check ratings on up to eight stations and look up “Katy Perry” in Pandora search. Premium also checks the current song, if available. This won’t start playback or change your library.</p>
-            <p id="library-check-privacy">The report shows availability, counts and technical details without names or account IDs. Nothing is shared automatically.</p>
+            <p id="library-check-description">Check thumbs up and down on every eligible station and search Pandora for “Katy Perry”. On Premium, this also checks your saved artists, albums, songs and playlists plus the current song, if available. This can take a few minutes. You can keep listening or cancel at any time.</p>
+            <p id="library-check-privacy">This check won’t change your library. The report omits names and account IDs. Nothing is shared automatically.</p>
             <textarea id="library-check-report" aria-label="Library availability report" rows="12" readonly spellcheck="false" hidden></textarea>
             <p class="stream-dialog-status" id="library-check-status" role="status"></p>
         </div>
@@ -3055,12 +3055,14 @@ function openLibraryCheck() {
     dialog.onclose = cancel.onclick = close.onclick = dismiss;
     run.onclick = async () => {
         if (!dialog.open || pending) return;
-        const progress = ({ stage, requests }) => {
+        const progress = ({ stage, requests, station, totalStations }) => {
             if (pending === progress && dialog.open) {
-                status.textContent = `${stage} · ${requests} ${requests === 1 ? 'request' : 'requests'}`;
+                const position = station && totalStations ? ` · Station ${station} of ${totalStations}` : '';
+                status.textContent = `${stage}${position} · ${requests} ${requests === 1 ? 'request' : 'requests'}`;
             }
         };
         pending = progress;
+        field('description').hidden = false;
         report.value = '';
         report.hidden = copy.hidden = run.hidden = close.hidden = true;
         cancel.hidden = false;
@@ -3077,8 +3079,10 @@ function openLibraryCheck() {
         report.value = result?.text || '';
         run.className = report.value ? 'stream-dialog-secondary' : 'stream-dialog-primary';
         if (report.value) {
+            field('description').hidden = true;
             copy.hidden = report.hidden = false;
-            status.textContent = 'Report ready. Review it before sharing.';
+            status.textContent = result.partial ? 'Partial report. Some checks were incomplete. Review it before sharing.'
+                : 'Report ready. Review it before sharing.';
             report.setSelectionRange(0, 0);
             report.focus();
             report.scrollTop = 0;

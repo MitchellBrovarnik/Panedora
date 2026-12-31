@@ -3265,6 +3265,49 @@ test('Support only checks library availability on request, previews the report a
     assert.equal(node('library-check-dialog'), null);
 });
 
+test('library checks show progress across all stations and let users review and copy partial results', async t => {
+    const checks = [], copied = [];
+    const { window, node } = settingsPage(t, { premium: true, diagnostics: {
+        checkLibrary(progress) {
+            const reply = Promise.withResolvers();
+            checks.push({ ...reply, progress });
+            return reply.promise;
+        },
+        cancelLibrary: async () => {}
+    } });
+    window.navigator.clipboard = { writeText: async text => copied.push(text) };
+    node('check-library-availability').click();
+    const description = node('library-check-description');
+    const status = node('library-check-status');
+    assert.match(description.textContent, /every eligible station/);
+    assert.match(description.textContent, /saved artists, albums, songs and playlists/);
+    assert.match(description.textContent, /Katy Perry/);
+    assert.match(description.textContent, /keep listening/);
+    node('library-check-run').click();
+    checks[0].progress({ stage: 'Checking thumbs up', requests: 156, station: 114, totalStations: 125 });
+    assert.equal(status.textContent, 'Checking thumbs up · Station 114 of 125 · 156 requests');
+    assert.equal(node('library-check-cancel').hidden, false);
+    checks[0].progress({ stage: 'Checking albums', requests: 267 });
+    assert.equal(status.textContent, 'Checking albums · 267 requests');
+    checks[0].resolve({ text: 'Summary', partial: true, error: 'private reason' });
+    await tick();
+    assert.match(status.textContent, /partial report/i);
+    assert.doesNotMatch(status.textContent, /private reason/);
+    assert.equal(node('library-check-report').value, 'Summary');
+    assert.equal(node('library-check-copy').hidden, false);
+    assert.deepEqual(copied, []);
+    node('library-check-copy').click();
+    await tick();
+    assert.deepEqual(copied, ['Summary']);
+    node('library-check-run').click();
+    assert.equal(description.hidden, false);
+    assert.equal(node('library-check-report').value, '');
+    checks[1].resolve({ text: 'Full summary', partial: false });
+    await tick();
+    assert.match(status.textContent, /^Report ready/);
+    assert.equal(node('library-check-report').value, 'Full summary');
+});
+
 test('cancel, Escape, mini mode and account changes retire library checks and ignore late replies', async t => {
     const checks = [];
     let cancelled = 0;

@@ -948,7 +948,7 @@ async function login(username, password) {
     const result = await api.login(username, password);
 
     if (result.success) {
-        librarySession = libraryAccess(result, api.hasPremiumAccess?.());
+        librarySession = { access: libraryAccess(result, api.hasPremiumAccess?.()), listenerId: result.listenerId };
         sendLoginStatus(true, username);
         await loadStations();
     }
@@ -979,7 +979,7 @@ async function restoreSavedSession({ refreshSession = false, isCurrent = () => t
         librarySession = null;
         const result = await api.login(creds.email, creds.password, { refreshSession, isCurrent });
         if (result.success && account === accountRevision && isCurrent()) {
-            librarySession = libraryAccess(result, api.hasPremiumAccess?.());
+            librarySession = { access: libraryAccess(result, api.hasPremiumAccess?.()), listenerId: result.listenerId };
         }
         return result;
     }
@@ -2573,20 +2573,21 @@ ipcMain.handle('DIAGNOSTICS:CANCEL_LIBRARY', event => isAppRenderer(event) && ca
 ipcMain.handle('DIAGNOSTICS:CHECK_LIBRARY', async event => {
     if (!isAppRenderer(event) || playbackBlocked() || !librarySession || !api.isAuthenticated()) return null;
     if (libraryCheck) return { error: 'A library check is already running.' };
-    const access = librarySession;
+    const session = librarySession;
+    const { access, listenerId } = session;
     const controller = new AbortController();
-    const isCurrent = () => libraryCheck === controller && access === librarySession && !playbackBlocked() &&
+    const isCurrent = () => libraryCheck === controller && session === librarySession && !playbackBlocked() &&
         isAppRenderer(event) && api.isAuthenticated() && (access.plan === 'Premium') === api.hasPremiumAccess();
     libraryCheck = controller;
     try {
         const report = await checkLibrary(api, {
-            access, isCurrent, signal: controller.signal, isShuffleStation,
+            access, listenerId, isCurrent, signal: controller.signal, isShuffleStation,
             mixes: config.getLocalMix?.(),
             currentId: currentStation?.stationId, recent: songHistory.map(item => item.feedbackId),
             currentTrack: SmartShuffle.recordingId(currentPlaylist[currentTrackIndex]),
             progress: data => { if (isCurrent()) sendToUI('UI:LIBRARY_PROGRESS', data); }
         });
-        return isCurrent() ? { text: JSON.stringify(report, null, 2) } : null;
+        return isCurrent() ? { text: JSON.stringify(report, null, 2), partial: report.partial } : null;
     } catch {
         return isCurrent() ? { error: 'Could not check your library. Please try again.' } : null;
     } finally {
