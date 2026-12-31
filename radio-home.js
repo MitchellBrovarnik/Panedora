@@ -368,7 +368,10 @@ window.RadioHome = (() => {
         if (!state.isShuffle) return false;
         if (settings.mode === 'pandora') return !state.shuffleMix;
         const mix = state.shuffleMix;
-        return !!mix && (mix.name === undefined || mix.name === settings.activePreset) &&
+        const weights = settings.presets?.find(item => item.name === settings.activePreset)?.weights;
+        return !!mix && !!weights === !!mix.weights &&
+            (!weights || settings.ids.every(id => weights[id] === mix.weights[id])) &&
+            (mix.name === undefined || mix.name === settings.activePreset) &&
             (mix.tuneMode ?? null) === (settings.tuneMode ?? null) &&
             ['avoidRecent', 'preferUnrated', 'preload'].every(key => !!mix.smart?.[key] === !!settings.smart?.[key]) &&
             mix.all === (settings.mode === 'all') && JSON.stringify(mix.ids) === JSON.stringify(settings.ids);

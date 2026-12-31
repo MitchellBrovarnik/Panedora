@@ -7588,6 +7588,272 @@ test('saved rounds keep unfinished stations across preloads, natural ends, skips
     assert.ok([one, two].includes(again.getCurrentState().stationId), 'spacing survives a round boundary');
 });
 
+test('weights belong to the saved mix, reject invalid counts and survive a stale Home selection', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    const trip = { name: 'Trip', ids: ['a', 'b'], weights: { b: 2 } };
+    s.save(trip);
+    const original = profile.json;
+    const save = (weights, selectOnly = false) => s.invoke('MIX:SAVE', {
+        mode: 'custom', ids: trip.ids, activePreset: trip.name, presets: [{ ...trip, weights }], selectOnly
+    });
+    for (const value of [null, [], true, new Map(), { a: 0 }, { a: '2' }, { a: 2.5 }, { b: 4 }, { c: 2 }]) {
+        assert.equal(save(value), false);
+        assert.equal(profile.json, original);
+    }
+    assert.equal(save({ a: 3 }, true), true);
+    assert.deepEqual(s.invoke('MIX:GET').presets[0].weights, trip.weights);
+    assert.deepEqual((await s.play()).shuffleMix.weights, trip.weights);
+    assert.equal(s.progress('Trip').total, 3);
+});
+
+test('changing weights preserves completed and unfinished turns without replacing the playing round', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    const trip = { name: 'Trip', ids: ['a', 'b', 'c', 'd'], smart: { preload: true } };
+    s.save(trip);
+    const [first, current, next] = (await s.play()).shuffleMix.stationOrder;
+    await s.skipTrack();
+    const prepared = await s.invoke('PLAYER:PREPARE_MIX', { ...s.getCurrentState(), remaining: 90 });
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', prepared.id, true), true);
+    const edited = { ...trip, name: 'Road', weights: { [first]: 3, [current]: 2 } };
+    s.save(edited, [], { renamedFrom: trip.name });
+    assert.equal(s.getCurrentState().shuffleMix.weights, undefined);
+    assert.equal(s.progress('Road').stationId, current);
+    assert.equal(s.progress('Road').completed, 1);
+    assert.equal(s.progress('Road').total, 7);
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().trackToken, prepared.trackToken);
+    assert.equal(s.progress('Road').completed, 2);
+    const restarted = await roundPlayer(profile);
+    assert.equal((await restarted.play()).stationId, next);
+    assert.deepEqual(JSON.parse(profile.json).rounds[0].remaining.sort(),
+        [...trip.ids, first].sort());
+    restarted.save({ ...trip, name: 'Road' });
+    assert.equal(restarted.progress('Road').total, 4);
+    assert.equal(restarted.progress('Road').completed, 2);
+    assert.equal(restarted.progress('Road').stationId, next);
+});
+
+test('weighted rounds count each turn once across buffered endings, duplicate ends, skips and round boundaries', async () => {
+    for (const preload of [false, true]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const preset = { name: 'Trip', ids: ['a', 'b', 'c', 'd'], weights: { a: 3, b: 2 }, smart: { preload } };
+        s.save(preset);
+        let current = await s.play();
+        for (let round = 0; round < 3; round++) {
+            const heard = [];
+            for (let turn = 0; turn < 7; turn++) {
+                heard.push(current.stationId);
+                const reads = profile.reads;
+                const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...current, remaining: 120 });
+                if (preload) {
+                    assert.equal(ready.stationId, current.shuffleMix.stationOrder[1]);
+                    assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+                } else assert.equal(ready, null);
+                assert.equal(profile.reads, reads + Number(preload));
+                const progress = s.progress('Trip');
+                assert.equal(progress.total, 7);
+                assert.equal(progress.completed, turn);
+                assert.equal(progress.stationId, current.stationId);
+
+                const natural = turn % 3 !== 1;
+                const outgoing = { ...current, natural, elapsed: natural ? 180 : 5 };
+                await s.command('next', outgoing);
+                if (natural) await s.command('next', outgoing);
+                current = s.getCurrentState();
+                assert.equal(current.isPlaying, true);
+                assert.notEqual(current.stationId, outgoing.stationId);
+                assert.equal(profile.reads, reads + 1);
+                if (preload) {
+                    assert.equal(current.stationId, ready.stationId);
+                    assert.equal(current.trackToken, ready.trackToken);
+                    assert.equal(s.messages.at(-1).data.preparedId, ready.id);
+                }
+                s.invoke('PLAYER:HEARD', current);
+            }
+            assert.deepEqual(heard.sort(), ['a', 'a', 'a', 'b', 'b', 'c', 'd']);
+            assert.equal(s.progress('Trip').completed, 0);
+        }
+    }
+});
+
+test('switching mixes and restarting restores the exact remaining weighted turns, including repeated stations', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    const day = { name: 'Day', ids: ['a', 'b', 'c'], weights: { a: 3, b: 2 }, smart: { preload: true } };
+    const night = { name: 'Night', ids: ['a', 'd', 'e'], weights: { a: 2 } };
+    s.save(day, [night]);
+    await s.play();
+    await s.command('next', s.position(5));
+    const current = s.getCurrentState();
+    const pending = JSON.parse(profile.json).rounds.find(r => r.name === day.name).remaining;
+    assert.equal(pending.length, 5);
+    const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...current, remaining: 120 });
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+    s.save(night, [day]);
+    const other = await s.play();
+    s.save(day, [night]);
+    const reopened = await roundPlayer(profile);
+    assert.equal(reopened.progress('Night').stationId, other.stationId);
+    assert.equal(reopened.progress('Night').total, 4);
+    const resumed = await reopened.play();
+    assert.equal(resumed.stationId, current.stationId);
+    assert.notEqual(resumed.trackToken, current.trackToken);
+    assert.equal(pending[1], ready.stationId);
+    for (const [index, expected] of pending.entries()) {
+        assert.equal(reopened.getCurrentState().stationId, expected);
+        assert.equal(reopened.progress('Day').completed, index + 1);
+        await reopened.command('next', { ...reopened.position(180), natural: true });
+    }
+    assert.equal(reopened.progress('Day').completed, 0);
+    assert.equal(reopened.progress('Night').completed, 0);
+    assert.doesNotMatch(profile.json, /stream-|fixture\.invalid/);
+});
+
+test('a 3:1 weighted mix advances to a new song when consecutive turns share a station', async () => {
+    const s = await roundPlayer({ reads: 0 });
+    s.save({ name: 'Pair', ids: ['a', 'b'], weights: { a: 3 }, smart: { preload: true } });
+    let current = await s.play();
+    const heard = [];
+    for (let turn = 0; turn < 4; turn++) {
+        heard.push(current.stationId);
+        const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...current, remaining: 120 });
+        if (ready) assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+        const end = { ...current, natural: true, elapsed: 180 };
+        await s.command('next', end);
+        await s.command('next', end);
+        current = s.getCurrentState();
+        assert.equal(current.isPlaying, true);
+        assert.notEqual(current.trackToken, end.trackToken);
+        if (current.stationId === end.stationId) assert.equal(ready, null);
+        else assert.equal(current.trackToken, ready.trackToken);
+        assert.equal(s.progress('Pair').completed, (turn + 1) % 4);
+    }
+    assert.deepEqual(heard.sort(), ['a', 'a', 'a', 'b']);
+});
+
+test('a failed refill between consecutive weighted turns leaves the unheard turn available on Play and restart', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    s.save({ name: 'Pair', ids: ['a', 'b'], weights: { a: 3 }, smart: { preload: true } });
+    await s.play();
+    const pending = () => JSON.parse(profile.json).rounds[0].remaining;
+    // Every 3:1 order contains two consecutive turns at station A.
+    for (let i = 0; i < 2 && pending()[1] !== pending()[0]; i++) await s.skipTrack();
+    assert.deepEqual(pending().slice(0, 2), ['a', 'a']);
+    const remaining = pending().slice(1);
+    const getPlaylist = s.api.getPlaylist;
+    s.api.getPlaylist = async () => ({ error: 'Offline', tracks: [] });
+    await s.command('next', { ...s.position(180), natural: true });
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.deepEqual(pending(), remaining);
+
+    const reopened = await roundPlayer({ ...profile });
+    assert.equal((await reopened.play()).stationId, 'a');
+    assert.equal(reopened.progress('Pair').completed, 4 - remaining.length);
+    s.api.getPlaylist = getPlaylist;
+    await s.resumePlayer();
+    assert.equal(s.getCurrentState().isPlaying, true);
+    assert.equal(s.getCurrentState().stationId, 'a');
+    assert.deepEqual(pending(), remaining);
+});
+
+test('an end during a pending Next saves the finished weighted turn before the refill resolves', async () => {
+    for (const preload of [true, false]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        s.save({ name: 'Pair', ids: ['a', 'b'], weights: { a: 3 }, smart: { preload } });
+        await s.play();
+        const pending = () => JSON.parse(profile.json).rounds[0].remaining;
+        for (let i = 0; i < 2 && pending()[1] !== pending()[0]; i++) await s.skipTrack();
+        assert.deepEqual(pending().slice(0, 2), ['a', 'a']);
+        const before = pending();
+        const gate = Promise.withResolvers();
+        const getPlaylist = s.api.getPlaylist;
+        s.api.getPlaylist = async () => { await gate.promise; return getPlaylist(); };
+        const skip = s.command('next', s.position(179));
+        await tick();
+        assert.deepEqual(pending(), before, 'Next alone has not finished this song');
+        const end = { ...s.position(180), natural: true };
+        const finished = s.command('next', end);
+        const duplicate = s.command('next', end);
+        await tick();
+        const snapshot = { ...profile };
+        gate.resolve();
+        await Promise.all([skip, finished, duplicate]);
+        assert.deepEqual(pending(), before.slice(1), 'only one turn spent when the refill finishes');
+        const reopened = await roundPlayer(snapshot);
+        assert.equal((await reopened.play()).stationId, 'a');
+        assert.deepEqual(JSON.parse(snapshot.json).rounds[0].remaining, before.slice(1));
+    }
+});
+
+test('a 3× station available again on restart is spaced around the unfinished weighted round', async () => {
+    for (const preload of [true, false]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const ids = ['a', 'b', 'c', 'd', 'e'];
+        s.save({ name: 'Trip', ids, weights: { a: 3 }, smart: { preload } });
+        s.api.getStations = async () => ids.map(stationId => ({ stationId, canShuffleStation: stationId !== 'a' }));
+        await s.loadStations();
+        const first = await s.play();
+        await s.command('next', { ...first, natural: true });
+        const unfinished = s.getCurrentState().stationId;
+        const reopened = await roundPlayer(profile);
+        let current = await reopened.play();
+        assert.equal(current.stationId, unfinished);
+        const heard = [first.stationId, unfinished];
+        for (let completed = 1; completed < 6; completed++) {
+            assert.equal(reopened.progress('Trip').completed, completed);
+            const ready = await reopened.invoke('PLAYER:PREPARE_MIX', { ...current, remaining: 120 });
+            if (preload) {
+                assert.ok(ready);
+                assert.equal(reopened.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+            } else assert.equal(ready, null);
+            await reopened.command('next', { ...current, natural: true });
+            current = reopened.getCurrentState();
+            if (preload) assert.equal(current.trackToken, ready.trackToken);
+            assert.equal(current.stationId === 'a', completed % 2 === 1, 'alternate the three returning turns');
+            heard.push(current.stationId);
+        }
+        assert.deepEqual([...heard].sort(), ['a', 'a', 'a', 'b', 'c', 'd', 'e']);
+    }
+});
+
+test('a returning 3× station cannot displace a weighted preload in flight or ready at a natural ending', async () => {
+    for (const pending of [true, false]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const ids = ['a', 'b', 'c'];
+        s.save({ name: 'Trip', ids, weights: { a: 3 }, smart: { preload: true } });
+        const refresh = async hidden => {
+            s.api.getStations = async () => ids.map(stationId => ({ stationId, canShuffleStation: stationId !== hidden }));
+            await s.loadStations();
+        };
+        await refresh('a');
+        const first = await s.play();
+        const expected = first.shuffleMix.stationOrder[1];
+        const gate = Promise.withResolvers();
+        const getPlaylist = s.api.getPlaylist;
+        s.api.getPlaylist = async () => { await gate.promise; return getPlaylist(); };
+        const preparing = s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 120 });
+        await tick();
+        if (pending) await refresh(null);
+        gate.resolve();
+        const ready = await preparing;
+        assert.equal(ready?.stationId, expected);
+        assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+        if (!pending) await refresh(null);
+        await s.command('next', { ...first, natural: true });
+        assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+        assert.equal(profile.reads, 2);
+        assert.equal(s.progress('Trip').completed, 1);
+        assert.equal(s.progress('Trip').total, 5);
+    }
+});
+
 test('renaming and retuning a saved mix replaces its preload without spending a turn', async () => {
     const profile = { reads: 0 };
     const s = await roundPlayer(profile);

@@ -68,9 +68,13 @@ On New Home, **Jump back in** shows up to eight of your newest pins (six in smal
 
 On the Shuffle Stations card, choose **Edit mix** to save named mixes on this computer. Pick the stations and a listening mode for each mix. If a station doesn’t offer that mode, it plays in My Station until the mode returns. **Pandora Shuffle** still uses the selection saved with Pandora.
 
-Each saved mix remembers its own shuffled order on this computer. Switch mixes or quit halfway through a song and you’ll return to the unfinished station. Pandora may play a different song. Finishing a song, skipping it or giving it a thumbs-down advances the round. Preloading a station leaves its turn available. After every station has had a turn, Panedora shuffles again.
+**Even** is the default shuffle style. Each station gets one turn per round. Choose **Weighted** in **Edit mix** to give selected stations **1×**, **2×** or **3×** turns. A mix with weights 3×, 2× and 1× plays six songs per round. Panedora spreads the extra turns out and avoids back-to-back stations when possible. With two stations at 3× and 1×, some consecutive turns are unavoidable.
 
-Open **Edit mix → Round progress** to see how many stations you’ve finished. To start over, choose **Restart round**, confirm, then **Save and play**. **Save** alone leaves playback running and restarts the round the next time you open that mix. Turn off **Remember progress** and save to shuffle from scratch each time.
+**Save** keeps the current rotation playing. Your new weights apply the next time you start that mix. **Save and play** applies them immediately. Finished turns still count up to the new limit for each station. Choose **Restart round** for a fresh order.
+
+Each saved mix remembers its own shuffled order on this computer. Switch mixes or quit halfway through a song and you’ll return to the unfinished station. Pandora may play a different song. Finishing a song, skipping it or giving it a thumbs-down advances the round. Preloading a station leaves its turn available. After the last turn, Panedora shuffles again.
+
+Open **Edit mix → Round progress** to see how many turns you’ve finished. To start over, choose **Restart round**, confirm, then **Save and play**. **Save** alone leaves playback running and restarts the round the next time you open that mix. Turn off **Remember progress** and save to shuffle from scratch each time.
 
 **Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
 

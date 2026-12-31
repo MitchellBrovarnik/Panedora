@@ -4449,6 +4449,8 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 }
 #mix-editor .mix-sources label[hidden] { display: none; }
 #mix-editor .mix-sources select { color: var(--text-1); font-size: 14px; font-weight: 500; }
+#mix-editor:has(#mix-distribution-field:not([hidden])) { width: min(620px, 92vw); }
+#mix-editor #mix-distribution-field { flex: .8; }
 #mix-editor .mix-explanation { font-size: 13px; line-height: 1.4; }
 #mix-mode-help:not([hidden]) { display: block; }
 #mix-mode-help strong { color: var(--text-1); font-weight: 600; }
@@ -4464,6 +4466,23 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 #mix-editor .mix-actions { justify-content: flex-end; }
 #mix-editor #mix-cancel { margin-inline-end: auto; }
 #mix-editor .mix-options { max-height: 36vh; overflow: auto; margin: 12px 0; }
+#mix-editor .mix-station { display: flex; align-items: center; gap: 8px; }
+#mix-editor .mix-station:has(label[hidden]) { display: none; }
+#mix-editor .mix-station label { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#mix-editor select.mix-weight {
+    flex: none;
+    width: 72px;
+    margin-right: 5px;
+    padding: 4px 10px;
+    min-height: 32px;
+    font-size: 13px;
+    font-weight: 600;
+}
+#mix-editor .mix-weight:has(option:checked:not([value="1"])) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+}
+#mix-editor .mix-weight::picker(select) { min-width: 80px; }
 #mix-editor label { display: flex; gap: 12px; align-items: center; padding: 8px 2px; cursor: pointer; }
 #mix-editor input[type="checkbox"] { accent-color: var(--accent); flex: none; width: 17px; height: 17px; }
 
@@ -4960,6 +4979,7 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
         padding-block: 8px;
         & h2 { margin-bottom: 5px; }
         & p { margin: 4px 0; font-size: 13px; line-height: 1.35; }
+        & p[role="status"] { font-size: 12px; }
         & :is(select, div > button, input[type="text"], #mix-filter) { min-height: 32px; padding-block: 5px; }
         & .mix-presets { margin-bottom: 6px; }
         & #mix-filter { margin-top: 6px; }

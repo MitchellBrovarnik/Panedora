@@ -1698,15 +1698,25 @@ app.whenReady().then(async () => {
         await run("archive.configure('30')");
         await run('editLocalMix(true)');
         assert.equal(await run("document.querySelector('#mix-recent').closest('label').querySelector('small').textContent"), 'Uses saved History');
-        await run(`document.querySelector('.mix-smart').open = true;
+        await run(`(() => {
+            document.querySelector('.mix-smart').open = true;
             for (const key of ['recent', 'unrated', 'preload']) document.getElementById('mix-' + key).click();
             document.querySelector('.mix-options input[value="fixture-station"]').click();
             document.querySelector('.mix-options input[value="removable-station"]').click();
+            const style = document.getElementById('mix-distribution');
+            style.value = 'weighted';
+            style.dispatchEvent(new Event('change'));
+            const turns = document.querySelector('.mix-station:has(input[value="fixture-station"]) select');
+            turns.value = '2';
+            turns.dispatchEvent(new Event('change'));
             document.querySelector('.mix-presets input').value = 'Smart mix';
             document.querySelector('.mix-presets input').dispatchEvent(new Event('input'));
-            document.getElementById('mix-play').click()`);
+            document.getElementById('mix-play').click();
+        })()`);
         await waitFor(() => run("AppState.playerState.trackToken === 'smart-first' && document.querySelector('audio').currentTime > 0"), 'first unthumbed track');
         const original = await run('AppState.playerState.stationId');
+        assert.equal(original, 'fixture-station', '2:1 opens on the station with two turns');
+        const progress = () => run("window.api.content.getMix().then(m => m.presets.find(p => p.name === 'Smart mix').progress)");
         const before = fragments().length;
         const started = starts().length;
         await waitFor(() => run('preparedMixAudio?.audio.readyState >= 2'), 'early paused audio preloaded');
@@ -1753,6 +1763,7 @@ app.whenReady().then(async () => {
         assert.equal(await run("document.querySelector('audio') === window.refreshedAudio && window.visualizer.source.mediaElement === window.refreshedAudio"), true);
         assert.equal(starts().length, started + 2);
         assert.equal(fragments().length, before + 3, 'no foreground playlist needed');
+        assert.deepEqual(await progress(), { completed: 2, total: 3, stationId: original });
         await run('delete window.agingAudio; delete window.refreshedAudio');
 
         // End the session and discard the in-memory list. A new token and title
@@ -1763,6 +1774,8 @@ app.whenReady().then(async () => {
         stressTracks = [{ ...sample(701, 0, 'returning'), songTitle: 'Renamed song' }, sample(705, 0, 'fresh')];
         await run('window.api.content.playShuffle()');
         await waitFor(() => run("AppState.playerState.trackToken === 'fresh'"), 'saved play avoided after signing back in');
+        assert.equal(await run('AppState.playerState.stationId'), original);
+        assert.deepEqual(await progress(), { completed: 2, total: 3, stationId: original });
         await run("archive.configure('off')");
         await run('window.api.content.playShuffle()');
         await waitFor(() => run("AppState.playerState.trackToken === 'returning'"), 'turning off History drops the saved play');
@@ -1773,7 +1786,7 @@ app.whenReady().then(async () => {
         // so the following collection refresh checks start in the same state.
         await run('window.api.content.playShuffle()');
         assert.equal(await run('AppState.playerState.stationId'), 'fixture-shuffle');
-        console.log('Smarter Shuffle passed: saved History across sign-in, session-only fallback, rating preferences and preloaded audio handoff.');
+        console.log('Weighted Shuffle passed two natural handoffs and restored progress across sign-in. History and rating checks passed.');
     }
 
     await run("window.api.content.playItem({type:'station', id:'fixture-station'})");

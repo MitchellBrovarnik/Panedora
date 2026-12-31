@@ -338,6 +338,7 @@
         padding-block: 8px;
         & h2 { margin-bottom: 5px; }
         & p { margin: 4px 0; font-size: 13px; line-height: 1.35; }
+        & p[role="status"] { font-size: 12px; }
         & :is(select, div > button, input[type="text"], #mix-filter) { min-height: 32px; padding-block: 5px; }
         & .mix-presets { margin-bottom: 6px; }
         & #mix-filter { margin-top: 6px; }

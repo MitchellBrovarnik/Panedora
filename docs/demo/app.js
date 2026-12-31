@@ -1678,6 +1678,12 @@ async function editLocalMix(fresh = false) {
               <option value="">My Station</option>
             </select>
           </label>
+          <label id="mix-distribution-field" hidden>Shuffle style
+            <select id="mix-distribution" aria-label="Shuffle style" aria-describedby="mix-source-description">
+              <option value="even">Even</option>
+              <option value="weighted">Weighted</option>
+            </select>
+          </label>
         </div>
         <p class="mix-explanation"><span id="mix-source-description"></span>
           <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> for now.</span></p>
@@ -1721,7 +1727,8 @@ async function editLocalMix(fresh = false) {
     const description = find('#mix-source-description');
     const sourceDescriptions = {
         pandora: 'Plays the sample stations in this demo.',
-        custom: 'One song per station each round. Reset or reload to clear your sample mixes.'
+        custom: 'One song per station each round. Reset or reload to clear your sample mixes.',
+        weighted: 'Choose how often each station plays per round. 3× gives it three turns.'
     };
     const tune = find('#mix-tune');
     const modeHelp = find('#mix-mode-help');
@@ -1770,6 +1777,43 @@ async function editLocalMix(fresh = false) {
     smart.onchange = () => { describeSmart(); updateActions(); };
     const boxes = [];
     const list = find('.mix-options');
+    const distribution = find('#mix-distribution');
+    const weighted = () => distribution.value === 'weighted';
+    // Keep the draft separate from the saved preset, even across filter and selection changes.
+    let weights;
+    const turns = id => weights.get(id) ?? 1;
+    function selectDistribution(preset) {
+        distribution.value = preset?.weights && !smart.hidden ? 'weighted' : 'even';
+        weights = new Map(Object.entries(preset?.weights || {}));
+    }
+    function sameDistribution(item) {
+        return !!item.weights === weighted() &&
+            (!weighted() || item.ids.every(id => (item.weights[id] ?? 1) === turns(id)));
+    }
+    function updateWeights() {
+        const enabled = weighted();
+        for (const box of boxes) {
+            const label = box.parentElement;
+            let field = label.nextElementSibling;
+            if (!enabled || !box.checked) {
+                field?.remove();
+                continue;
+            }
+            if (!field) {
+                field = document.createElement('select');
+                field.className = 'mix-weight';
+                field.setAttribute('aria-label', 'Turns per round for ' + label.textContent);
+                for (const n of [1, 2, 3]) field.add(new Option(n + '×', String(n)));
+                field.onchange = () => {
+                    if (field.value === '1') weights.delete(box.value);
+                    else weights.set(box.value, Number(field.value));
+                    updateActions();
+                };
+                label.after(field);
+            }
+            field.value = turns(box.value);
+        }
+    }
     for (const station of AppState.stations.filter(s => !isShuffleCollectionStation(s) && s.canShuffleStation !== false)
         .sort((a,b) => a.name.localeCompare(b.name))) {
         const label = document.createElement('label');
@@ -1783,8 +1827,11 @@ async function editLocalMix(fresh = false) {
             const image = window.RadioHome.image(station.image, true);
             label.append(image);
         }
+        const row = document.createElement('div');
+        row.className = 'mix-station';
         label.append(station.name);
-        list.append(label);
+        row.append(label);
+        list.append(row);
     }
     const empty = document.createElement('span');
     empty.textContent = boxes.length ? 'No matching stations.' : 'No stations available for Shuffle.';
@@ -1823,7 +1870,8 @@ async function editLocalMix(fresh = false) {
             meter.value = progress.completed;
         }
         find('#mix-round-count').textContent = reset ? 'Restart on save' :
-            progress ? progress.completed + ' of ' + progress.total + ' completed' : remember.checked ? 'New round' : 'Off';
+            progress ? progress.completed + ' of ' + progress.total + (weighted() ? ' turns completed' : ' completed') :
+                remember.checked ? 'New round' : 'Off';
         keep.hidden = !confirming;
         restart.hidden = !progress || !remember.checked;
         restart.textContent = reset ? 'Undo restart' : confirming ? 'Confirm restart' : 'Restart round';
@@ -1865,12 +1913,14 @@ async function editLocalMix(fresh = false) {
     const initial = presets.find(item => item.name === picker.value) || settings;
     selectTune(initial.tuneMode);
     selectSmart(initial.smart);
+    selectDistribution(initial);
     selectRound(initial);
     picker.onchange = () => {
         const preset = presets.find(item => item.name === picker.value);
         name.value = preset?.name || '';
         selectTune(preset?.tuneMode);
         selectSmart(preset?.smart);
+        selectDistribution(preset);
         selectRound(preset);
         for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
         update();
@@ -1905,7 +1955,7 @@ async function editLocalMix(fresh = false) {
         // Hidden members survive edits. Compare the entire mix, regardless of station order.
         const members = new Set(ids);
         for (const id of original?.ids || []) if (!editable.has(id)) members.add(id);
-        const matches = item => (item.tuneMode || '') === tune.value &&
+        const matches = item => (item.tuneMode || '') === tune.value && sameDistribution(item) &&
             (round.hidden || (item.rememberProgress !== false) === remember.checked) &&
             Object.entries(choices).every(([key, box]) => !!item.smart?.[key] === box.checked) &&
             item.ids.length === members.size && item.ids.every(id => members.has(id));
@@ -1928,6 +1978,10 @@ async function editLocalMix(fresh = false) {
         if (issue) status.textContent = issue;
         else {
             let prefix = custom ? ids.length + ' selected · ' : '';
+            if (custom && weighted()) {
+                const total = ids.reduce((sum, id) => sum + turns(id), 0);
+                prefix += total + (total === 1 ? ' turn' : ' turns') + ' per round · ';
+            }
             if (removedPresets.length) {
                 const count = removedPresets.length === 1 ? '1 mix' : removedPresets.length + ' mixes';
                 const next = custom ? '“' + title + '”' : 'Sample Shuffle';
@@ -1955,6 +2009,8 @@ async function editLocalMix(fresh = false) {
                 if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
                     Object.entries(choices).some(([key, box]) => key !== 'preload' && box.checked !== !!playing.smart?.[key])) {
                     hint += ' Station and song preference edits apply next time you start Shuffle.';
+                } else if (!sameDistribution(playing)) {
+                    hint += ' Weights apply next time you start Shuffle.';
                 }
             }
             status.textContent = (prefix + hint).trim();
@@ -1965,8 +2021,10 @@ async function editLocalMix(fresh = false) {
     function update() {
         pendingImport = null;
         const custom = select.value === 'custom';
-        description.textContent = sourceDescriptions[select.value];
+        description.textContent = sourceDescriptions[custom && weighted() ? 'weighted' : select.value];
         find('#mix-tune-field').hidden = !custom;
+        find('#mix-distribution-field').hidden = !custom || smart.hidden;
+        updateWeights();
         modeHelp.hidden = !custom;
         find('section').hidden = !custom;
         name.required = custom;
@@ -1977,6 +2035,7 @@ async function editLocalMix(fresh = false) {
     }
     name.oninput = updateActions;
     select.onchange = update;
+    distribution.onchange = () => { showRound(); update(); };
     for (const box of boxes) box.onchange = update;
     update();
     for (const id of ['#mix-all','#mix-none']) find(id).onclick = () => {
@@ -2018,7 +2077,11 @@ async function editLocalMix(fresh = false) {
         // A station can return to the collection while the editor is open.
         const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
         const options = select.value === 'custom' ? smartOptions() : {};
+        // Unavailable members are retained by the main process and keep their weights.
+        const selected = new Set(ids);
+        const keepWeight = ([id]) => selected.has(id) || !editable.has(id);
         if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds,
+            ...(weighted() ? { weights: Object.fromEntries([...weights].filter(keepWeight)) } : {}),
             ...(!round.hidden && !remember.checked ? { rememberProgress: false } : {}),
             ...(restartChoice === 'reset' ? { resetRound: true } : {}) });
         const draft = { mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset, renamedFrom,
@@ -6691,7 +6754,10 @@ window.RadioHome = (() => {
         if (!state.isShuffle) return false;
         if (settings.mode === 'pandora') return !state.shuffleMix;
         const mix = state.shuffleMix;
-        return !!mix && (mix.name === undefined || mix.name === settings.activePreset) &&
+        const weights = settings.presets?.find(item => item.name === settings.activePreset)?.weights;
+        return !!mix && !!weights === !!mix.weights &&
+            (!weights || settings.ids.every(id => weights[id] === mix.weights[id])) &&
+            (mix.name === undefined || mix.name === settings.activePreset) &&
             (mix.tuneMode ?? null) === (settings.tuneMode ?? null) &&
             ['avoidRecent', 'preferUnrated', 'preload'].every(key => !!mix.smart?.[key] === !!settings.smart?.[key]) &&
             mix.all === (settings.mode === 'all') && JSON.stringify(mix.ids) === JSON.stringify(settings.ids);
