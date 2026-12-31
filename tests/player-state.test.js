@@ -8185,6 +8185,21 @@ async function libraryPlayer(t) {
     return { s, sync, invoke, ids };
 }
 
+test('only the active desktop session can submit collection edits and Plus never sends a write', async t => {
+    const { s, sync, invoke } = await libraryPlayer(t);
+    const session = s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data.historySession;
+    const action = 'LIBRARY:SET_COLLECTED';
+    const item = { id: 'TR:7', collected: true };
+    const edit = t.mock.method(sync, 'setCollected');
+    const request = t.mock.method(s.api, 'request');
+    assert.equal((await s.handlers.get(action)({ sender: {} }, session, item)).success, false);
+    assert.equal((await invoke(action, session + 1, item)).success, false);
+    assert.equal(edit.mock.callCount(), 0);
+    assert.equal((await invoke(action, session, item)).success, false);
+    assert.deepEqual([...edit.mock.calls[0].arguments], ['TR:7', true]);
+    assert.equal(request.mock.callCount(), 0);
+});
+
 test('library receives only confirmed thumbs on the originating station and rejects stale sync requests', async t => {
     const { s, sync, invoke } = await libraryPlayer(t);
     const { historySession } = s.messages.findLast(m => m.name === 'UI:LOGIN_STATUS').data;

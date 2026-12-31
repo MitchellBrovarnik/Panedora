@@ -2652,6 +2652,13 @@ ipcMain.handle('LIBRARY:SYNC', (event, session) => isAppRenderer(event) && !play
 ipcMain.handle('LIBRARY:CANCEL', (event, session) => isAppRenderer(event) && !playbackBlocked() &&
     session === accountRevision && !!library?.cancel());
 
+ipcMain.handle('LIBRARY:SET_COLLECTED', (event, session, item) => {
+    if (!isAppRenderer(event) || playbackBlocked() || session !== accountRevision || !library) {
+        return { success: false, error: 'Reopen the library and try again.' };
+    }
+    return library.setCollected(item?.id, item?.collected);
+});
+
 ipcMain.handle('LIBRARY:REMOVE_RATING', async (event, session, rating) => {
     const { stationId, recordingId, positive } = rating || {};
     if (!isAppRenderer(event) || playbackBlocked() || session !== accountRevision || !library ||

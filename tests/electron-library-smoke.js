@@ -24,6 +24,13 @@ app.whenReady().then(async () => {
     let feedback = 0, saved = 0;
     const deletes = [];
     const replies = { AR: 'Test Artist', AL: 'Test Album', TR: 'Collected Song', PL: 'Saved Playlist' };
+    const extras = {
+        'AL:20': { name: 'A new album', trackCount: 2, artistName: 'New Artist' },
+        'AR:20': { name: 'New Artist' },
+        'TR:20': { name: 'First track', albumId: 'AL:20' }, 'TR:21': { name: 'Second track', albumId: 'AL:20' },
+        'TR:1': { name: 'Liked Song' }
+    };
+    const edits = [], added = new Set();
     session.defaultSession.protocol.handle('https', async request => {
         const route = new URL(request.url).pathname;
         const body = request.method === 'POST' ? JSON.parse(await request.text()) : {};
@@ -33,13 +40,27 @@ app.whenReady().then(async () => {
                 return json({ authToken: 'fixture', listenerId: '100', config: { branding: 'PandoraPremium', flags: ['onDemand'] } });
             case '/api/v1/station/getStations':
                 return json({ totalStations: 1, stations: [{ stationId: '123', name: 'Test Radio' }] });
+            case '/api/v3/sod/search':
+                return json({ results: ['TR:1', 'AL:20'], annotations: extras });
+            case '/api/v6/collections/addItem':
+            case '/api/v6/collections/removeItem': {
+                const add = route.endsWith('/addItem');
+                const id = body.request.pandoraId;
+                edits.push([add, id]);
+                if (edits.length === 1) return json({ errorString: 'NO_ENTITLEMENTS' });
+                const ids = id === 'AL:20' ? [id, 'TR:20', 'TR:21', 'AR:20'] : [id];
+                for (const value of ids) add ? added.add(value) : added.delete(value);
+                return json({ [add ? 'added' : 'removed']: ids.map(pandoraId => ({ pandoraId })) });
+            }
             case '/api/v6/collections/getSortedByTypes':
             case '/api/v6/collections/getSortedPlaylists': {
                 saved++;
                 const type = body.request.typePrefixes?.[0] || 'PL';
                 const id = type + ':10';
-                return json({ totalCount: 1, items: [{ pandoraId: id, addedTime: 1700000000 }],
-                    annotations: { [id]: { name: replies[type], artistName: 'Test Artist', totalTracks: 6 } } });
+                const items = [...added].filter(key => key.startsWith(type + ':')).map(pandoraId => ({ pandoraId }));
+                items.push({ pandoraId: id, addedTime: 1700000000 });
+                return json({ totalCount: items.length, items,
+                    annotations: { ...extras, [id]: { name: replies[type], artistName: 'Test Artist', totalTracks: 6 } } });
             }
             case '/api/v1/station/getStationFeedback':
                 feedback++;
@@ -131,8 +152,41 @@ app.whenReady().then(async () => {
     assert.equal(deletes.length, 3);
     assert.deepEqual(deletes[2], { feedbackId: 'fixture-like' });
     assert.doesNotMatch(await contents(), /Liked Song/);
+    await run("renderPage('search'); AppState.searchQuery='Test'; window.api.content.search('Test')");
+    const bookmark = id => `document.querySelector('[data-collection-id="${id}"]')`;
+    const click = id => run(bookmark(id) + '.click()');
+    const checked = (id, pressed) => run(`((btn) => !!btn && !btn.disabled &&
+        btn.getAttribute('aria-pressed') === '${pressed}')(${bookmark(id)})`);
+    await until(() => checked('TR:1', false), 'Search collection controls');
+    await click('TR:1');
+    await until(() => edits.length === 1 && checked('TR:1', false), 'rejected collect');
+    await click('TR:1');
+    await until(() => checked('TR:1', true), 'collect song');
+    await click('AL:20');
+    await until(() => checked('AL:20', true), 'collect album');
+    await run("renderPage('library')");
+    await tab('artists');
+    assert.match(await contents(), /New Artist/);
+    await tab('songs');
+    assert.match(await contents(), /First track/);
+    await click('TR:1');
+    await run("document.querySelector('.lv-collection-dialog .stream-dialog-primary').click()");
+    await until(() => run('!' + bookmark('TR:1')), 'remove saved song');
+    await tab('albums');
+    await until(() => checked('AL:20', true), 'album in Library');
+    await click('AL:20');
+    await run("document.querySelector('.lv-collection-dialog .stream-dialog-primary').click()");
+    await until(() => run('!' + bookmark('AL:20')), 'remove saved album');
+    await tab('songs');
+    assert.doesNotMatch(await contents(), /First track|Second track|Liked Song/);
+    assert.match(await contents(), /Collected Song/);
+    assert.deepEqual(edits, [[true, 'TR:1'], [true, 'TR:1'], [true, 'AL:20'], [false, 'TR:1'], [false, 'AL:20']]);
+    assert.equal(added.size, 0);
+    assert.equal(saved, 16, 'only songs, albums and artists are refreshed after confirmed writes');
+    assert.equal(deletes.length, 3);
+    assert.ok(!await run('AppState.playerState.trackToken'));
     await run("renderPage('settings'); document.getElementById('library-sync').click()");
-    await until(() => saved > 4, 'manual sync');
+    await until(() => saved > 16, 'manual sync');
     await run("document.getElementById('library-sync').click()");
     await until(() => run("document.getElementById('library-sync-status').textContent.includes('cancelled')"), 'cancellation');
     assert.equal(feedback, 5, 'each removal resolves only its own station and sign');

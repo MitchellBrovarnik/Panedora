@@ -3844,7 +3844,8 @@ body.mini-mode #mini-player-btn:hover {
 }
 
 /* A catalog selection has no station to rate or tune. */
-body.catalog-playing .np-feedback-row,
+body.catalog-playing .np-feedback-row:not(:has(.lv-collect)),
+body.catalog-playing .np-feedback-btn,
 body.catalog-playing .classic-thumbs,
 body.catalog-playing #mini-thumbs,
 .history-thumbs[hidden] { display: none; }
@@ -3859,6 +3860,19 @@ body.catalog-playing #mini-thumbs,
 }
 .catalog-radio:hover, .catalog-radio:focus-visible { color: var(--text-1); border-color: currentColor; }
 .track-row:has(.catalog-radio) { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
+.track-row:has(.lv-collect) { grid-auto-flow: column; }
+#search-albums .card-content:has(.lv-collect) { padding-right: 36px; }
+#search-albums .lv-collect { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
+.np-feedback-row .lv-collect { width: 40px; height: 40px; }
+.np-feedback-row .lv-collect svg { width: 22px; height: 22px; }
+/* Keep the bookmark and thumbs in view in short Classic windows. */
+@media (max-height: 740px) {
+    body:not([data-stage]) .now-playing-page:not(.radio-player) .np-left:has(.lv-collect) {
+        .np-artwork { width: clamp(150px, 100vh - 414px, 280px); height: auto; aspect-ratio: 1; margin-bottom: 10px; }
+        .np-track-info { margin-bottom: 0; }
+        .np-feedback-row { margin-top: 4px; }
+    }
+}
 .catalog-artist-heading { display: flex; align-items: center; gap: 16px; margin: 12px 0 22px; }
 
 .nav-item[hidden], #archive-more[hidden] { display:none; }

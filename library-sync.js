@@ -1,7 +1,7 @@
 // One instance per signed-in desktop session. Only the main process can
 // choose an account, contact Pandora, or commit imported records to disk.
 const { LibraryStore } = require('./library-store');
-const { readLibrary, lookupFeedback } = require('./library-reader');
+const { readLibrary, lookupFeedback, changeCollection } = require('./library-reader');
 
 const errors = {
     'rate limited': 'Pandora asked us to wait. Try syncing later.',
@@ -113,6 +113,38 @@ class LibrarySync {
         this.send(true);
     }
 
+    async setCollected(id, collected) {
+        const failed = { success: false, error: 'Could not confirm the change on Pandora. Sync your library and try again.' };
+        const isCurrent = () => !this.closed && !this.status.loading && !this.status.unavailable &&
+            this.premium === true && this.api.isAuthenticated() && this.api.hasPremiumAccess();
+        if (!isCurrent() || typeof id !== 'string' || typeof collected !== 'boolean' ||
+            (!collected && !this.store.hasCollected(id))) return failed;
+        if (this.collectionEdit) return { success: false, error: 'Another collection change is still in progress.' };
+        this.collectionEdit = new AbortController();
+        try {
+            const result = await changeCollection(this.api, { id, collected, listenerId: this.listenerId,
+                signal: this.collectionEdit.signal, isCurrent });
+            if (!isCurrent()) return failed;
+            if (result.reason) return { success: false, error: errors[result.reason] || failed.error };
+            if (!this.store.applyCollectionChange(result, collected)) return failed;
+            this.send(true);
+            const saved = await this.store.flush().catch(() => false);
+            if (!isCurrent()) return failed;
+            if (!saved || this.status.error === saveWarning) {
+                this.status = { ...this.status, error: saved ? null : saveWarning };
+                this.send();
+            }
+            if (!saved) return { success: true, warning: 'Updated on Pandora. ' + saveWarning };
+            if (Object.keys(result.lists).length < 3) return { success: true,
+                warning: 'Updated on Pandora. Sync your library to refresh the remaining details.' };
+            return { success: true };
+        } catch {
+            return failed;
+        } finally {
+            this.collectionEdit = null;
+        }
+    }
+
     // Only the station, recording and sign come from the UI. Resolve the
     // current deletion ID on Pandora, never from a renderer or disk snapshot.
     // The player commits successful edits through rate(), just like History.
@@ -168,6 +200,7 @@ class LibrarySync {
     close() {
         this.closed = true;
         this.removal?.abort();
+        this.collectionEdit?.abort();
         this.cancel();
         return this.store.close();
     }

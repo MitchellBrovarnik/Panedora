@@ -4,8 +4,13 @@ window.DesktopLibrary = (() => {
     let session, view, root, settingsRequest = 0;
     let library = {}, status = {}, tab = 'stations', mixes = [];
     let selectingMix = null;
+    const collected = new Map();
+    let editing, confirmation;
 
     function login(login) {
+        confirmation?.close();
+        editing = null;
+        collected.clear();
         session = login.isLoggedIn ? login.historySession : undefined;
         settingsRequest++;
         selectingMix = null;
@@ -20,10 +25,133 @@ window.DesktopLibrary = (() => {
 
     function receive(update) {
         if (session == null || update.session !== session) return;
-        if (update.library) library = update.library;
+        const refreshControls = update.library || status.loading !== update.status.loading ||
+            status.unavailable !== update.status.unavailable;
+        if (update.library) {
+            library = update.library;
+            collected.clear();
+            for (const song of library.songs || []) collected.set(song.id, true);
+            for (const album of library.albums || []) collected.set(album.id, album.partial ? 'mixed' : true);
+        }
         status = update.status;
         refreshSettings();
         refresh();
+        if (refreshControls) refreshCollectionButtons();
+    }
+
+    // The artist browser, Search, player and Library can show the same item.
+    // Only a snapshot from main changes the saved state, never a click.
+    function updateCollectionButton(button) {
+        const id = button.dataset.collectionId;
+        const saved = collected.get(id);
+        const kind = id.startsWith('AL:') ? 'album' : 'song';
+        const label = saved === 'mixed' ? 'Manage partially collected album' :
+            saved ? 'Remove ' + kind + ' from collection' : 'Collect ' + kind;
+        button.disabled = !!editing || !!status.loading || !!status.unavailable || !AppState.premium || session == null;
+        button.title = editing === id ? 'Updating Pandora…' : status.loading ? 'Loading collection…' :
+            status.unavailable ? 'Collection unavailable' : label;
+        button.setAttribute('aria-label', label);
+        button.setAttribute('aria-pressed', saved || false);
+        button.setAttribute('aria-busy', editing === id);
+        if (saved) button.setAttribute('aria-haspopup', 'dialog');
+        else button.removeAttribute('aria-haspopup');
+    }
+
+    function refreshCollectionButtons() {
+        for (const button of document.querySelectorAll('.lv-collect')) updateCollectionButton(button);
+    }
+
+    async function editCollection(id, save) {
+        if (editing || session == null || !AppState.premium || status.unavailable || status.loading) return;
+        const current = session;
+        editing = id;
+        refreshCollectionButtons();
+        let result;
+        try {
+            result = await window.api.library.setCollected(current, { id, collected: save });
+        } catch {
+            // Never display a raw IPC or service error.
+        }
+        if (current !== session) return;
+        editing = null;
+        refreshCollectionButtons();
+        if (!result?.success) return showErrorToast(result?.error || 'Could not update your Pandora collection. Try again.');
+        if (result.warning) return showErrorToast(result.warning);
+        const kind = id.startsWith('AL:') ? 'Album' : 'Song';
+        showMixToast(kind + (save ? ' added to your Pandora collection.' : ' removed from your Pandora collection.'));
+    }
+
+    function confirmCollection(item, saved) {
+        const current = session;
+        const album = item.id.startsWith('AL:');
+        const partial = saved === 'mixed';
+        const dialog = document.createElement('dialog');
+        confirmation = dialog;
+        dialog.className = 'stream-dialog lv-collection-dialog';
+        dialog.setAttribute('aria-labelledby', 'lv-collection-title');
+        dialog.setAttribute('aria-describedby', 'lv-collection-copy');
+        dialog.innerHTML = `
+            <h2 id="lv-collection-title"></h2>
+            <div class="stream-dialog-copy" id="lv-collection-copy"><p><strong></strong></p><p></p></div>
+            <div class="stream-dialog-actions">
+                <button type="button" class="stream-dialog-secondary">Cancel</button>
+                <button type="button" class="stream-dialog-primary">Remove</button>
+            </div>`;
+        dialog.querySelector('h2').textContent = partial ? 'Partially collected album' :
+            album ? 'Remove album from collection?' : 'Remove song from collection?';
+        dialog.querySelector('strong').textContent = [item.name || item.title || 'Untitled', item.artist].filter(Boolean).join(' · ');
+        dialog.querySelector('p:last-child').textContent = partial ?
+            'You can collect the full album or remove its collected songs from Pandora and Panedora.' :
+            album ? 'This removes the album from Pandora and Panedora. Collected songs on this album may also be removed.' :
+                'This removes the song from Pandora and Panedora. Your station ratings stay the same.';
+        function submit(save) {
+            if (dialog !== confirmation || !dialog.open || current !== session) return;
+            dialog.close();
+            if (saved !== collected.get(item.id)) return showErrorToast('Your collection changed. Check the updated item.');
+            void editCollection(item.id, save);
+        }
+        const cancel = dialog.querySelector('.stream-dialog-secondary');
+        const remove = dialog.querySelector('.stream-dialog-primary');
+        cancel.onclick = () => dialog.close();
+        remove.onclick = () => submit(false);
+        if (partial) {
+            remove.textContent = 'Remove collected songs';
+            remove.className = 'stream-dialog-secondary';
+            const add = document.createElement('button');
+            add.type = 'button';
+            add.className = 'stream-dialog-primary';
+            add.textContent = 'Collect full album';
+            add.onclick = () => submit(true);
+            remove.after(add);
+        }
+        dialog.onclose = () => {
+            if (confirmation === dialog) confirmation = null;
+            dialog.remove();
+        };
+        document.body.append(dialog);
+        dialog.showModal();
+        cancel.focus();
+    }
+
+    function collectionButton(item) {
+        if (!AppState.premium || session == null || !window.api.library?.setCollected ||
+            typeof item?.id !== 'string' || !/^(TR|AL):\d{1,20}$/.test(item.id)) return null;
+        const current = session;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'lv-collect';
+        button.dataset.collectionId = item.id;
+        button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-5-7 5Z"/></svg>';
+        button.onclick = event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (button.disabled || !button.isConnected || confirmation || current !== session) return;
+            const saved = collected.get(item.id);
+            if (saved) confirmCollection(item, saved);
+            else void editCollection(item.id, true);
+        };
+        updateCollectionButton(button);
+        return button;
     }
 
     function refreshSettings() {
@@ -158,6 +286,7 @@ window.DesktopLibrary = (() => {
             AppState.libraryFilter = saved.filter;
             DOM.pageContent.replaceChildren(content);
             renderLibraryPage();
+            refreshCollectionButtons();
             const artists = root.querySelector('.lv-artists');
             if (artists && saved.offset) artists.scrollTop = saved.offset;
             if (tab === 'mixes') void refreshMixes();
@@ -172,7 +301,7 @@ window.DesktopLibrary = (() => {
         if (tab !== 'stations') AppState.libraryFilter = '';
         tab = 'stations';
         view = window.PanedoraLibrary.mount(root, {
-            selectTab, playMix,
+            selectTab, playMix, collectionButton,
             removeRating: rating => window.api.library.removeRating(session, rating),
             clearFilter() {
                 AppState.libraryFilter = '';
@@ -212,5 +341,5 @@ window.DesktopLibrary = (() => {
         return stations;
     }
 
-    return { login, receive, mount, render, remember, bindSettings, refreshMixes };
+    return { login, receive, mount, render, remember, bindSettings, refreshMixes, collectionButton, refreshCollectionButtons };
 })();

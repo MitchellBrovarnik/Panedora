@@ -8,7 +8,9 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 
 // Exercise the renderer and mix editor together with the desktop adapter.
 function setup(t) {
-    const { window } = new JSDOM('<div id="search-container"></div><div id="main-scroll"><div id="page-content"></div></div>', { runScripts: 'outside-only' });
+    const { window } = new JSDOM(`<div id="search-container"></div><div id="main-scroll"><div id="page-content"></div></div>
+        <span id="now-playing-title"></span><span id="now-playing-artist"></span>`,
+        { runScripts: 'outside-only', pretendToBeVisual: true });
     t.after(() => window.close());
     window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     window.HTMLDialogElement.prototype.close = function () {
@@ -30,7 +32,7 @@ function setup(t) {
     const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
     window.eval(['components.js', 'library-view.js', 'library-desktop.js', 'renderer.js'].map(read).join('\n') + `
         document.removeEventListener('DOMContentLoaded', init);
-        window.ui = { AppState, renderLibraryPage, renderPage };
+        window.ui = { AppState, renderLibraryPage, renderPage, updatePlayerUI };
     `);
     const { AppState, renderLibraryPage } = window.ui;
     AppState.isLoggedIn = true;
@@ -49,7 +51,7 @@ function setup(t) {
         renderLibraryPage();
     }
     renderLibraryPage();
-    return { find, change, filter, starts, content, publish, ...window.ui };
+    return { window, find, change, filter, starts, content, publish, ...window.ui };
 }
 
 test('a rating search survives sync but never hides station cards on a return to Library', t => {
@@ -305,4 +307,249 @@ test('sidebar navigation preserves the artist catalog and its Back destination u
     assert.equal(find('#library-tab-stations').getAttribute('aria-selected'), 'true');
     assert.equal(find('#library-filter').value, '');
     assert.doesNotMatch(find('#page-content').textContent, /Second Artist/);
+});
+
+test('collecting from Search never plays the album or starts radio, including a pending button icon', async t => {
+    const { window, AppState, find, publish, content, renderPage } = setup(t);
+    const edits = [], plays = [];
+    const pending = Promise.withResolvers();
+    window.api.library = { setCollected: async (session, change) => {
+        edits.push([session, change.id, change.collected]);
+        return pending.promise;
+    } };
+    content.playItem = async item => { plays.push(item.type); };
+    AppState.premium = true;
+    const song = { type: 'song', id: 'TR:7', title: 'River', artist: 'A' };
+    const album = { type: 'album', id: 'AL:7', name: 'River', artist: 'B' };
+    AppState.searchResults = { onDemand: true, songs: [song], albums: [album] };
+    renderPage('search');
+    const songButton = find('#search-songs .lv-collect');
+    const albumButton = find('#search-albums .lv-collect');
+    assert.equal(songButton.disabled, true);
+    publish({ songs: [], albums: [] });
+    songButton.click();
+    await tick();
+    assert.equal(songButton.disabled, true);
+    songButton.querySelector('svg').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+    assert.deepEqual(edits, [[3, 'TR:7', true]]);
+    assert.deepEqual(plays, []);
+    publish({ songs: [{ ...song, name: song.title }], albums: [] });
+    pending.resolve({ success: true });
+    await tick();
+    assert.equal(songButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(albumButton.getAttribute('aria-pressed'), 'false');
+    albumButton.click();
+    await tick();
+    assert.deepEqual(edits, [[3, 'TR:7', true], [3, 'AL:7', true]]);
+    assert.deepEqual(plays, []);
+    find('#search-songs .catalog-radio').click();
+    find('#search-songs .track-row').click();
+    assert.deepEqual(plays, ['song-radio', 'catalog-track']);
+});
+
+test('Browse artist restores an updated album bookmark and removes the exact release without playing it', async t => {
+    const { window, AppState, content, find, publish, renderPage } = setup(t);
+    const edits = [], plays = [];
+    const artists = [{ id: 'AR:3', name: 'Third' }];
+    const album = { type: 'album', id: 'AL:2', name: 'Signal', artist: 'Third' };
+    const other = { ...album, id: 'AL:3' };
+    content.artist = async () => ({ onDemand: true, albums: [album, other] });
+    content.playItem = async item => { plays.push(item); };
+    window.api.library = { setCollected: async (session, change) => {
+        edits.push([session, change.id, change.collected]);
+        return { success: true };
+    } };
+    AppState.premium = true;
+    publish({ artists, albums: [other] });
+    find('#library-tab-artists').click();
+    find('.lv-banner button').click();
+    await tick();
+    const button = () => find('#search-albums [data-collection-id="AL:2"]');
+    assert.equal(button().getAttribute('aria-pressed'), 'false');
+    renderPage('nowplaying');
+    publish({ artists, albums: [album, other] });
+    find('#np-back-btn').click();
+    assert.equal(button().getAttribute('aria-pressed'), 'true');
+    button().click();
+    assert.equal(edits.length, 0);
+    find('.lv-collection-dialog .stream-dialog-primary').click();
+    await tick();
+    publish({ artists, albums: [other] });
+    assert.deepEqual(edits, [[3, 'AL:2', false]]);
+    assert.deepEqual(plays, []);
+    assert.equal(button().getAttribute('aria-pressed'), 'false');
+    assert.equal(find('#search-albums [data-collection-id="AL:3"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('Now Playing keeps the current collection control through partial updates and drops stale IDs at song changes', t => {
+    const { window, AppState, find, publish, updatePlayerUI, renderPage } = setup(t);
+    window.api.library = { setCollected: async () => ({ success: true }) };
+    AppState.premium = true;
+    publish({ songs: [{ id: 'TR:2', name: 'Two' }] });
+    updatePlayerUI({ trackToken: 'a', catalogId: 'TR:1', track: 'One' });
+    renderPage('nowplaying');
+    const button = () => find('.np-feedback-row .lv-collect');
+    const first = button();
+    assert.equal(first.dataset.collectionId, 'TR:1');
+    assert.equal(first.getAttribute('aria-pressed'), 'false');
+    first.focus();
+    updatePlayerUI({ feedback: 'thumbUp' });
+    assert.equal(window.document.activeElement, first);
+    updatePlayerUI({ trackToken: 'b', catalogId: 'TR:2', track: 'Two', onDemand: true });
+    assert.equal(button().dataset.collectionId, 'TR:2');
+    assert.equal(button().getAttribute('aria-pressed'), 'true');
+    updatePlayerUI({ trackToken: 'c', track: 'No recording ID' });
+    assert.equal(button(), null);
+    AppState.premium = false;
+    updatePlayerUI({ trackToken: 'd', catalogId: 'TR:3', track: 'Three', onDemand: false });
+    assert.equal(button(), null);
+});
+
+test('collection edits stay independent from ratings and playback through in-flight sync and navigation', async t => {
+    const { window, AppState, find, filter, publish, renderPage } = setup(t);
+    AppState.premium = true;
+    const edits = [], pending = Promise.withResolvers();
+    window.api.library = {
+        setCollected: (session, change) => {
+            edits.push([session, change.id, change.collected]);
+            return pending.promise;
+        },
+        removeRating: () => assert.fail('A collection edit must not touch a rating')
+    };
+    const song = { id: 'TR:15', name: 'Clouds', artist: 'Another', stationIds: ['1'] };
+    const snapshot = { liked: [song], disliked: [{ ...song, stationIds: ['2'] }], songs: [] };
+    publish(snapshot);
+    find('#library-tab-liked').click();
+    find('[data-choice="disliked"]').click();
+    filter('Clouds');
+    find('#main-scroll').scrollTop = 132;
+    const button = () => find('.lv-feedback .lv-collect');
+    assert.equal(button().getAttribute('aria-label'), 'Collect song');
+    button().click();
+    publish(snapshot);
+    assert.equal(button().disabled, true);
+    assert.equal(button().getAttribute('aria-pressed'), 'false');
+    button().click();
+    assert.equal(find('.lv-remove').disabled, false);
+    assert.equal(find('.lv-queue').disabled, false);
+    assert.deepEqual(edits, [[3, 'TR:15', true]]);
+    renderPage('search');
+    publish({ ...snapshot, songs: [song] });
+    pending.resolve({ success: true });
+    await tick();
+    renderPage('library');
+    assert.equal(button().disabled, false);
+    assert.equal(button().getAttribute('aria-pressed'), 'true');
+    assert.equal(find('[data-choice="disliked"]').getAttribute('aria-pressed'), 'true');
+    assert.equal(find('#library-filter').value, 'Clouds');
+    assert.equal(find('#main-scroll').scrollTop, 132);
+    find('[data-choice="liked"]').click();
+    assert.equal(button().getAttribute('aria-label'), 'Remove song from collection');
+    find('#library-tab-songs').click();
+    find('.lv-collect').click();
+    assert.match(find('dialog').textContent, /Clouds.*Another.*station ratings/);
+    find('dialog .stream-dialog-secondary').click();
+    assert.equal(edits.length, 1);
+    find('.lv-collect').click();
+    publish({ ...snapshot, songs: [song] });
+    find('dialog .stream-dialog-primary').click();
+    assert.deepEqual(edits, [[3, 'TR:15', true], [3, 'TR:15', false]]);
+    await tick();
+    assert.ok(find('.lv-play'), 'an IPC response alone never removes the saved row');
+    publish(snapshot);
+    assert.equal(find('.lv-play'), null);
+    find('#library-tab-liked').click();
+    assert.equal(button().getAttribute('aria-pressed'), 'false');
+    assert.equal(find('.lv-station').textContent, 'Radio 1');
+    assert.equal(find('[data-choice="disliked"]').textContent, 'Disliked 1');
+});
+
+test('partial album actions target the selected release and require confirmation before removing songs', async t => {
+    const { window, AppState, find, change, publish } = setup(t);
+    const edits = [];
+    AppState.premium = true;
+    window.api.library = { setCollected: async (session, change) => {
+        edits.push([session, change.id, change.collected]);
+        return { success: true };
+    } };
+    const artists = [{ id: 'AR:2', name: 'Twin' }];
+    const partial = { id: 'AL:2', name: '<img src=x>', artist: 'Twin', partial: true };
+    const albums = [{ ...partial, id: 'AL:1', partial: false }, partial];
+    publish({ albums, artists });
+    find('#library-tab-albums').click();
+    change('[aria-label="Choose album"]', partial.id);
+    assert.equal(find('.lv-hero .lv-collect').getAttribute('aria-pressed'), 'mixed');
+    find('.lv-hero .lv-collect').click();
+    assert.equal(find('dialog img'), null);
+    assert.equal(find('dialog strong').textContent, '<img src=x> · Twin');
+    assert.equal(find('dialog .stream-dialog-primary').textContent, 'Collect full album');
+    assert.equal(edits.length, 0);
+    find('dialog .stream-dialog-primary').click();
+    await tick();
+    assert.deepEqual(edits, [[3, 'AL:2', true]]);
+    find('#library-tab-artists').click();
+    find('[data-collection-id="AL:2"]').click();
+    assert.equal(find('dialog button:nth-child(2)').textContent, 'Remove collected songs');
+    find('dialog button:nth-child(2)').click();
+    await tick();
+    assert.deepEqual(edits.at(-1), [3, 'AL:2', false]);
+    publish({ artists, albums: albums.slice(0, 1) });
+    find('[data-collection-id="AL:1"]').click();
+    assert.match(find('dialog').textContent, /Collected songs on this album may also be removed/);
+    find('dialog .stream-dialog-primary').click();
+    await tick();
+    assert.deepEqual(edits.at(-1), [3, 'AL:1', false]);
+    assert.equal(find('.lv-banner h2').textContent, 'Twin');
+});
+
+test('stale confirmations, failures, unavailable data and account changes do not alter saved music', async t => {
+    const { window, AppState, find, publish } = setup(t);
+    const edits = [], pending = Promise.withResolvers();
+    AppState.premium = true;
+    const song = { id: 'TR:10', name: 'Morning', stationIds: ['1'] };
+    const adapter = window.DesktopLibrary;
+    window.api.library = { setCollected: async (session, change) => {
+        edits.push([session, change.id, change.collected]);
+        if (edits.length === 1) throw new Error('internal service detail');
+        return pending.promise;
+    } };
+    for (const id of ['AR:1', 'PL:1', 'TR:bad', 'TR:2:3', 'AL:-1', '', null]) {
+        assert.equal(adapter.collectionButton({ id }), null);
+    }
+    publish({ liked: [song], songs: [song] });
+    find('#library-tab-liked').click();
+    find('.lv-collect').click();
+    publish({ liked: [song] });
+    find('dialog .stream-dialog-primary').click();
+    assert.equal(edits.length, 0);
+    assert.match(find('.error-toast').textContent, /changed/);
+    find('.error-toast').remove();
+    adapter.receive({ session: 3, status: { unavailable: true } });
+    assert.equal(find('.lv-collect').disabled, true);
+    publish({ liked: [song] });
+    find('.lv-collect').click();
+    await tick();
+    assert.doesNotMatch(find('.error-toast').textContent, /internal service detail/);
+    assert.equal(find('.lv-collect').getAttribute('aria-pressed'), 'false');
+    assert.equal(find('.lv-collect').disabled, false);
+    find('.lv-collect').click();
+    adapter.login({ isLoggedIn: false });
+    adapter.login({ isLoggedIn: true, historySession: 4 });
+    pending.resolve({ success: true });
+    await tick();
+    assert.equal(find('.mix-mode-toast'), null);
+    const entry = adapter.collectionButton(song);
+    window.document.body.append(entry);
+    adapter.receive({ session: 3, status: {}, library: { songs: [song] } });
+    assert.equal(entry.disabled, true);
+    adapter.receive({ session: 4, status: {}, library: { songs: [song] } });
+    entry.click();
+    const submit = find('dialog .stream-dialog-primary');
+    adapter.login({ isLoggedIn: false });
+    submit.click();
+    assert.equal(find('dialog'), null);
+    assert.equal(edits.length, 2);
+    AppState.premium = false;
+    adapter.login({ isLoggedIn: true, historySession: 5 });
+    assert.equal(adapter.collectionButton(song), null);
 });

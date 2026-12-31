@@ -1651,7 +1651,12 @@ function renderCatalogResults(view, library) {
             // Albums inside a Library artist use the same action as the
             // Library album shelf, independent of Search navigation.
             const select = library && item.type === 'album' ? library.openAlbum : activate;
-            row.addEventListener('click', event => select(item, event.target.closest('button')));
+            row.addEventListener('click', event => {
+                // A click on the icon inside a disabled button can bubble
+                // to the row in Chromium while a collection edit is pending.
+                if (event.target.closest('.lv-collect')) return;
+                select(item, event.target.closest('button'));
+            });
             row.addEventListener('keydown', event => {
                 if (event.target === row && (event.key === 'Enter' || event.key === ' ')) {
                     event.preventDefault();
@@ -1662,7 +1667,13 @@ function renderCatalogResults(view, library) {
     };
     if (onDemand) {
         container.querySelectorAll('#search-songs .track-row').forEach((row, index) => {
+            const collect = window.DesktopLibrary?.collectionButton?.(songs[index]);
+            if (collect) row.append(collect);
             window.SongQueue?.addButton(row, songs[index]);
+        });
+        container.querySelectorAll('#search-albums .card-content').forEach((details, index) => {
+            const collect = window.DesktopLibrary?.collectionButton?.(albums[index]);
+            if (collect) details.append(collect);
         });
     }
     bindRows('#search-songs .track-row', songs, (song, button) => play({ ...song,
@@ -4038,6 +4049,18 @@ document.addEventListener('keydown', event => {
     }
 });
 
+function refreshPlayingCollection() {
+    const row = document.querySelector('.np-feedback-row');
+    if (!row || !window.DesktopLibrary?.collectionButton) return;
+    const { trackToken, catalogId, track, artist } = AppState.playerState;
+    const current = row.querySelector('.lv-collect');
+    if (current && trackToken && current.dataset.collectionId === catalogId) return;
+    current?.remove();
+    if (!trackToken || !catalogId) return;
+    const collect = window.DesktopLibrary.collectionButton({ id: catalogId, title: track, artist });
+    if (collect) row.append(collect);
+}
+
 function renderNowPlayingPage() {
     const { track, artist, album, coverArt, time, duration, isPlaying } = AppState.playerState;
 
@@ -4104,6 +4127,7 @@ function renderNowPlayingPage() {
 
     document.getElementById('np-thumbup')?.addEventListener('click', () => handleThumb(true));
     document.getElementById('np-thumbdown')?.addEventListener('click', () => handleThumb(false));
+    refreshPlayingCollection();
     refreshPlaybackSource();
     renderStationModes();
     requestStationModes();
@@ -4771,6 +4795,7 @@ function updatePlayerUI(state) {
     if (changedTrack) {
         AppState.playerState.coverArt = null;
         AppState.playerState.coverArtSources = [];
+        AppState.playerState.catalogId = null;
     }
     AppState.playerState = { ...AppState.playerState, ...state };
     window.SongQueue?.sync(state.queue);
@@ -4790,6 +4815,7 @@ function updatePlayerUI(state) {
     refreshPlaybackSource();
     renderStreamPrompt();
     if (AppState.currentPage === 'nowplaying') {
+        if (changedTrack || state.catalogId !== undefined) refreshPlayingCollection();
         renderStationModes();
         if (AppState.playerState.stationModes?.status === 'idle') requestStationModes();
     }

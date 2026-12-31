@@ -59,6 +59,7 @@ function validated(rows, category) {
             if (typeof row.albumId === 'string' && types.albums.test(row.albumId)) item.albumId = row.albumId;
             if (timestamp(row.addedTime)) item.addedTime = row.addedTime;
             if (Number.isSafeInteger(row.trackCount) && row.trackCount >= 0) item.trackCount = row.trackCount;
+            if (category === 'albums' && typeof row.partial === 'boolean') item.partial = row.partial;
             unique.set(item.id, item);
         } else {
             if (typeof row.positive !== 'boolean') return null;
@@ -81,6 +82,8 @@ class LibraryStore {
         this.lastSync = null;
         this.attempted = false;
         this.edits = new Map();
+        this.refreshed = new Set();
+        this.collectionEdits = new Map();
     }
 
     load() {
@@ -149,10 +152,54 @@ class LibraryStore {
 
     collection(category, items) {
         if (!this.importing || !this.premium || !categories.includes(category)) return false;
+        // An interactive edit already fetched a newer copy during this sync.
+        if (this.refreshed.has(category)) return true;
         const rows = validated(items, category);
         if (!rows) return false;
-        this.saved[category] = rows;
+        const edits = this.collectionEdits.get(category);
+        this.saved[category] = edits ? [...edits.values()].filter(Boolean)
+            .concat(rows.filter(row => !edits.has(row.id))) : rows;
         this.changed();
+        return true;
+    }
+
+    hasCollected(id) {
+        const category = id.startsWith('AL:') ? 'albums' : 'songs';
+        return this.saved[category]?.some(row => row.id === id) === true;
+    }
+
+    applyCollectionChange({ lists, target, confirmed }, adding) {
+        if (this.closed || !this.loaded || this.readFailed || !this.premium) return false;
+        const updates = {};
+        for (const category of ['songs', 'albums', 'artists']) {
+            if (lists[category]) updates[category] = validated(lists[category], category);
+        }
+        if (!updates[target]) {
+            // Never wipe a category on a partial read. Apply just the ID
+            // Pandora acknowledged and retain the rest of the cache.
+            if (!confirmed) return false;
+            const rows = this.saved[target] || [];
+            const prior = rows.find(row => row.id === confirmed.id);
+            const next = rows.filter(row => row.id !== confirmed.id);
+            if (adding) {
+                const [row] = validated([confirmed], target) || [];
+                if (!row) return false;
+                next.unshift({ ...prior, ...row, ...(target === 'albums' ? { partial: false } : {}) });
+            }
+            this.saved[target] = next;
+            // If the first import is still fetching this list, keep the
+            // other rows it discovers and override just the confirmed ID.
+            if (this.importing && !this.refreshed.has(target)) {
+                if (!this.collectionEdits.has(target)) this.collectionEdits.set(target, new Map());
+                this.collectionEdits.get(target).set(confirmed.id, adding ? next[0] : null);
+            }
+        }
+        for (const [category, rows] of Object.entries(updates)) {
+            if (!rows) continue;
+            this.saved[category] = rows;
+            if (this.importing) this.refreshed.add(category);
+        }
+        this.changed(true);
         return true;
     }
 
@@ -215,6 +262,8 @@ class LibraryStore {
         if (!this.importing) return false;
         this.importing = false;
         this.edits.clear();
+        this.refreshed.clear();
+        this.collectionEdits.clear();
         if (complete === true) this.lastSync = Date.now();
         this.changed(true);
         return true;
@@ -271,6 +320,7 @@ class LibraryStore {
             this.saved = {};
             this.stations.clear();
             this.edits.clear();
+            this.collectionEdits.clear();
             if (active.get(this.file) === this) active.delete(this.file);
         });
         return this.closing;

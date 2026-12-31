@@ -425,7 +425,10 @@
                 if (data.premium) {
                     const queue = button('Add ' + name + ' to queue', () => handlers.queueSong(song), 'lv-queue', icon('add'));
                     queue.title = 'Add to queue';
-                    row.append(queue);
+                    const actions = element('div', 'lv-song-actions', queue);
+                    const collect = handlers.collectionButton?.(song);
+                    if (collect) actions.append(collect);
+                    row.append(actions);
                 }
                 if (mode === 'feedback') {
                     const direction = rating;
@@ -513,8 +516,15 @@
             if (songs.length) detail.append(element('section', '', element('h3', '', 'Collected songs'), songList(songs)));
             if (albums.length) {
                 const shelf = element('div', 'lv-shelf');
-                rows(shelf, albums, album => button('Play ' + title(album), () => handlers.openAlbum(album),
-                    'lv-release', art(album), element('span', 'lv-name', title(album))), 12);
+                rows(shelf, albums, album => {
+                    const play = button('Play ' + title(album), () => handlers.openAlbum(album),
+                        'lv-release', art(album), element('span', 'lv-name', title(album)));
+                    const collect = handlers.collectionButton?.(album);
+                    if (!collect) return play;
+                    const card = element('div', 'lv-release-card', play, collect);
+                    card.dataset.id = album.id;
+                    return card;
+                }, 12);
                 detail.append(element('section', '', element('h3', '', 'Collected albums'), shelf));
             }
             if (!songs.length && !albums.length) detail.append(empty('No collected songs or albums', 'Browse this artist to find music on Pandora.'));
@@ -528,9 +538,11 @@
             const songs = (data.library.songs || []).filter(item => item.albumId ? item.albumId === current.id :
                 current.artist && current.name && key(item.artist) === key(current.artist) && key(item.album) === key(current.name));
             const info = [current.artist, current.trackCount != null && count(current.trackCount, 'song'), date(current.addedTime)];
+            const actions = element('div', 'lv-actions', action('Play album', 'play', () => handlers.openAlbum(current), true));
+            const collect = handlers.collectionButton?.(current);
+            if (collect) actions.append(collect);
             const hero = element('div', 'lv-hero', record([current]), element('h2', '', title(current)),
-                element('p', '', info.filter(Boolean).join(' · ')),
-                action('Play album', 'play', () => handlers.openAlbum(current), true));
+                element('p', '', info.filter(Boolean).join(' · ')), actions);
             const detail = element('section', 'lv-details', element('h3', '', 'Collected songs'),
                 songs.length ? songList(songs) : empty('No individual songs collected', 'Play the album to hear all its tracks.'));
             panel.append(element('div', 'lv-split', hero, detail));

@@ -58,8 +58,11 @@ function collected(type, item, { annotations }) {
     const artist = artistId && annotations?.[artistId];
     const trackCount = count(meta.totalTracks ?? item.totalTracks ?? meta.trackCount ?? item.trackCount ??
         (Array.isArray(meta.tracks) ? meta.tracks.length : undefined));
+    const savedCount = count(item.collectedTrackCount ?? meta.collectedTrackCount);
     return {
         id, name: text(item.name, meta.name), image: imageFor(item, meta, album),
+        ...(type === 'AL' && trackCount && savedCount !== null && savedCount <= trackCount
+            ? { partial: savedCount < trackCount } : {}),
         artist: text(item.artistName, meta.artistName, artist?.name),
         album: text(item.albumName, meta.albumName, item.albumTitle, meta.albumTitle, album?.name), albumId,
         duration: duration(item.duration ?? meta.duration ?? item.trackLength ?? meta.trackLength),
@@ -208,7 +211,8 @@ function requestsFor(api, { signal, isCurrent = () => true, progress = () => {},
                 check();
                 attempt.throwIfAborted();
                 checkListener(reply);
-                if (!reply || typeof reply !== 'object' || reply.error || reply.errorString || reply.errors?.length ||
+                if (!reply || typeof reply !== 'object' || (!feedback && (reply.stat === 'fail' || reply.success === false)) ||
+                    reply.error || reply.errorString || reply.errors?.length ||
                     Number(reply.errorCode) > 0 || Number(reply.status) >= 400 || api.constructor?.isStreamConflict?.(reply)) throw reply;
                 failures[stage] = 0;
                 return reply;
@@ -247,6 +251,63 @@ function requestsFor(api, { signal, isCurrent = () => true, progress = () => {},
         }
     }
     return { read, check, checkListener };
+}
+
+// The write and the readback share one account, deadline and cancellation
+// signal. Only station feedback reads can retry. Never replay a mutation.
+async function changeCollection(api, { id, collected: adding, listenerId, ...options }) {
+    if (typeof id !== 'string' || !/^(TR|AL):\d{1,20}$/.test(id) || typeof adding !== 'boolean') {
+        return { reason: 'invalid' };
+    }
+    const album = id.startsWith('AL:');
+    const target = album ? 'albums' : 'songs';
+    const { read: request, check, checkListener } = requestsFor(api, { ...options, deadlineMs: 30000 });
+    let confirmed;
+    const lists = {};
+    try {
+        checkListener({ listenerId });
+        const reply = await request('Updating collection', adding ? '/v6/collections/addItem' : '/v6/collections/removeItem',
+            { request: { pandoraId: id } });
+        const changes = adding ? reply.added : reply.removed;
+        if (!Array.isArray(changes)) return { reason: 'unconfirmed' };
+        for (const item of changes) checkListener(item);
+        const match = changes.find(item => item?.pandoraId === id);
+        if (match) {
+            confirmed = collected(categories[target], match, reply);
+            if (adding && confirmed?.partial) return { reason: 'unconfirmed' };
+        }
+        // An album operation may report individual tracks. Require the
+        // requested album's own listing before accepting such a response.
+        if (!confirmed && !(album && changes.some(item => item?.albumPandoraId === id &&
+            /^TR:\d{1,20}$/.test(item.pandoraId)))) return { reason: 'unconfirmed' };
+        const refresh = async (...args) => {
+            const page = await request(...args);
+            if (page.version != null && reply.version != null &&
+                Number(page.version) < Number(reply.version)) throw new Stop('stale');
+            return page;
+        };
+        // A single song can add or remove an artist or turn an album into a
+        // partial album. Refresh just these lists, never playlists or thumbs.
+        for (const category of [target, album ? 'songs' : 'albums', 'artists']) {
+            const list = savedList(category, categories[category], refresh);
+            while (await list.next()) check();
+            if (!list.complete) continue;
+            if (category === target) {
+                const row = list.rows.get(id);
+                // Never override a complete, current listing that contradicts
+                // the write, particularly an album that is still partial.
+                if (adding !== !!row || row?.partial) return { reason: 'unconfirmed' };
+                if (!confirmed && adding && row.partial !== false) return { reason: 'unconfirmed' };
+            }
+            lists[category] = [...list.rows.values()];
+        }
+    } catch (error) {
+        const reason = error instanceof Stop ? error.message : 'request failed';
+        if (reason === 'cancelled' || reason === 'listener changed' || (!confirmed && !lists[target])) return { reason };
+        // A confirmed mutation still stands if a follow-up read failed.
+    }
+    if (!confirmed && !lists[target]) return { reason: 'unconfirmed' };
+    return { lists, target, confirmed };
 }
 
 function feedbackList(read, stationId, positive, normalize = row => rating(row, stationId, positive), limit) {
@@ -362,4 +423,4 @@ async function readLibrary(api, { premium, listenerId,
     }
 }
 
-module.exports = { readLibrary, lookupFeedback };
+module.exports = { readLibrary, lookupFeedback, changeCollection };
