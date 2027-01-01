@@ -2814,6 +2814,7 @@ test('Premium album browsing leaves playback alone, selects original slots and u
     assert.equal(ui.state.playerState.track, 'Current Song');
     const list = node('album-tracks');
     assert.equal(list.children.length, 3);
+    assert.equal(choose('#catalog-album .lv-collect'), null, 'the standalone browser has no collection adapter');
     const row = index => list.children[index];
     assert.match(row(0).textContent, /Song <0> · Guest/);
     assert.equal(row(1).querySelector('.album-track').disabled, true);
@@ -2850,6 +2851,34 @@ test('Premium album browsing leaves playback alone, selects original slots and u
     assert.equal(node('main-scroll').scrollTop, 210);
     assert.equal(node('search-container').style.display, 'block');
     assert.equal(choose('#search-albums .card:focus'), choose('#search-albums .card'));
+});
+
+test('album details use Library bookmarks for the release and playable tracks independently of queue and playback', async t => {
+    const { window, choose, node, calls, plays, album } = albumSearch(t);
+    const edits = [];
+    window.DesktopLibrary = {
+        collectionButton(item) {
+            const button = window.document.createElement('button');
+            button.className = 'lv-collect';
+            button.onclick = () => edits.push(item.id);
+            return button;
+        }
+    };
+    choose('#search-albums .card').click();
+    const bookmark = choose('#catalog-album .radio-actions .lv-collect');
+    bookmark.click();
+    await tick();
+    assert.equal(choose('#catalog-album .radio-actions .lv-collect'), bookmark);
+    const rows = node('album-tracks').children;
+    rows[0].querySelector('.lv-collect').click();
+    assert.equal(rows[1].querySelector('.lv-collect'), null);
+    rows[2].querySelector('.lv-collect').click();
+    assert.deepEqual(edits, [album.id, album.tracks[0].id, album.tracks[2].id]);
+    assert.deepEqual(plays, []);
+    assert.ok(!calls.some(([action]) => action === 'add'));
+    rows[0].querySelector('.queue-add').click();
+    assert.deepEqual(calls.at(-1), ['add', 'TR:4']);
+    assert.equal(edits.length, 3);
 });
 
 test('Repeat starts off, follows the active or queued album and clears when that session ends', async t => {

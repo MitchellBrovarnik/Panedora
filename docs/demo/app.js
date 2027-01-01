@@ -1579,6 +1579,9 @@ async function openCatalogAlbum(item, returnScroll) {
         <section class="radio-browse" aria-label="Album tracks">${createLoadingSpinner('Loading tracks…')}</section>
     </div>`;
     const page = document.getElementById('catalog-album');
+    // Keep the album bookmark available even if Pandora is slow to list tracks.
+    const collect = window.DesktopLibrary?.collectionButton?.(item);
+    if (collect) page.querySelector('.radio-actions').append(collect);
     const cover = page.querySelector('.radio-cover');
     cover.append(window.RadioHome.image(item.image));
     const back = page.querySelector('#album-back');
@@ -1671,6 +1674,8 @@ function renderAlbumTracks(view, page, album, artist) {
         if (!track.playable) return;
         row.querySelector('.album-track').onclick = () => play(index, false, track.id);
         window.SongQueue?.addButton(row, track);
+        const collect = window.DesktopLibrary?.collectionButton?.(track);
+        if (collect) row.append(collect);
     });
     syncAlbumTrack();
 }
