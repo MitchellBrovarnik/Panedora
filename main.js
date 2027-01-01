@@ -23,6 +23,7 @@ app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 app.commandLine.appendSwitch('disable-gpu-disk-cache');
 
 const PandoraAPI = require('./pandora-api');
+const { artistCredits } = require('./pandora-catalog');
 const SmartShuffle = require('./smart-shuffle');
 const config = require('./config');
 const { createLyricsLookup } = require('./lyrics');
@@ -92,6 +93,10 @@ let searchRevision = 0;
 let currentPlaylist = [];
 let currentTrackIndex = 0;
 let songHistory = []; // Track played songs for history display
+// Tokens can repeat. Associate credits with a specific play, independently
+// of replay rights, without retaining the stream or sending it to the UI.
+const historyArtists = new WeakMap();
+let nextArtistRef = 0;
 // Only live radio history owns replay sources. Never put audio URLs into history
 // rows, saved History, the queue or the renderer's regular state snapshot.
 const replaySources = new WeakMap();
@@ -646,6 +651,11 @@ function rememberTrack(track) {
         feedbackId: track.feedbackId || null,
         feedback: feedback === 'thumbUp' ? 'liked' : feedback === 'thumbDown' ? 'disliked' : null
     });
+    if (SmartShuffle.isSong(track) && typeof track.artistName === 'string' && track.artistName.trim()) {
+        const entry = songHistory.at(-1);
+        entry.artistRef = ++nextArtistRef;
+        historyArtists.set(entry, artistCredits([track]));
+    }
     if (!catalogSession && currentStation && !track.catalogId && SmartShuffle.isSong(track) &&
         stationReplayRight(track) && /^https:\/\//i.test(track.audioURL)) {
         replaySources.set(songHistory.at(-1), { track, stationId: currentStation.stationId,
@@ -3631,7 +3641,7 @@ ipcMain.handle('CONTENT:SEARCH', async (event, query) => {
 });
 
 // Keep the artist browser independent of global Search, playlist and player
-// state. The renderer supplies only the token of the song it displayed.
+// state. Resolve references against the signed-in listener's own player.
 async function artistLookup(event, request, stillPlaying = () => true) {
     const account = accountRevision;
     const current = () => account === accountRevision && !playbackBlocked() && api?.hasPremiumAccess?.() && stillPlaying();
@@ -3652,6 +3662,21 @@ ipcMain.handle('CONTENT:PLAYING_ARTISTS', (event, token) => {
         typeof track.artistName !== 'string' || !track.artistName.trim()) return { artists: [] };
     return artistLookup(event, current => api.catalog.playingArtists(track, SmartShuffle.recordingId(track), current),
         () => generation === playbackGeneration && track === currentPlaylist[currentTrackIndex]);
+});
+
+ipcMain.handle('CONTENT:RECENT_ARTISTS', (event, ref) => {
+    if (!Number.isSafeInteger(ref)) return { artists: [] };
+    const pastEntry = () => {
+        const track = currentPlaylist[currentTrackIndex];
+        const rows = recentHistory(track);
+        if (track && rows.at(-1)?.trackToken === track.trackToken) rows.pop();
+        return rows.find(row => row.artistRef === ref);
+    };
+    const entry = pastEntry();
+    if (!entry) return { artists: [] };
+    const credit = { artistName: entry.artistName, artists: historyArtists.get(entry) };
+    return artistLookup(event, current => api.catalog.playingArtists(credit, entry.catalogId, current),
+        () => entry === pastEntry());
 });
 
 ipcMain.handle('CONTENT:FIND_ARTISTS', (event, query) => {

@@ -2971,6 +2971,13 @@ body.mini-mode .stream-dialog-actions button { padding: 8px 10px; border-radius:
     text-overflow: ellipsis;
 }
 
+button.history-artist {
+    align-self: flex-start;
+    max-width: 100%;
+    text-align: left;
+    padding: 0;
+}
+
 .history-thumbs {
     margin-left: 0;
     gap: 2px;

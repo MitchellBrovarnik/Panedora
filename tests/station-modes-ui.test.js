@@ -3722,6 +3722,102 @@ function playingArtistSetup(t) {
     return { ...app, band, guest, content, lookups, opened, played };
 }
 
+test('Home Play again keeps one-click playback even on the artist text', async t => {
+    const { ui, window, choose } = radioHome(t);
+    const calls = [];
+    window.api.content.recentArtists = async () => calls.push('browse');
+    window.api.content.playItem = async item => { calls.push(item.id); };
+    ui.update({ history: [{ songTitle: 'Earlier', artistName: 'Band', artistRef: 2,
+        trackToken: 'old', catalogId: 'TR:22' }] });
+    choose('.radio-song .radio-replay small').click();
+    await tick();
+    assert.deepEqual(calls, ['TR:22']);
+    assert.equal(ui.state.currentPage, 'home');
+});
+
+test('fullscreen recent artist returns to Tune & recent with the same row focused', async t => {
+    const { window, ui, node, band, content, open, opened, played } = playingArtistSetup(t);
+    const doc = window.document;
+    window.api.window = { toggleMini() {} };
+    doc.documentElement.requestFullscreen = async () => {};
+    content.recentArtists = async () => ({ artists: [band] });
+    ui.update({ history: [{ trackToken: 'old', artistRef: 11, artistName: band.name }] });
+    open();
+    node('enter-immersive').click();
+    await tick();
+    doc.querySelector('#stage-nav [data-open="details"]').click();
+    const list = () => doc.querySelector('.np-history .history-list');
+    list().scrollTop = 38;
+    list().querySelector('.history-artist').click();
+    await tick();
+    assert.deepEqual(opened, ['AR:1']);
+    node('catalog-back').click();
+    assert.equal(doc.body.dataset.panel, 'details');
+    assert.equal(list().scrollTop, 38);
+    assert.equal(doc.activeElement, list().querySelector('.history-artist'));
+    assert.deepEqual(played, []);
+    doc.querySelector('#stage-nav [data-exit]').click();
+});
+
+test('Recently played opens the selected guest, preserving audio, scroll, focus and Back history', async t => {
+    const { window, ui, node, band, guest, content, open, opened, played, lookups } = playingArtistSetup(t);
+    const row = { trackToken: 'old', artistRef: 41, artistName: 'First & Last feat. Guest', songTitle: 'Earlier' };
+    const pending = Promise.withResolvers();
+    content.recentArtists = ref => { lookups.push(ref); return pending.promise; };
+    ui.render('settings');
+    ui.update({ history: [row] });
+    open();
+    const list = () => window.document.querySelector('.np-history .history-list');
+    const link = list().querySelector('button.history-artist');
+    assert.equal(link.title, 'Browse ' + row.artistName);
+    assert.deepEqual(lookups, []);
+    list().scrollTop = 72;
+    link.click();
+    link.click();
+    ui.update({ trackToken: 'next', artist: 'Next artist', history: [row, { trackToken: 'current' }] });
+    pending.resolve({ artists: [band, guest] });
+    await tick();
+    assert.deepEqual(lookups, [41]);
+    assert.deepEqual(opened, []);
+    node('playing-artists').querySelector('[data-artist-id="AR:2"]').click();
+    await tick();
+    assert.deepEqual(opened, ['AR:2']);
+    assert.deepEqual(played, []);
+    node('catalog-back').click();
+    assert.equal(node('np-large-artist').textContent, 'Next artist');
+    assert.equal(list().scrollTop, 72);
+    assert.equal(window.document.activeElement, list().querySelector('button.history-artist'));
+    node('np-back-btn').click();
+    assert.equal(ui.state.currentPage, 'settings');
+});
+
+test('recent credits stay text on Plus and mini, and stale replies cannot open a recycled row', async t => {
+    const { window, ui, node, events, band, content, open, opened } = playingArtistSetup(t);
+    const row = { artistRef: 7, trackToken: 'past', artistName: 'A', songTitle: 'Earlier' };
+    const pending = Promise.withResolvers();
+    content.recentArtists = () => pending.promise;
+    ui.state.premium = false;
+    ui.update({ history: [row] });
+    open();
+    const button = () => window.document.querySelector('.np-history button.history-artist');
+    assert.equal(button(), null);
+    ui.state.premium = true;
+    ui.update({ history: [row] });
+    button().click();
+    ui.update({ history: [{ ...row, artistRef: 8, artistName: 'B' }] });
+    pending.resolve({ artists: [band] });
+    await tick();
+    assert.deepEqual(opened, []);
+    assert.equal(button().textContent, 'B');
+    events.MiniMode({ isMini: true, legacy: true });
+    node('classic-history-btn').click();
+    assert.equal(node('classic-history').querySelector('.history-artist').tagName, 'SPAN');
+    events.MiniMode({ isMini: false });
+    button().click();
+    await tick();
+    assert.deepEqual(opened, ['AR:1']);
+});
+
 test('the footer artist keeps a Search artist, its original query and scroll, including across repeated clicks', async t => {
     const { window, ui, node, guest, lookups, opened, played } = playingArtistSetup(t);
     ui.state.searchQuery = node('search-input').value = 'original';

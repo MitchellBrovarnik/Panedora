@@ -264,4 +264,4 @@ class PandoraCatalog {
         return reply?.item ? readTrack(reply, selection, nextPosition) : this.current(selection, nextPosition, isCurrent);
     }
 }
-module.exports = { PandoraCatalog, catalogArtwork };
+module.exports = { PandoraCatalog, catalogArtwork, artistCredits };

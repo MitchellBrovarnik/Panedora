@@ -83,6 +83,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
                 getArtUrls: art => (art || []).map(image => image.url).filter(Boolean)
             };
             if (name === './smart-shuffle') return require('../smart-shuffle');
+            if (name === './pandora-catalog') return require('../pandora-catalog');
             if (name === './lyrics') return require('../lyrics');
             if (name === './update-checker') return require('../update-checker');
             if (name === './keyboard-shortcuts') return require('../keyboard-shortcuts');
@@ -2879,6 +2880,58 @@ test('artist lookup uses the current Premium song and leaves playback and global
     const failure = await find(sender, 'A');
     assert.match(failure.error, /Try again/);
     assert.doesNotMatch(failure.error, /private/);
+});
+
+test('recent artist lookup uses the requested play even for repeated tokens, without replay access', async () => {
+    const s = catalogPlayer();
+    const sender = { sender: s.window.webContents };
+    const lookup = s.handlers.get('CONTENT:RECENT_ARTISTS');
+    const requests = [];
+    s.api.catalog.playingArtists = async (credit, id, current) => {
+        assert.ok(current());
+        requests.push([credit.artistName, id, Array.from(credit.artists, a => a.id)]);
+        return { artists: credit.artists };
+    };
+    s.seed([{ ...track(0, 'same'), artistName: 'Band & Co', artistId: 'AR:1', musicId: 'S42' }]);
+    s.seed([{ ...track(0, 'ad'), artistName: 'Sponsor', isAd: true }]);
+    s.seed([{ ...track(0, 'same'), artistName: 'A feat. B', catalogId: 'TR:2',
+        artists: [{ name: 'A', pandoraId: 'AR:2' }], featuredArtists: [{ name: 'B', artistId: 'AR:3' }] }]);
+    s.seed([{ ...track(0, 'live'), artistName: 'Current' }]);
+    const before = s.getCurrentState();
+    const [first, ad, collab, live] = before.history;
+    assert.equal(first.replay, undefined);
+    assert.equal(ad.artistRef, undefined);
+    assert.notEqual(first.artistRef, collab.artistRef);
+    assert.doesNotMatch(JSON.stringify(before.history), /audioURL|AR:3/);
+    for (const invalid of [null, 'same', {}, -1, live.artistRef]) {
+        assert.equal((await lookup(sender, invalid)).artists.length, 0);
+    }
+    await lookup({}, first.artistRef);
+    s.api.hasPremiumAccess = () => false;
+    await lookup(sender, first.artistRef);
+    s.api.hasPremiumAccess = () => true;
+    assert.deepEqual(requests, []);
+    await lookup(sender, collab.artistRef);
+    await lookup(sender, first.artistRef);
+    assert.deepEqual(requests, [['A feat. B', 'TR:2', ['AR:2', 'AR:3']], ['Band & Co', 'TR:42', ['AR:1']]]);
+    assert.deepEqual(s.getCurrentState(), before);
+    assert.equal(s.messages.length, 0);
+});
+
+test('a pending recent artist stays tied to its row until it ages out or the account changes', async () => {
+    for (const change of ['next', 'drop', 'logout']) {
+        const s = catalogPlayer();
+        const gate = Promise.withResolvers();
+        s.api.catalog.playingArtists = () => gate.promise;
+        s.seed([{ ...track(0, 'old'), artistName: 'Earlier' }]);
+        s.seed([track(0, 'live')]);
+        const ref = s.getCurrentState().history[0].artistRef;
+        const pending = s.handlers.get('CONTENT:RECENT_ARTISTS')({ sender: s.window.webContents }, ref);
+        if (change === 'logout') await s.handlers.get('AUTH:LOGOUT')();
+        else for (let i = 0; i < (change === 'drop' ? 20 : 1); i++) s.seed([track(0, 'new-' + i)]);
+        gate.resolve({ artists: [{ id: 'AR:1', name: 'Earlier' }] });
+        assert.equal((await pending).artists.length, change === 'next' ? 1 : 0);
+    }
 });
 
 test('a late artist lookup is discarded on track change, loss of access or sign-out', async () => {

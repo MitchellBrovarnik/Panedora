@@ -325,10 +325,24 @@ app.whenReady().then(async () => {
     await until(() => catalog('Guest'), 'guest page from Now Playing');
     await press('catalog-back');
     assert.equal(await run("document.getElementById('np-large-artist').textContent"), 'First & Last feat. Guest');
+    await run('window.api.player.next()');
+    await until(() => playing(3), 'third song');
+    const recent = n => `document.querySelector('.np-history [data-token="station-song-${n}"] button.history-artist')`;
+    await until(() => run(`!!${recent(2)}`), 'recent artist link');
+    assert.deepEqual(artistRequests, ['AR:1', 'AR:2'], 'no background artist requests');
+    await run(recent(2) + '.click()');
+    await until(() => run(`!!${guest}`), 'past collaboration choices');
+    await run(guest + '.click()');
+    await until(() => catalog('Guest'), 'guest from Recently played');
+    await press('catalog-back');
+    assert.ok(await run('document.activeElement === ' + recent(2)));
+    await run(recent(1) + '.click()');
+    await until(() => catalog('First & Last'), 'band from Recently played');
+    await press('catalog-back');
     await press('np-back-btn');
     assert.equal(await run("document.querySelector('.lv-album-detail h2').textContent"), 'Test Album');
-    assert.deepEqual(artistRequests, ['AR:1', 'AR:2']);
-    assert.ok(await playing(2));
+    assert.deepEqual(artistRequests, ['AR:1', 'AR:2', 'AR:2', 'AR:1']);
+    assert.ok(await playing(3));
     console.log('Library smoke passed with local fixtures.');
 }).then(() => finish(0), error => { console.error(error); finish(1); });
 

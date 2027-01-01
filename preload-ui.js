@@ -159,6 +159,7 @@ contextBridge.exposeInMainWorld('api', {
         playShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE'),
         playLastShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_LAST_SHUFFLE'),
         playingArtists: trackToken => ipcRenderer.invoke('CONTENT:PLAYING_ARTISTS', trackToken),
+        recentArtists: ref => ipcRenderer.invoke('CONTENT:RECENT_ARTISTS', ref),
         findArtists: query => ipcRenderer.invoke('CONTENT:FIND_ARTISTS', query),
         artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),

@@ -1610,20 +1610,29 @@ function bindPlayingArtist(button) {
     button.onclick = browse ? () => browsePlayingArtist(button) : footer ? () => renderPage('nowplaying') : null;
 }
 
-async function browsePlayingArtist(button) {
-    if (artistLookup) return;
-    const request = artistLookup = { button };
+async function browsePlayingArtist(button, recent = null) {
+    if (document.body.classList.contains('mini-mode')) return;
+    if (artistLookup) {
+        if (artistLookup.button === button && artistLookup.recent?.artistRef === recent?.artistRef) return;
+        cancelArtistLookup();
+    }
+    const request = artistLookup = { button, recent };
+    const focusId = button.id;
+    const panel = immersive?.browsing;
     button.setAttribute('aria-busy', 'true');
-    const { trackToken, artist } = AppState.playerState;
+    const { trackToken } = AppState.playerState;
+    const artist = recent ? recent.artistName : AppState.playerState.artist;
     let result;
     try {
-        result = await window.api.content.playingArtists(trackToken);
+        result = recent ? await window.api.content.recentArtists(recent.artistRef)
+            : await window.api.content.playingArtists(trackToken);
     } catch {
         // Keep the current page usable after a failed lookup.
     }
     if (artistLookup !== request) return;
     cancelArtistLookup();
-    if (!button.isConnected || !AppState.premium || AppState.playerState.trackToken !== trackToken) return;
+    if (!button.isConnected || !AppState.premium || panel !== immersive?.browsing ||
+        (recent ? button.id !== focusId : AppState.playerState.trackToken !== trackToken)) return;
     if (!result || result.error) return showErrorToast('Could not look up this artist on Pandora. Try again.');
     if (!result.artists.length && !result.query) return;
     // Reopening the same artist shouldn't add an identical Back step.
@@ -1631,16 +1640,14 @@ async function browsePlayingArtist(button) {
         document.getElementById('playing-artists')?.dataset.openArtist === result.artists[0].id) return;
 
     const previous = rememberPage();
-    const panel = immersive?.browsing;
     if (!immersive && previous.page === 'library') libraryOrigin = previous;
     const browser = document.createElement('div');
     browser.id = 'playing-artists';
     const container = document.createElement('div');
     browser.append(container);
-    const focusId = button.id;
     const back = () => {
         if (!browser.isConnected) return;
-        if (immersive) showImmersiveLayout(panel);
+        if (immersive) showImmersiveLayout(panel, recent ? previous : null);
         else renderPage(previous.page, previous);
         document.getElementById(focusId)?.focus({ preventScroll: true });
     };
@@ -4000,10 +4007,24 @@ function createHistoryRow(token) {
 
 function updateHistoryRow(row, track) {
     const title = row.querySelector('.history-title');
-    const artist = row.querySelector('.history-artist');
+    let artist = row.querySelector('.history-artist');
     const songTitle = track.songTitle || '';
     const artistName = track.artistName || '';
     if (title.textContent !== songTitle) title.textContent = songTitle;
+    const browse = !!(AppState.isLoggedIn && AppState.premium && track.artistRef && artistName.trim() &&
+        window.api.content?.recentArtists && row.closest('.np-history'));
+    if (browse !== (artist.tagName === 'BUTTON')) {
+        const next = document.createElement(browse ? 'button' : 'span');
+        next.className = browse ? 'history-artist artist-link' : 'history-artist';
+        artist.replaceWith(next);
+        artist = next;
+    }
+    if (browse) {
+        artist.type = 'button';
+        artist.id = 'recent-artist-' + track.artistRef;
+        artist.title = 'Browse ' + artistName;
+        artist.onclick = () => browsePlayingArtist(artist, track);
+    }
     if (artist.textContent !== artistName) artist.textContent = artistName;
     const replay = row.querySelector('.history-replay');
     replay.hidden = !track.replay;
@@ -4965,7 +4986,7 @@ function updatePlayerUI(state) {
     // from the previous entry must not seek the replacement audio.
     if (changedTrack || state.reloadAudio) activeProgressScrub?.cancel();
     if (changedTrack) {
-        cancelArtistLookup();
+        if (!artistLookup?.recent) cancelArtistLookup();
         AppState.playerState.artist = null;
         AppState.playerState.coverArt = null;
         AppState.playerState.coverArtSources = [];
