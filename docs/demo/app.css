@@ -3918,6 +3918,16 @@ body.catalog-playing #mini-thumbs,
 .nav-item[hidden], #archive-more[hidden] { display:none; }
 .archive-tools, #archive-tabs { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:18px 0; }
 .archive-retention { display: inline-flex; align-items: center; gap: 8px; }
+#archive-undo {
+    min-width: 8em;
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+#archive-undo:hover { background: var(--accent-glow); }
+#archive-status { color: var(--text-2); font-size: 13px; }
+#archive-status:empty { display: none; }
 .archive-tools :is(input, .shortcut-button), #archive-more, .archive-save-recap {
     min-height: 38px;
     max-width: 100%;

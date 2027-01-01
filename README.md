@@ -131,6 +131,8 @@ Settings search finds individual controls. Search for “EQ” or “tray,” or
 
 Turn on local **History** to search, filter and export your plays. **Statistics** and **Wrapped** use only plays saved on this device. Save a yearly recap as PNG without posting it anywhere.
 
+After confirming **Clear history**, you have 30 seconds to select **Undo** in History. Plays recorded in the meantime are kept. Panedora holds the cleared plays in memory only. Signing out or quitting ends the undo window early.
+
 ## Architecture
 
 Panedora uses Electron, vanilla JavaScript, HTML and CSS. The main process selects tracks. The renderer owns the audio element and reports when playback actually starts. That distinction matters when a stream is buffering, the listener changes stations, or Discord needs an accurate playback position.
@@ -204,6 +206,7 @@ The [test workflow](.github/workflows/tests.yml) runs the Node test suite and ex
 | --- | --- |
 | `npm test` | Node tests for playback, audio processing, history, settings and integrations, including renderer interactions in jsdom. |
 | `npm run test:electron:player` | The real Electron window, preload bridge, IPC and audio element using intercepted network responses, fixture audio and a local Discord server. |
+| `npx electron tests/electron-history-smoke.js` | Clear and undo in an isolated history database, including statistics, reload, account separation and the 30-second deadline. |
 | `npx electron tests/electron-shortcuts-smoke.js` | Shortcut capture, assignment and playback controls on Windows. |
 
 [Normalization tests](tests/volume-normalization.test.js) feed the meter sustained tones, short bursts and silence. [Discord tests](tests/discord-presence.test.js) split messages across socket reads and simulate missing acknowledgements. The [Electron player suite](tests/electron-player-smoke.js) checks device takeover, audio recovery, layout changes and the upgrade preview without a live Pandora account.

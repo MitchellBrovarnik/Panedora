@@ -67,7 +67,8 @@ test('a delayed History scan cannot undo Clear history, turning History off or s
         const snapshots = [];
         let finish;
         const h = Object.assign(Object.create(ListeningHistory.prototype), {
-            days: 'forever', recentRevision: 0, write: async () => {}, db: { close() {} },
+            days: 'forever', recentRevision: 0, changed() {}, db: { close() {} },
+            write: async action => action({ getAll: () => ({ result: [] }), clear() {} }),
             onRecent: rows => snapshots.push(structuredClone(rows)),
             scan: visit => new Promise(resolve => {
                 visit({ started: Date.now() - 1000, catalogId: 'TR:42' });
@@ -81,6 +82,217 @@ test('a delayed History scan cannot undo Clear history, turning History off or s
         await pending;
         assert.deepEqual(snapshots, action === 'close' ? [] : [[]]);
     }
+});
+
+function undoFixture(t) {
+    const { window } = new JSDOM('<main></main>', { runScripts: 'outside-only', url: 'https://local.invalid/' });
+    t.after(() => window.close());
+    const { ListeningHistory, showArchive, recap } = window.eval(archiveUI + '\n;({ ListeningHistory, showArchive, recap })');
+    let now = new Date(2027, 0, 1, 12).getTime();
+    window.Date = class extends Date {
+        constructor(...args) { super(...(args.length ? args : [now])); }
+        static now() { return now; }
+    };
+    window.IDBKeyRange = { upperBound: value => value };
+    const root = window.document.querySelector('main');
+    const records = new Map(), recent = [];
+    const history = Object.assign(Object.create(ListeningHistory.prototype), {
+        days: 'forever', key: 'test', recentRevision: 0, lastPrune: now, changed() {},
+        db: { close() {} }, error: e => assert.fail(e),
+        onRecent: rows => recent.push(structuredClone(rows)),
+        scan: async visit => {
+            for (const row of [...records.values()].sort((a, b) => b.started - a.started)) {
+                if (visit(row) === false) return;
+            }
+        },
+        write: async action => action({
+            getAll: () => ({ result: structuredClone([...records.values()]) }),
+            clear: () => records.clear(),
+            put: row => records.set(row.id, structuredClone(row)),
+            index: () => ({ openKeyCursor: () => ({}) })
+        })
+    });
+    const sample = (token, position, feedback = '') => history.sample({
+        trackToken: token, track: 'Song', artist: 'Band', catalogId: 'TR:1', feedback
+    }, position, now);
+    return { history, root, records, recent, recap, sample, tick(ms) { now += ms; }, show: () => showArchive(history, root) };
+}
+
+test('undo joins a paused play with its original ID, timestamp and exact time without reviving a seek', async t => {
+    const { history, records, sample, tick, recent, recap } = undoFixture(t);
+    sample('a', 0);
+    tick(7400);
+    sample('a', 7.4);
+    const { id, started } = history.active.row;
+    history.interrupt();
+    await history.clear();
+    history.interrupt();
+    assert.equal(records.size, 0);
+    assert.deepEqual(recent.at(-1), []);
+    tick(18000);
+    sample('a', 50);
+    tick(2400);
+    sample('a', 52.4, 'thumbUp');
+    assert.equal(records.get(id).seconds, 2);
+    assert.equal(await history.undoClear(), true);
+    assert.equal(await history.undoClear(), false);
+    assert.deepEqual(recent.at(-1), [{ started, catalogId: 'TR:1' }]);
+    assert.equal(records.get(id).seconds, 10, 'round 7.4 + 2.4 once');
+    assert.equal(records.get(id).feedback, 'thumbUp');
+    tick(5000);
+    sample('a', 57.4, 'thumbUp');
+    history.finish();
+    assert.equal(records.size, 1);
+    assert.equal(records.get(id).seconds, 15);
+    const stats = recap(2027);
+    records.forEach(stats.visit);
+    assert.equal(stats.result().plays, 1);
+    assert.equal(stats.result().hours[12], 15);
+});
+
+test('clearing while paused stays cleared at expiry, even after a delayed timer or close', async t => {
+    const { history, records, sample, tick } = undoFixture(t);
+    sample('a', 0);
+    history.interrupt();
+    await history.clear();
+    assert.equal(await history.clear(), false);
+    tick(29999);
+    assert.equal(history.undoSeconds, 1);
+    tick(1);
+    assert.equal(await history.undoClear(), false);
+    await history.close();
+    assert.equal(records.size, 0);
+    assert.equal(history.undo, null);
+});
+
+test('undo respects shorter retention and disabled recording when updating Shuffle', async t => {
+    const { history, records, recent, sample, tick } = undoFixture(t);
+    sample('a', 0);
+    history.finish();
+    tick(40 * 86400000);
+    sample('b', 0);
+    history.finish();
+    await history.clear();
+    await history.configure('30');
+    await history.configure('off');
+    await history.undoClear();
+    assert.equal(records.size, 1);
+    assert.deepEqual(recent.at(-1), []);
+    await history.configure('forever');
+    assert.equal(recent.at(-1).length, 1);
+});
+
+test('shorter retention dismisses Undo when it leaves no eligible plays', async t => {
+    const { history, records, sample, tick } = undoFixture(t);
+    sample('a', 0);
+    history.finish();
+    tick(40 * 86400000);
+    await history.clear();
+    assert.equal(history.undoSeconds, 30);
+    await history.configure('30');
+    assert.equal(history.undoSeconds, 0);
+    assert.equal(await history.undoClear(), false);
+    assert.equal(records.size, 0);
+});
+
+test('a failed clear or undo keeps its plays and permits retry without applying the same seconds twice', async t => {
+    const { history, records, sample, tick } = undoFixture(t);
+    const write = history.write;
+    const fail = async () => { throw new Error('write failed'); };
+    sample('a', 0);
+    tick(6000);
+    sample('a', 6);
+    history.write = fail;
+    await assert.rejects(history.clear(), /write failed/);
+    assert.equal(history.active.row.seconds, 6);
+    assert.equal(history.undoSeconds, 0);
+    history.write = write;
+    await history.clear();
+    tick(5000);
+    sample('a', 11);
+    history.write = fail;
+    await assert.rejects(history.undoClear(), /write failed/);
+    assert.equal(history.active.row.seconds, 5);
+    assert.equal(history.undoSeconds, 25);
+    history.write = write;
+    await history.undoClear();
+    assert.equal(records.size, 1);
+    assert.equal([...records.values()][0].seconds, 11);
+});
+
+test('overlapping playback writes and a track change during undo leave one row per actual play', async t => {
+    const { history, sample, records, tick } = undoFixture(t);
+    const write = history.write;
+    const gate = Promise.withResolvers();
+    sample('a', 0);
+    tick(6000);
+    sample('a', 6);
+    await history.clear();
+    history.write = async action => { await write(action); await gate.promise; };
+    const restoring = history.undoClear();
+    tick(5000);
+    sample('a', 11);
+    sample('b', 0);
+    tick(10000);
+    sample('b', 10);
+    assert.equal(await history.undoClear(), false);
+    assert.equal(await history.clear(), false);
+    gate.resolve();
+    await restoring;
+    assert.deepEqual([...records.values()].map(row => row.seconds), [11, 10]);
+});
+
+test('a failed clear during a track change saves the unflushed end of the first play', async t => {
+    const { history, sample, records, tick } = undoFixture(t);
+    sample('a', 0);
+    tick(8000);
+    sample('a', 8);
+    const write = history.write;
+    const gate = Promise.withResolvers();
+    history.write = () => gate.promise;
+    const clearing = history.clear();
+    sample('b', 0);
+    history.write = write;
+    gate.reject(new Error('aborted'));
+    await assert.rejects(clearing, /aborted/);
+    assert.deepEqual([...records.values()].map(row => row.seconds), [8, 0]);
+});
+
+test('an outstanding checkpoint cannot hide the first new row after clearing during playback', async t => {
+    const { history, root, show, sample, tick } = undoFixture(t);
+    show();
+    sample('a', 0);
+    await history.clear();
+    tick(1000);
+    sample('a', 1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(root.querySelectorAll('.archive-row').length, 1);
+});
+
+test('leaving History and coming back preserves the deadline and refreshes an open Wrapped', async t => {
+    const { history, root, show, sample, tick } = undoFixture(t);
+    const find = selector => root.querySelector(selector);
+    const settle = () => new Promise(resolve => setImmediate(resolve));
+    sample('a', 0);
+    tick(10000);
+    sample('a', 10);
+    history.finish();
+    show();
+    await history.clear();
+    root.replaceChildren();
+    history.changed = () => {};
+    tick(15000);
+    show();
+    find('[data-view="wrapped"]').click();
+    await settle();
+    assert.match(find('#archive-recap').textContent, /No listening time/);
+    assert.match(find('#archive-undo').textContent, /15s/);
+    assert.equal(find('#archive-clear').hidden, true);
+    find('#archive-undo').click();
+    await settle();
+    assert.match(find('#archive-recap').textContent, /1 play · 1 song/);
+    assert.equal(find('#archive-undo').hidden, true);
+    assert.equal(find('#archive-clear').hidden, false);
 });
 
 test('Wrapped separates years, ignores short skips in charts, and finds new artists', () => {
@@ -253,7 +465,8 @@ test('History confirms retention and deletion inside the app and only applies ac
 
     const clear = root.querySelector('#archive-clear');
     clear.click();
-    assert.match(dialog.textContent, /permanently deletes/);
+    assert.match(dialog.textContent, /30 seconds to undo/);
+    assert.match(dialog.textContent, /Signing out or quitting/);
     dialog.close(); // Escape closes the dialog without a return value.
     assert.deepEqual(changes, ['30']);
     clear.click();

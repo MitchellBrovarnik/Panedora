@@ -47,19 +47,34 @@ class ListeningHistory {
     }
 
     async write(action) {
-        if (this.closed) return;
         const db = await this.db;
         return new Promise((resolve, reject) => {
             const tx = db.transaction('plays', 'readwrite');
             tx.oncomplete = () => resolve();
             tx.onabort = () => reject(tx.error);
-            action(tx.objectStore('plays'));
+            try {
+                action(tx.objectStore('plays'));
+            } catch (error) {
+                tx.abort();
+                reject(error);
+            }
         });
     }
 
     async prune() {
+        if (this.closed) return;
         if (Number(this.days) > 0) {
-            const range = IDBKeyRange.upperBound(Date.now() - Number(this.days) * 86400000, true);
+            const cutoff = Date.now() - Number(this.days) * 86400000;
+            const range = IDBKeyRange.upperBound(cutoff, true);
+            // Shortening retention still applies to plays awaiting Undo.
+            if (this.undo) {
+                this.undo.rows = this.undo.rows.filter(row => row.started >= cutoff);
+                if (this.undo.split?.started < cutoff) this.undo.split = null;
+                if (!this.undo.rows.length && !this.undo.split) {
+                    this.forgetUndo();
+                    this.changed({ undo: true });
+                }
+            }
             await this.write(store => {
                 const request = store.index('started').openKeyCursor(range);
                 request.onsuccess = () => {
@@ -72,7 +87,7 @@ class ListeningHistory {
     }
 
     async configure(days) {
-        if (!['off','30','90','365','forever'].includes(days)) return;
+        if (this.closed || this.edit || !['off','30','90','365','forever'].includes(days)) return;
         const changed = (this.days === 'off') !== (days === 'off');
         if (days === 'off') this.finish();
         localStorage.setItem(this.key, days);
@@ -81,11 +96,102 @@ class ListeningHistory {
         await this.prune();
     }
 
+    get undoSeconds() {
+        return this.undo ? Math.max(0, Math.ceil((this.undo.until - Date.now()) / 1000)) : 0;
+    }
+
+    forgetUndo() {
+        if (!this.undo) return;
+        clearTimeout(this.undo.timer);
+        this.undo = null;
+    }
+
+    countdown() {
+        const remaining = this.undo.until - Date.now();
+        if (remaining <= 0) this.forgetUndo();
+        else this.undo.timer = setTimeout(() => this.countdown(), Math.min(1000, remaining));
+        // Updating the countdown must not rescan History or move keyboard focus.
+        this.changed({ undo: true });
+    }
+
+    // The same play can span Clear and Undo. Keep its ID, combine unrounded
+    // listening time once and retain the latest rating, even after a track change.
+    rejoin(split, play = this.active) {
+        if (!split) return;
+        split.row.started = split.started;
+        split.row.seconds += split.seconds;
+        if (play?.row === split.row) {
+            play.cleared = false;
+            play.saved = -10;
+            play.reported = null;
+        }
+    }
+
     async clear() {
-        this.active = null;
-        ++this.recentRevision;
-        await this.write(store => store.clear());
+        if (this.closed || this.edit || this.undoSeconds) return false;
+        this.forgetUndo();
+        const a = this.active;
+        const split = a && !a.cleared ? { row: a.row, started: a.row.started, seconds: a.row.seconds } : null;
+        if (split) {
+            a.cleared = true;
+            a.row.seconds = 0;
+            a.saved = -10;
+            a.reported = null;
+        }
+        let request;
+        // Snapshot and delete in one transaction. No backup is written to
+        // disk and a failed read also rolls back the deletion.
+        await this.editArchive(store => {
+            request = store.getAll();
+            store.clear();
+        }, success => {
+            if (!success) this.rejoin(split, a);
+            else if (!this.closed && (request.result.length || split)) {
+                this.undo = { rows: request.result, split, until: Date.now() + 30000 };
+                this.countdown();
+            }
+        });
         if (!this.closed) await this.onRecent?.([]);
+        return true;
+    }
+
+    async undoClear() {
+        if (this.closed || this.edit || !this.undoSeconds) return false;
+        const { rows, split } = this.undo;
+        await this.editArchive(store => {
+            for (const row of rows) {
+                if (row.id !== split?.row.id) store.put(row);
+            }
+            if (split) store.put({ ...split.row, started: split.started,
+                seconds: Math.round(split.seconds + split.row.seconds) });
+        }, success => {
+            if (success) {
+                this.rejoin(split);
+                this.forgetUndo();
+            }
+        });
+        await this.refreshRecent();
+        return true;
+    }
+
+    // Playback continues during both transactions. Hold only the plays that
+    // need writing and flush their latest values after the outcome is known.
+    async editArchive(action, settle) {
+        ++this.recentRevision;
+        this.deferred = new Set();
+        this.edit = this.write(action);
+        this.changed({ undo: true });
+        let success = false;
+        try {
+            await this.edit;
+            success = true;
+        } finally {
+            settle(success);
+            const deferred = this.deferred;
+            this.deferred = this.edit = null;
+            for (const play of deferred) this.save(true, play);
+            if (!this.closed) this.changed({ list: true, insights: true, undo: true });
+        }
     }
 
     // Traverse in reverse chronological order without loading years of plays
@@ -120,6 +226,10 @@ class ListeningHistory {
             this.active = { token: state.trackToken, row, position, now, saved: -10 };
         }
         const a = this.active;
+        if (a.cleared) {
+            a.cleared = false;
+            a.row.started = now;
+        }
         // Count audible progress, never a seek across minutes of a track.
         const delta = Math.min(position - a.position, (now - a.now) / 1000);
         if (delta > 0 && delta <= 10) a.row.seconds += delta;
@@ -136,13 +246,19 @@ class ListeningHistory {
         this.save(true);
     }
 
-    save(flush = false) {
-        if (!this.active) return;
-        const a = this.active;
+    save(flush = false, a = this.active) {
+        if (!a) return;
+        if (this.deferred) {
+            this.deferred.add(a);
+            return;
+        }
+        if (a.cleared) return;
         a.saved = a.row.seconds;
         const snapshot = { ...a.row, seconds: Math.round(a.saved) };
         this.write(store => store.put(snapshot)).then(() => {
-            if (this.closed) return;
+            // An older checkpoint completing during Clear must not hide
+            // the first post-clear update to this same play.
+            if (this.closed || this.edit) return;
             // The list only displays new plays and ratings. Recount visible totals
             // at ranking/minute milestones and on pause, not on every checkpoint.
             const previous = a.reported?.seconds ?? 0;
@@ -164,6 +280,8 @@ class ListeningHistory {
     async close() {
         this.finish();
         this.closed = true;
+        this.forgetUndo();
+        if (this.edit) await this.edit.catch(() => {});
         (await this.db).close();
     }
 }
@@ -185,6 +303,8 @@ function showArchive(history, root) {
           <div class="archive-retention">Save on this device ${archivePicker('days', 'Save on this device', retention)}</div>
           <button class="shortcut-button" id="archive-export" type="button">Export JSON</button>
           <button class="shortcut-button" id="archive-clear" type="button">Clear history</button>
+          <button class="shortcut-button" id="archive-undo" type="button" hidden aria-label="Undo clear history">Undo <span aria-hidden="true"></span></button>
+          <span class="settings-description" id="archive-status" role="status"></span>
         </div>
         <p class="settings-description">Listening history stays on this device after sign-out. Turning it off stops recording. Shorter retention deletes older entries.</p>
         <div id="archive-tabs"></div>
@@ -267,7 +387,23 @@ function showArchive(history, root) {
         confirmAction = null;
         if (action && confirmation.returnValue === 'confirm' && valid()) action();
     };
-    history.changed = ({ list, insights }) => {
+    const clear = find('clear'), undo = find('undo'), status = find('status');
+    const updateUndo = () => {
+        if (!valid()) return;
+        const seconds = history.undoSeconds || 0;
+        const busy = !!history.edit;
+        const focused = document.activeElement;
+        clear.hidden = !!seconds;
+        undo.hidden = !seconds;
+        clear.disabled = undo.disabled = find('days').disabled = find('export').disabled = busy;
+        undo.querySelector('span').textContent = '(' + seconds + 's)';
+        const message = busy ? (seconds ? 'Restoring history…' : 'Clearing history…') :
+            seconds ? 'History cleared.' : '';
+        if (status.textContent !== message) status.textContent = message;
+        if (focused === undo && !seconds) clear.focus({ preventScroll: true });
+    };
+    history.changed = ({ list, insights, undo }) => {
+        if (undo || list) updateUndo();
         if (list) refresh().catch(history.error);
         if (insights) updateInsights();
     };
@@ -285,9 +421,22 @@ function showArchive(history, root) {
             apply();
         }
     });
-    find('clear').onclick = () => {
-        ask('Clear listening history?', 'This permanently deletes this account’s listening history from this device.',
-            'Clear history', () => history.clear().then(reload).catch(history.error));
+    clear.onclick = () => {
+        ask('Clear listening history?', 'This clears your plays and statistics on this device. You have 30 seconds to undo. Signing out or quitting ends that window early.',
+            'Clear history', () => history.clear().then(() => {
+                if (valid() && !undo.hidden) undo.focus({ preventScroll: true });
+            }).catch(history.error));
+    };
+    undo.onclick = () => {
+        if (!valid()) return;
+        history.undoClear().then(restored => {
+            if (!valid()) return;
+            updateUndo();
+            if (restored) {
+                status.textContent = 'History restored.';
+                clear.focus({ preventScroll: true });
+            }
+        }).catch(history.error);
     };
     find('export').onclick = async () => {
         try {
@@ -301,6 +450,7 @@ function showArchive(history, root) {
             setTimeout(() => URL.revokeObjectURL(link.href), 5000);
         } catch { history.error(); }
     };
+    updateUndo();
     reload();
 }
 
