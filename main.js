@@ -1082,7 +1082,8 @@ function catalogContinuation(session, track) {
     return null;
 }
 
-// Only continue after Pandora acknowledges completion or a permitted final skip.
+// Automatic returns wait for acknowledgement. An explicit Play can also
+// resume a pending return after a lost reply to the final natural end.
 async function continueAfterCatalog(session, track, continuation) {
     const { current, newerChoicePending, queueReady } = continuation;
     const choice = catalogContinuation(session, track);
@@ -1511,6 +1512,12 @@ async function changeCatalogTrack(action, { id, elapsed, queued, albumOptions } 
         if (isCurrent()) {
             if (previous) previous.needsRestart = true;
             if (action === 'continue') unresolvedEnd.generation = generation;
+            // The audio finished even if its end acknowledgement was lost.
+            // Leave the player paused. Play should follow the return choice
+            // once, without replaying the selection or reporting the end twice.
+            if (action === 'ended' && !pendingAlbum(previous.returnAlbum) && catalogContinuation(previous, oldTrack)) {
+                rememberTrackEnd({ elapsed: elapsed ?? previous.elapsed });
+            }
             sendToUI('UI:ERROR', { message: error.message || 'Could not play this selection.' });
         }
         return { success: false };

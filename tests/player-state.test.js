@@ -7709,6 +7709,51 @@ test('Repeat album loops the chosen order until turned off, including with a que
     }
 });
 
+for (const queued of [false, true]) {
+    test(`Play after a failed final ${queued ? 'queue' : 'album'} end report respects the after-playback choice`, async () => {
+        for (const choice of ['stop', 'return']) {
+            const s = choice === 'return' ? await roundPlayer({ reads: 0 }) : catalogPlayer({ getAfterPlayback: () => choice });
+            let nextStation;
+            if (choice === 'return') {
+                s.save({ name: 'Trip', ids: ['a', 'b', 'c'], weights: { a: 2 }, smart: { preload: true } });
+                nextStation = (await s.play()).shuffleMix.stationOrder[1];
+            }
+            const album = albumFixture(s);
+            await album.play(4);
+            for (let i = 0; i < 9; i++) await album.end();
+            assert.equal(s.getCurrentState().trackToken, 'TR:4');
+            if (queued) {
+                editQueue(s, 'add', 'TR:99');
+                await album.end();
+                assert.equal(s.getCurrentState().trackToken, 'TR:99');
+            }
+            // Pandora may have advanced before the reply was lost. Do not
+            // send the same end again or start radio without an explicit Play.
+            const request = album.transport.request;
+            let attempts = 0;
+            album.transport.request = async (path, body) => {
+                if (path === '/v1/event/ended' && ++attempts === 1) throw new Error('Connection dropped');
+                return request(path, body);
+            };
+            await album.end();
+            assert.equal(s.getCurrentState().isPlaying, false);
+            assert.equal(s.getCurrentState().trackEnded, true);
+            assert.equal(s.getCurrentState().stationId, null);
+            assert.equal((await s.command('play')).success, true);
+            assert.equal(attempts, 1);
+            const resumed = s.getCurrentState();
+            assert.equal(resumed.isPlaying, true);
+            if (choice === 'return') {
+                assert.equal(resumed.stationId, nextStation);
+                s.invoke('PLAYER:HEARD', resumed);
+                assert.equal(s.progress('Trip').completed, 1);
+            } else {
+                assert.equal(resumed.trackToken, queued ? 'TR:99' : 'TR:5');
+            }
+        }
+    });
+}
+
 test('turning repeat off between passes cancels the loop while Up next finishes', async () => {
     const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
     const album = albumFixture(s);
