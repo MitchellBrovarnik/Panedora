@@ -125,10 +125,47 @@ test('invalid IDs, playlists, Plus, stale removals and malformed edits cannot wr
     assert.equal(calls, 0);
 });
 
-test('denials, wrong IDs or accounts, and ambiguous replies are never reported as collected or retried', async t => {
+test('saving a song already in a collected album refreshes the bookmark without another write', async t => {
+    const { sync, api, messages } = await setup(t, async (_, c) => {
+        c.onCollection('albums', [{ id: 'AL:1', partial: false }]);
+        c.onCollection('songs', [{ id: 'TR:10', albumId: 'AL:1', name: 'One' }]);
+        return { complete: true };
+    });
+    await sync.pending;
+    let writes = 0;
+    api.request = async () => { writes++; };
+    const sent = messages.length;
+    assert.deepEqual(await sync.setCollected('TR:10', true), { success: true, unchanged: true });
+    assert.equal(messages.length, sent + 1);
+    assert.equal(messages.at(-1).library.songs[0].id, 'TR:10');
+    assert.equal(writes, 0);
+});
+
+test('album changes recheck stale Songs only for tracks belonging to that album', async () => {
+    for (const adding of [true, false]) {
+        let reads = 0, writes = 0;
+        const other = { ...extra[1], albumPandoraId: 'AL:22', name: track.name };
+        const api = { request: async (route, body) => {
+            if (route.endsWith('Item')) {
+                writes++;
+                return { [adding ? 'added' : 'removed']: [album, { pandoraId: track.pandoraId }, extra[0], other],
+                    annotations: { 'TR:10': { albumPandoraId: 'AL:1' } } };
+            }
+            if (body.request.typePrefixes[0] !== 'TR') return page(body, { AL: adding ? [album] : [] });
+            const lag = ++reads === 1;
+            return list([...((adding !== lag) ? [track] : []), ...(adding ? [extra[0]] : []), ...(!adding ? [other] : [])]);
+        } };
+        const result = await changeCollection(api, { id: 'AL:1', collected: adding, delayMs: 0 });
+        assert.equal(writes, 1);
+        assert.equal(reads, 2);
+        assert.deepEqual(result.lists.songs.map(row => row.id), adding ? ['TR:10', 'TR:11'] : ['TR:12']);
+    }
+});
+
+test('denials, conflicting song IDs or accounts cannot trigger another request', async t => {
     const { api, sync, snapshot, messages } = await setup(t);
     await sync.pending;
-    for (const reply of [null, {}, { success: true }, { added: [album] }, { removed: [track] },
+    for (const reply of [null, { added: [extra[0]] }, { added: extra[0] }, { removed: [track] }, { added: false },
         { added: [track], listenerId: '4' }, { added: [{ ...track, listenerId: 4 }] },
         ...[{ error: 'private' }, { stat: 'fail' }, { success: false }, { errorCode: 1215 },
             { status: 429 }, { errors: ['private'] }].map(error => ({ ...error, added: [track] }))]) {
@@ -143,6 +180,65 @@ test('denials, wrong IDs or accounts, and ambiguous replies are never reported a
     api.request = async () => { throw { status: 429, message: 'private' }; };
     const limited = await sync.setCollected('TR:10', true);
     assert.match(limited.error, /wait/);
+});
+
+test('a successful mutation without a song echo needs an independent exact Songs check, even with sync idle', async () => {
+    for (const adding of [true, false]) {
+        const key = adding ? 'added' : 'removed';
+        for (const reply of [{}, { success: true }, { version: 100 }, { [key]: track }, { [key]: [album, artist] },
+            { [key]: ['TR:10'] }, { [key]: true }, { status: 204, error: 'Invalid JSON', body: '' }]) {
+            const calls = [], verified = [];
+            const api = { request: async (route, body) => {
+                calls.push(body.request.typePrefixes?.[0] || route.split('/').pop());
+                if (route.endsWith('Item')) {
+                    if (reply.status) throw reply;
+                    return reply;
+                }
+                return page(body, { TR: adding ? [track, extra[0]] : [extra[0]], AL: [album], AR: [artist] });
+            }};
+            const result = await changeCollection(api, { id: 'TR:10', collected: adding, delayMs: 0,
+                onSongConfirmed: () => verified.push(calls.length) });
+            assert.deepEqual(calls, [adding ? 'addItem' : 'removeItem', 'TR', 'AL', 'AR']);
+            assert.deepEqual(verified, [2], 'the complete Songs check sets the bookmark');
+            assert.deepEqual(result.lists.songs.map(s => s.id), adding ? ['TR:10', 'TR:11'] : ['TR:11']);
+        }
+    }
+});
+
+test('a bare success never suffices when the exact song is contradicted, unreadable or from another listener', async () => {
+    for (const adding of [true, false]) {
+        for (const response of [list(adding ? [] : [track]), { totalCount: 3, items: [] }, { status: 429 },
+            { ...list(adding ? [track] : []), listenerId: '42' }]) {
+            let reads = 0, writes = 0;
+            const api = { request: async route => {
+                if (route.endsWith('Item')) { writes++; return { success: true }; }
+                reads++;
+                return response;
+            }};
+            const result = await changeCollection(api, { id: 'TR:10', collected: adding, listenerId: '17', delayMs: 0 });
+            assert.ok(result.reason);
+            assert.equal(writes, 1);
+            assert.ok(reads > 0 && reads <= 7);
+            if (response.status || response.listenerId === '42') assert.equal(reads, 1);
+        }
+    }
+});
+
+test('a song can arrive after four reads even on a higher collection revision, without a second edit', async () => {
+    for (const adding of [true, false]) {
+        for (const version of [100, 101, undefined]) {
+            let reads = 0, writes = 0;
+            const api = { request: async (route, body) => {
+                if (route.endsWith('Item')) { writes++; return { version: 100, [adding ? 'added' : 'removed']: [track] }; }
+                if (body.request.typePrefixes[0] !== 'TR') return list([]);
+                return { ...list((++reads > 5) === adding ? [track] : []), version };
+            }};
+            const result = await changeCollection(api, { id: 'TR:10', collected: adding, delayMs: 0 });
+            assert.equal(writes, 1);
+            assert.equal(reads, 6);
+            assert.deepEqual(result.lists.songs.map(s => s.id), adding ? ['TR:10'] : []);
+        }
+    }
 });
 
 test('change of listener or logout during a write or readback cannot publish into another session', async t => {
@@ -370,7 +466,7 @@ test('song writes settle through delayed listings without resending the edit or 
                 onSongConfirmed: () => notices.push(calls.length), delayMs: 0 });
             assert.deepEqual(result.lists?.songs?.map(row => row.id), adding ? ['TR:10'] : []);
             assert.equal(songs, 3);
-            assert.deepEqual(notices, echoed ? [1] : []);
+            assert.deepEqual(notices, echoed ? [1] : [4]);
             assert.deepEqual(calls, ['/v6/collections/' + (adding ? 'addItem' : 'removeItem'),
                 ...Array(5).fill('/v6/collections/getSortedByTypes')]);
         }
@@ -420,7 +516,7 @@ test('a persistent disagreement is bounded and sign-out or a rate limit stops re
         const result = await changeCollection(api, { id: 'TR:10', collected: true,
             signal: cancel.signal, delayMs: 0 });
         assert.equal(writes, 1);
-        assert.equal(reads, stop === 'persistent' ? 4 : 2);
+        assert.equal(reads, stop === 'persistent' ? 7 : 2);
         if (stop === 'sign-out') assert.equal(result.reason, 'cancelled');
         else if (stop === 'persistent') assert.equal(result.reason, 'unconfirmed');
         else assert.equal(result.confirmed.id, 'TR:10');

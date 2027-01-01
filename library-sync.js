@@ -1,6 +1,6 @@
 // One instance per signed-in desktop session. Only the main process can
 // choose an account, contact Pandora, or commit imported records to disk.
-const { LibraryStore } = require('./library-store');
+const { LibraryStore, compareVersions } = require('./library-store');
 const { readLibrary, lookupFeedback, changeCollection } = require('./library-reader');
 
 const errors = {
@@ -12,15 +12,26 @@ const errors = {
     cancelled: 'Sync cancelled. You can sync again in Settings.'
 };
 const saveWarning = 'Panedora could not save your library on this device.';
+const collectionErrors = {
+    'access denied': 'Pandora declined this collection change.',
+    'conflicting change': 'Pandora replied with a different change. Check your collection before trying again.',
+    'rate limited': 'Pandora asked us to wait. Check your collection again later.',
+    'service error': 'Pandora is temporarily unavailable. Check your collection again later.',
+    timeout: 'Pandora took too long to respond. Check your collection before trying again.',
+    'time limit': 'Pandora took too long to update. Check your collection again later.',
+    incomplete: 'Pandora returned an incomplete collection. Sync again to check the change.',
+    unconfirmed: 'Pandora’s collection still shows the previous state. Check again later.'
+};
 
 class LibrarySync {
     constructor({ api, account, directory, listenerId, premium, isShuffleStation, publish,
-        read = readLibrary, store = new LibraryStore({ directory, account, premium }) }) {
+        onCollectionFailure, read = readLibrary, store = new LibraryStore({ directory, account, premium }) }) {
         this.api = api;
         this.listenerId = listenerId;
         this.premium = premium;
         this.isShuffleStation = isShuffleStation;
         this.publish = publish;
+        this.onCollectionFailure = onCollectionFailure;
         this.read = read;
         this.store = store;
         this.status = { running: false, loading: true };
@@ -121,20 +132,43 @@ class LibrarySync {
         if (!isCurrent() || typeof id !== 'string' || typeof collected !== 'boolean' ||
             (!collected && !this.store.hasCollected(id))) return failed;
         if (this.collectionEdit) return { success: false, error: 'Another collection change is still in progress.' };
+        // The album and its songs may have arrived after the UI rendered.
+        // An album can be partially collected, so only deduplicate songs.
+        const song = id.startsWith('TR:');
+        if (song && collected && this.store.hasCollected(id)) {
+            this.send(true);
+            return { success: true, unchanged: true };
+        }
+        const initialVersion = this.store.versions.songs;
+        let stage = 'Updating collection', requests = 0;
+        const fail = reason => {
+            // Only internal categories and counts belong in diagnostics.
+            this.onCollectionFailure?.({ stage, reason, requests });
+            return { success: false, error: collectionErrors[reason] || errors[reason] || failed.error };
+        };
         this.collectionEdit = new AbortController();
         try {
             const result = await changeCollection(this.api, { id, collected, listenerId: this.listenerId,
                 signal: this.collectionEdit.signal, isCurrent,
+                progress: update => { stage = update.stage; requests++; },
                 onSongConfirmed: () => {
                     if (isCurrent()) this.publish({ status: this.status, confirmedSong: { id, collected } });
                 }
             });
             if (!isCurrent()) return failed;
-            if (result.reason) return { success: false, error: errors[result.reason] || failed.error };
-            if (!this.store.applyCollectionChange(result, collected)) return failed;
+            if (result.reason) {
+                // An overlapping sync may have already published a complete,
+                // strictly newer list while this read was still in flight.
+                if (song && this.store.versions.songs !== initialVersion &&
+                    compareVersions(this.store.versions.songs, result.conflictingVersion) > 0 &&
+                    this.store.hasCollected(id) === collected) return { success: true };
+                return fail(result.reason);
+            }
+            if (!this.store.applyCollectionChange(result, collected)) return fail('local update failed');
             this.send(true);
             const saved = await this.store.flush().catch(() => false);
             if (!isCurrent()) return failed;
+            if (song && this.store.hasCollected(id) !== collected) return fail('conflicting change');
             if (!saved || this.status.error === saveWarning) {
                 this.status = { ...this.status, error: saved ? null : saveWarning };
                 this.send();
@@ -144,7 +178,7 @@ class LibrarySync {
                 warning: 'Updated on Pandora. Sync your library to refresh the remaining details.' };
             return { success: true };
         } catch {
-            return failed;
+            return isCurrent() ? fail('local update failed') : failed;
         } finally {
             this.collectionEdit = null;
         }

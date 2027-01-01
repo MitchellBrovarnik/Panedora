@@ -71,16 +71,22 @@ window.DesktopLibrary = (() => {
         const current = session;
         editing = { id, save };
         refreshCollectionButtons();
+        const waiting = setTimeout(() => {
+            if (current === session && editing?.id === id) showMixToast('Still checking your collection with Pandora…');
+        }, 4000);
         let result;
         try {
             result = await window.api.library.setCollected(current, { id, collected: save });
         } catch {
             // Never display a raw IPC or service error.
+        } finally {
+            clearTimeout(waiting);
         }
         if (current !== session) return;
         editing = null;
         refreshCollectionButtons();
         if (!result?.success) return showErrorToast(result?.error || 'Could not update your Pandora collection. Try again.');
+        if (result.unchanged) return showMixToast('This song is already in your Pandora collection.');
         if (result.warning) return showErrorToast(result.warning);
         const kind = id.startsWith('AL:') ? 'Album' : 'Song';
         showMixToast(kind + (save ? ' added to your Pandora collection.' : ' removed from your Pandora collection.'));

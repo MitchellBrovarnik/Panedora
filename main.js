@@ -956,6 +956,7 @@ async function login(username, password) {
                 api, account: result.listenerId ? 'listener:' + result.listenerId : 'login:' + username.trim().toLowerCase(),
                 directory: app.getPath('userData'),
                 premium, listenerId: result.listenerId, isShuffleStation,
+                onCollectionFailure: details => diagnostics?.record('Collection change unconfirmed', details),
                 publish: data => {
                     if (session === accountRevision && !playbackBlocked()) sendToUI('UI:LIBRARY', { session, ...data });
                 }

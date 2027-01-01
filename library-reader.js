@@ -52,7 +52,8 @@ function collected(type, item, { annotations }) {
     // Annotations include related artists and albums that may not be saved.
     const meta = annotations?.[id] || {};
     if (meta.pandoraId != null && meta.pandoraId !== id) return;
-    const albumId = [item.albumPandoraId, item.albumId, meta.albumId].find(v => typeof v === 'string' && /^AL:\d{1,20}$/.test(v));
+    const albumId = [item.albumPandoraId, item.albumId, meta.albumPandoraId, meta.albumId]
+        .find(v => typeof v === 'string' && /^AL:\d{1,20}$/.test(v));
     const artistId = [item.artistPandoraId, item.artistId, meta.artistId].find(v => typeof v === 'string' && /^AR:\d{1,20}$/.test(v));
     const album = albumId && annotations?.[albumId];
     const artist = artistId && annotations?.[artistId];
@@ -229,6 +230,11 @@ function requestsFor(api, { signal, isCurrent = () => true, progress = () => {},
                 if (error instanceof Stop) throw error;
                 check();
                 checkListener(error);
+                // net.fetch can return a successful write with no body. Let
+                // the song edit verify against Songs just as for an empty
+                // object. Never accept empty pages or swallow HTTP errors.
+                if (!attempt.aborted && data?.request?.pandoraId?.startsWith('TR:') &&
+                    error?.status >= 200 && error.status < 300 && error.error === 'Invalid JSON' && error.body === '') return {};
                 const reason = attempt.aborted ? 'timeout' : failure(error, api);
                 // Reissue only this exact feedback page. A 429 can also be a
                 // stream conflict or verification challenge, never retry those.
@@ -265,17 +271,17 @@ function requestsFor(api, { signal, isCurrent = () => true, progress = () => {},
 // The first Songs listing can lag behind a successful write. Give Pandora
 // time to catch up, restarting at offset zero so pages never mix revisions.
 // Never retry a write or retry an error such as a rate limit.
-async function readAfterEdit(category, refresh, reader, song, adding, version, delayMs) {
-    const delays = [350, 900, 2100];
+async function readAfterEdit(category, refresh, reader, expectedSongs, adding, delayMs) {
+    // One higher collection revision doesn't prove that the Songs index
+    // has caught up. Space the later checks out under the same 30s limit.
+    const delays = [350, 900, 2100, 3500, 5500, 8000];
     for (let attempt = 0; ; attempt++) {
         const list = savedList(category, categories[category], refresh);
-        const retry = song && attempt < delays.length;
+        const retry = category === 'songs' && expectedSongs.length && attempt < delays.length;
         try {
             while (await list.next()) reader.check();
             if (!retry) return list;
-            if (!list.changedDuringRead) {
-                if (!list.complete || list.rows.has(song) === adding || compareVersions(list.version, version) > 0) return list;
-            }
+            if (!list.changedDuringRead && (!list.complete || expectedSongs.every(id => list.rows.has(id) === adding))) return list;
         } catch (error) {
             if (!retry || !(error instanceof Stop) || error.message !== 'stale') throw error;
         }
@@ -298,21 +304,39 @@ async function changeCollection(api, { id, collected: adding, listenerId, onSong
         checkListener({ listenerId });
         const reply = await request('Updating collection', adding ? '/v6/collections/addItem' : '/v6/collections/removeItem',
             { request: { pandoraId: id } });
-        const changes = adding ? reply.added : reply.removed;
-        if (!Array.isArray(changes)) return { reason: 'unconfirmed' };
+        const delta = adding ? reply.added : reply.removed;
+        const opposite = adding ? reply.removed : reply.added;
+        const changes = Array.isArray(delta) ? delta : [delta];
         version = reply.version;
         for (const item of changes) checkListener(item);
-        const match = changes.find(item => item?.pandoraId === id);
+        // A song write can return no track objects at all, or only related
+        // album/artist changes. Verify against Songs, never trust a bare 2xx.
+        // Reject explicit refusals and changes targeting a different song.
+        if (!album) {
+            const songIds = changes.map(item => item?.pandoraId ?? item)
+                .filter(value => typeof value === 'string' && value.startsWith('TR:'));
+            if (delta === false || (songIds.length && !songIds.includes(id)) ||
+                [opposite].flat().some(item => (item?.pandoraId ?? item) === id)) {
+                return { reason: 'conflicting change' };
+            }
+        }
+        const match = Array.isArray(delta) && changes.find(item => item?.pandoraId === id);
         if (match) {
             confirmed = collected(categories[target], match, reply);
             if (adding && confirmed?.partial) return { reason: 'unconfirmed' };
         }
         // An album operation may report individual tracks. Require the
         // requested album's own listing before accepting such a response.
-        if (album) tracks = changes.map(item => collected('TR', item, reply)).filter(row => row?.albumId === id);
-        // An empty change set alone proves nothing. A complete, fresh Songs
-        // list can still confirm the requested state. Reject unrelated IDs.
-        if (!confirmed && !tracks?.length && (album || changes.length)) return { reason: 'unconfirmed' };
+        let expectedSongs = [id];
+        if (album) {
+            if (!Array.isArray(delta)) return { reason: 'unconfirmed' };
+            const songs = changes.map(item => collected('TR', item, reply)).filter(Boolean);
+            tracks = songs.filter(row => row.albumId === id);
+            if (!confirmed && !tracks.length) return { reason: 'unconfirmed' };
+            // Bare IDs can tell us to recheck Songs. Only tracks explicitly
+            // tied to this album can be applied if that read fails.
+            expectedSongs = songs.filter(row => row.albumId === id || (confirmed && !row.albumId)).map(row => row.id);
+        }
         if (!album && confirmed) onSongConfirmed?.();
         const refresh = async (...args) => {
             const page = await request(...args);
@@ -325,8 +349,7 @@ async function changeCollection(api, { id, collected: adding, listenerId, onSong
         for (const category of [target, album ? 'songs' : 'albums', 'artists']) {
             let list;
             try {
-                const song = !album && category === target ? id : null;
-                list = await readAfterEdit(category, refresh, reader, song, adding, version, options.delayMs);
+                list = await readAfterEdit(category, refresh, reader, expectedSongs, adding, options.delayMs);
             } catch (error) {
                 // An isolated failed page needn't strand the other lists.
                 // Don't retry that page, or continue on throttling or logout.
@@ -334,13 +357,17 @@ async function changeCollection(api, { id, collected: adding, listenerId, onSong
                 serviceFailure = true;
                 continue;
             }
-            if (!list.complete) continue;
+            if (!list.complete) {
+                if (category === target && !confirmed) return { reason: 'incomplete' };
+                continue;
+            }
             if (category === target) {
                 const row = list.rows.get(id);
                 // Never override a complete, current listing that contradicts
                 // the write, particularly an album that is still partial.
-                if (adding !== !!row || row?.partial) return { reason: 'unconfirmed' };
+                if (adding !== !!row || row?.partial) return { reason: 'unconfirmed', conflictingVersion: list.version };
                 if (album && !confirmed && adding && row.partial !== false) return { reason: 'unconfirmed' };
+                if (!album && !confirmed) onSongConfirmed?.();
             }
             lists[category] = [...list.rows.values()];
             versions[category] = list.version;
