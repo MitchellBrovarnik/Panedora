@@ -7460,6 +7460,70 @@ test('only a successful, explicitly approved takeover restores preloading for th
     }
 });
 
+test('one background conflict suspends preloading until a fresh station is actually heard', async () => {
+    for (const prompt of [true, false]) for (const natural of [true, false]) for (const stage of ['mode', 'playlist']) {
+        const s = await smartMix();
+        const next = () => natural ? s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), natural } }) : s.skipTrack();
+        const conflict = { success: false, tracks: [], streamConflict: true };
+        if (prompt) {
+            const read = s.api.getPlaylist;
+            s.api.getPlaylist = async () => conflict;
+            const pending = next();
+            await tick();
+            s.api.getPlaylist = read;
+            s.prompts[0].choose(true);
+            await pending;
+        }
+        const method = stage === 'mode' ? 'getStationModes' : 'getPlaylist';
+        const original = s.api[method];
+        let backgroundReads = 0;
+        s.api[method] = async (...args) => {
+            if (args.at(-1)?.background && ++backgroundReads === 1) return conflict;
+            return original(...args);
+        };
+        const previous = s.identity();
+        assert.equal(await s.prepare({ remaining: 190 }), null);
+        s.invoke('PLAYER:HEARD', previous);
+        assert.equal(s.getCurrentState().shuffleMix.canPreload, false);
+        assert.equal(await s.prepare({ remaining: 10 }), null);
+        assert.equal(backgroundReads, 1, 'no background retry on the same song');
+        await next();
+        assert.match(s.messages.at(-1).data.preloadReason, /another stream/);
+        s.invoke('PLAYER:HEARD', previous);
+        assert.equal(await s.prepare(), null, 'a delayed event cannot reopen preloading');
+        s.invoke('PLAYER:HEARD', s.identity());
+        assert.equal(s.messages.at(-1).data.shuffleMix.canPreload, true);
+        for (let i = 0; i < 3; i++) {
+            assert.equal(s.getCurrentState().shuffleMix.canPreload, true);
+            const ready = await s.prepare({ remaining: 190 });
+            assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+            await next();
+            assert.equal(s.messages.at(-1).data.preparedId, ready.id);
+            assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+        }
+        assert.equal(s.prompts.length, Number(prompt));
+        assert.equal(s.calls.filter(([op]) => op === 'resume').length, Number(prompt));
+    }
+});
+
+test('a failed station start after a background conflict leaves preloads suspended until Play succeeds', async () => {
+    const s = await smartMix();
+    const read = s.api.getPlaylist;
+    s.api.getPlaylist = async () => ({ streamConflict: true, tracks: [] });
+    assert.equal(await s.prepare(), null);
+    s.api.getPlaylist = async () => ({ error: 'Offline', tracks: [] });
+    await s.skipTrack();
+    assert.equal(s.getCurrentState().shuffleMix.canPreload, false);
+    assert.equal(await s.prepare(), null);
+    s.api.getPlaylist = read;
+    assert.equal((await s.resumePlayer()).success, true);
+    assert.equal(await s.prepare(), null);
+    s.invoke('PLAYER:HEARD', s.identity());
+    assert.ok(await s.prepare());
+    assert.equal(s.prompts.length, 0);
+    assert.equal(s.calls.some(([op]) => op === 'resume'), false);
+});
+
 test('a malformed station reply cannot leave Shuffle silent or report a start for missing audio', async () => {
     for (const tracks of [[null], [{ trackToken: 'missing-audio' }], [{ audioURL: ' ' }], { invalid: true }]) {
         const s = await smartMix({ preload: true });
@@ -7506,6 +7570,10 @@ test('a long track has a bounded preload lifetime and a stream conflict disables
     assert.equal(t.getCurrentState().shuffleMix.canPreload, false);
     await t.skipTrack();
     assert.equal(await t.prepare({ remaining: 10 }), null);
+    t.invoke('PLAYER:HEARD', t.identity());
+    assert.equal(t.getCurrentState().shuffleMix.canPreload, true);
+    assert.equal(await t.prepare({ remaining: 10 }), null);
+    assert.equal(t.getCurrentState().shuffleMix.canPreload, false);
     assert.equal(t.calls.some(([op]) => op === 'resume'), false);
     assert.equal(t.prompts.length, 0);
 });
@@ -8112,6 +8180,29 @@ test('station snoozes are validated, scoped to the saved mix and survive a stale
     assert.deepEqual(JSON.parse(profile.json).presets.map(p => p.snoozes), [day.snoozes, night.snoozes]);
 });
 
+test('a snoozed station that played after takeover spends its turn at the buffered natural ending', async () => {
+    const profile = { reads: 0 };
+    const s = await roundPlayer(profile);
+    const preset = { name: 'Trip', ids: ['a', 'b', 'c', 'd'], smart: { preload: true } };
+    s.save(preset);
+    const read = s.api.getPlaylist;
+    s.api.getPlaylist = async () => ({ tracks: [], streamConflict: true });
+    const playing = s.play();
+    await tick();
+    s.api.getPlaylist = read;
+    s.prompts[0].choose(true);
+    const first = await playing;
+    const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...first, remaining: 180 });
+    assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+    s.save({ ...preset, snoozes: { [first.stationId]: 0 } });
+    await s.command('next', { ...first, natural: true });
+    assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+    s.save(preset);
+    assert.equal(s.progress('Trip').completed, 1);
+    assert.deepEqual(JSON.parse(profile.json).rounds[0].completed, [first.stationId]);
+    assert.equal(s.started.length, 2);
+});
+
 test('snoozing the next station retires its pending or ready preload without cutting off the current song', async () => {
     for (const pending of [true, false]) {
         const profile = { reads: 0 };
@@ -8487,6 +8578,70 @@ test('a 3:1 weighted mix advances to a new song when consecutive turns share a s
         assert.equal(s.progress('Pair').completed, (turn + 1) % 4);
     }
     assert.deepEqual(heard.sort(), ['a', 'a', 'a', 'b']);
+});
+
+test('a takeover while waiting for a repeated weighted turn consumes it once and preloads the next station', async () => {
+    for (const natural of [true, false]) for (const decline of [true, false]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile, {
+            Math: Object.assign(Object.create(Math), { random: () => 0 }), setTimeout, clearTimeout
+        });
+        s.save({ name: 'Pair', ids: ['a', 'b'], weights: { a: 3 }, smart: { preload: true } });
+        await s.play();
+        await s.skipTrack();
+        await s.skipTrack();
+        const remaining = () => JSON.parse(profile.json).rounds[0].remaining;
+        assert.deepEqual(remaining(), ['a', 'a']);
+        const read = s.api.getPlaylist;
+        s.api.getPlaylist = async () => ({ tracks: [], streamConflict: true });
+        let pending = s.command('next', { ...s.position(180), natural });
+        await tick();
+        if (decline) {
+            s.prompts[0].choose(false);
+            await pending;
+            assert.equal(s.getCurrentState().isPlaying, false);
+            assert.equal(s.started.length, 3);
+            pending = s.resumePlayer();
+            await tick();
+        }
+        s.api.getPlaylist = read;
+        s.prompts.at(-1).choose(true);
+        await pending;
+        assert.deepEqual(remaining(), ['a']);
+        const current = s.getCurrentState();
+        assert.equal(current.shuffleMix.canPreload, true);
+        const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...current, remaining: 120 });
+        assert.equal(ready.stationId, 'b');
+        assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+        await s.command('next', { ...current, natural: true });
+        assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+        assert.deepEqual(s.started.map(([id]) => id), ['a', 'b', 'a', 'a', 'b']);
+        assert.equal(s.progress('Pair').completed, 0);
+    }
+});
+
+test('a station waking during a weighted takeover gets its turn even if the old refill was already requested', async () => {
+    const s = await roundPlayer({ reads: 0 });
+    const preset = { name: 'Pair', ids: ['a', 'b'], weights: { a: 3 }, smart: { preload: true } };
+    s.save({ ...preset, snoozes: { b: 0 } });
+    const first = await s.play();
+    const read = s.api.getPlaylist;
+    s.api.getPlaylist = async () => ({ tracks: [], streamConflict: true });
+    const ending = s.command('next', { ...first, natural: true });
+    await tick();
+    const gate = Promise.withResolvers();
+    s.api.getPlaylist = async id => {
+        if (id === 'a') await gate.promise;
+        return read(id);
+    };
+    s.prompts[0].choose(true);
+    await tick();
+    s.save(preset);
+    gate.resolve();
+    await ending;
+    assert.deepEqual(s.started.map(([id]) => id), ['a', 'b']);
+    assert.equal(s.progress('Pair').completed, 1);
+    assert.equal(s.progress('Pair').stationId, 'b');
 });
 
 test('a failed refill between consecutive weighted turns leaves the unheard turn available on Play and restart', async () => {

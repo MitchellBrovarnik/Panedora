@@ -685,16 +685,15 @@ function showStreamConflict(stationId, generation = playbackGeneration) {
                 sendToUI('UI:ERROR', { message: resumed.error });
                 return;
             }
-            const result = await getStationPlaylist(stationId, generation, { start: true });
+            const result = await getStationPlaylist(stationId, generation, {
+                start: true, pendingTurn: activeMix?.repeatTakeoverGeneration === generation
+            });
             if (generation !== playbackGeneration) return;
             if (result.streamConflict || result.error || !result.tracks?.length) {
                 sendToUI('UI:ERROR', { message: result.error || 'No tracks available. Please try playing the station again.' });
                 return;
             }
-            if (result.replacementStation) {
-                currentStation = result.replacementStation;
-                stationId = currentStation.stationId;
-            }
+            if (result.replacementStation) currentStation = result.replacementStation;
             // Discard playlist responses requested before this successful takeover.
             playbackGeneration++;
             playlistRefill = null;
@@ -703,12 +702,13 @@ function showStreamConflict(stationId, generation = playbackGeneration) {
             recentSongs.prioritize(currentPlaylist, 0, activeMix?.smart);
             currentTrackIndex = 0;
             streamReclaimed = false;
-            // A background conflict suspends preloads until the listener
-            // explicitly takes over and Pandora supplies a working playlist.
-            if (activeMix) delete activeMix.preloadBlocked;
+            if (activeMix) {
+                delete activeMix.preloadBlocked;
+                delete activeMix.repeatTakeoverGeneration;
+            }
             isPaused = false;
             rememberTrack(currentPlaylist[0]);
-            api.trackStarted(stationId, currentPlaylist[0].trackToken);
+            reportStationStart(currentPlaylist[0]);
             sendPlayerState(getCurrentState());
         } catch (error) {
             if (generation === playbackGeneration) {
@@ -1818,7 +1818,7 @@ async function prepareMix(expected) {
     const options = { isCurrent, background: true, signal: slot.abort.signal };
     const conflict = () => {
         if (attempt) attempt.status = 'another stream';
-        mix.preloadBlocked = true;
+        mix.preloadBlocked = { resumeGeneration: null };
         cancelMixPreparation();
         return null;
     };
@@ -1886,6 +1886,12 @@ async function getStationPlaylist(stationId, generation, options = {}) {
     // A save can land during the handoff, even after a mode was confirmed.
     // Retry that same station without consuming a second turn in the shuffle.
     while (true) {
+        // A takeover can replace the refill for a consecutive weighted turn.
+        // That turn hasn't been drawn yet, and another station may have woken.
+        if (options.pendingTurn) {
+            syncMixRounds(mix);
+            stationId = peekMixStation(mix);
+        }
         // A confirmed removal can land during the outgoing pause, the
         // final mode check or a playlist read. Only a new station start
         // can switch members here. A refill belongs to its current song.
@@ -1919,9 +1925,15 @@ async function getStationPlaylist(stationId, generation, options = {}) {
             if (result.streamConflict) check.conflict = true;
             shuffleTrace.add('failed', check);
         }
-        if (generation !== playbackGeneration || result.streamConflict || isCurrent()) {
-            return replacementStation ? { ...result, replacementStation } : result;
+        if (generation === playbackGeneration && !result.streamConflict) {
+            if (!isCurrent()) continue;
+            if (options.pendingTurn && !result.error && result.tracks?.length) {
+                // As in advanceTrack, draw only once a usable song is available.
+                if (nextMixStation(mix, stationId) !== stationId) continue;
+                replacementStation = currentStations.find(station => station.stationId === stationId);
+            }
         }
+        return replacementStation ? { ...result, replacementStation } : result;
     }
 }
 
@@ -2146,6 +2158,9 @@ async function playStation(stationId, startingAtTrackId = null, mix = null,
     if (result.error) sendToUI('UI:ERROR', { message: result.error });
     else if (!currentPlaylist.length) sendToUI('UI:ERROR', { message: 'No songs were available for this station. Press Play to try again.' });
     if (currentPlaylist.length) {
+        // After a background conflict, wait for the player to actually hear
+        // a fresh station start. A foreground conflict still needs approval.
+        if (mix?.preloadBlocked && !result.preparedId) mix.preloadBlocked.resumeGeneration = generation;
         rememberTrack(currentPlaylist[0]);
         reportStationStart(currentPlaylist[0]);
     }
@@ -2243,6 +2258,11 @@ function refillPlaylist(generation = playbackGeneration) {
             const result = await getStationPlaylist(operation.stationId, generation);
             if (generation !== playbackGeneration || streamReclaimed) return { tracks: [] };
             if (result.streamConflict) {
+                // A declined prompt can be approved later with Play, after
+                // the original Next operation is gone. Ignore idle refills.
+                if (activeMix && skipOperation?.generation === generation && skipOperation.waitingForRepeat) {
+                    activeMix.repeatTakeoverGeneration = generation;
+                }
                 await showStreamConflict(operation.stationId, generation);
                 return { tracks: [], streamConflict: true };
             }
@@ -2340,6 +2360,7 @@ async function advanceTrack(operation, recovering, repeatedTurn = null) {
     const refill = nextIndex >= currentPlaylist.length - 2 ? refillPlaylist(generation) : null;
     let result;
     if (nextIndex >= currentPlaylist.length) {
+        operation.waitingForRepeat = !!repeatedTurn;
         result = await refill;
         // An empty radio playlist can take seconds to refill. Let a newer
         // selection finish and check Up next again before consuming a song
@@ -2983,6 +3004,10 @@ ipcMain.handle('PLAYER:HEARD', (event, expected) => {
     if (!isAppRenderer(event) || !expected?.trackToken || !matchesCurrentTrack(expected) ||
         stationLoading || streamReclaimed || isPaused) return;
     const track = currentPlaylist[currentTrackIndex];
+    if (activeMix?.preloadBlocked?.resumeGeneration === playbackGeneration) {
+        delete activeMix.preloadBlocked;
+        sendPlayerState(getCurrentState());
+    }
     if (activeMix) shuffleTrace?.heard(track, currentStation?.name, expected.usedPreloadedAudio, pauseRevision);
     recentSongs.remember(track);
     rememberHeardSource();
