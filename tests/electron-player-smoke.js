@@ -13,10 +13,9 @@ const { app, BrowserWindow, session, screen, powerMonitor, globalShortcut } = re
 const testData = fs.mkdtempSync(path.join(os.tmpdir(), 'panedora-player-test-'));
 app.setPath('userData', testData);
 app.disableHardwareAcceleration();
-// Exercise the original 2.0 highlights on a patch upgrade with intercepted network fixtures.
-const highlightsVersion = '2.0.0';
+// Exercise a 2.1 upgrade with intercepted network fixtures.
 Object.defineProperty(app, 'isPackaged', { value: true });
-Object.defineProperty(app, 'getVersion', { value: () => '2.0.1' });
+Object.defineProperty(app, 'getVersion', { value: () => '2.1.0' });
 // Allow the interactive website demo, window movement, artwork deadlines and Discord rate limits;
 // each individual waitFor check still has its own short timeout.
 const deadline = setTimeout(() => { console.error('Native player test timed out'); app.exit(1); }, 180000);
@@ -273,8 +272,8 @@ app.whenReady().then(async () => {
     fs.writeFileSync(path.join(diagnosticsDir, `${earlier.getTime()}-00000000-0000-0000-0000-000000000000.json`),
         JSON.stringify({ pid: 0, startedAt: earlier.toISOString(), closedAt: null,
             events: [{ at: earlier.toISOString(), event: 'Window became unresponsive' }] }));
-    // Simulate an install from before What’s new had a version marker.
-    fs.writeFileSync(path.join(testData, 'panedora-config.json'), '{}');
+    // Upgrading to 2.1 must leave the last acknowledged announcement alone.
+    fs.writeFileSync(path.join(testData, 'panedora-config.json'), JSON.stringify({ whatsNewVersion: '2.0.0' }));
     require('../main');
     updates.UpdateChecker = RealUpdateChecker;
     discord.DiscordPresence = RealPresence;
@@ -1270,9 +1269,14 @@ app.whenReady().then(async () => {
     await waitFor(() => run("!document.body.classList.contains('mini-mode') && !document.getElementById('update-banner').hidden"), 'full app restores update banner');
     assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
     await waitFor(() => run('AppState.stations.length === 2'), 'station collection');
-    await waitFor(() => run("document.getElementById('whats-new').open"), 'first sign-in after an upgrade');
-    assert.equal(await run("document.querySelector('.release-version').textContent"), 'v' + highlightsVersion);
-    assert.notEqual(require('../config').getWhatsNewVersion(), highlightsVersion);
+    assert.equal(await run("document.getElementById('whats-new').open"), false, '2.1 opens without an announcement');
+    assert.equal(await run('whatsNew'), null, 'no deferred announcement');
+    assert.equal(require('../config').getWhatsNewVersion(), '2.0.0');
+    // Exercise the retained preview UI independently of the installed release.
+    await run('whatsNew = { version: null, pending: true }; showPendingWhatsNew()');
+    await waitFor(() => run("document.getElementById('whats-new').open"), 'explicit preview');
+    assert.equal(await run("document.querySelector('.release-version').textContent"), 'Preview');
+    assert.match(await run("document.querySelector('#whats-new li').innerText"), /Preload next station/);
     await capture('whats-new');
     await run("document.getElementById('try-new-home').click()");
     await waitFor(() => run("!document.getElementById('whats-new').open && !!document.getElementById('exit-home-preview')"), 'temporary Home after upgrade');
@@ -1287,10 +1291,9 @@ app.whenReady().then(async () => {
     await run("document.getElementById('try-new-home').click()");
     await run("document.getElementById('exit-home-preview').click()");
     assert.equal(await run("document.getElementById('whats-new').open"), true);
-    assert.notEqual(require('../config').getWhatsNewVersion(), highlightsVersion);
     await run("document.querySelector('#whats-new .release-done').click()");
-    await waitFor(() => require('../config').getWhatsNewVersion() === highlightsVersion, 'Got it records the announcement version');
     assert.equal(await run("document.getElementById('whats-new').open"), false);
+    assert.equal(require('../config').getWhatsNewVersion(), '2.0.0', 'a preview does not dismiss a future announcement');
     // The empty test profile emits a startup sign-in toast before fixture login.
     await run("document.querySelectorAll('.error-toast').forEach(toast => toast.remove())");
     await capture('update-banner');
@@ -1815,7 +1818,8 @@ app.whenReady().then(async () => {
         win.reload(); await loaded;
         await waitFor(() => run("AppState.isLoggedIn && document.querySelector('#home-recent .card')?.dataset.id === 'removable-station'"), 'Ctrl+R preserves the recent Home station despite stale collection dates');
         assert.equal(await run("document.querySelector('#stations-list .station-item[data-id]').dataset.id"), 'removable-station');
-        assert.equal(await run("document.getElementById('whats-new').open"), false, 'Reloading does not repeat What’s new');
+        assert.equal(await run("document.getElementById('whats-new').open"), false, 'Reloading keeps What’s new closed');
+        assert.equal(require('../config').getWhatsNewVersion(), '2.0.0');
         assert.equal(require('../config').getStationRecency()['removable-station'], rememberedPlay, 'Reloading does not promote a station again');
     }
     await run("document.querySelector('#home-recent [data-id=\"fixture-station\"]').click()");
@@ -2005,19 +2009,22 @@ app.whenReady().then(async () => {
         const hints = [...smart.querySelectorAll('.mix-help')];
         if (hints.length !== 3 || smart.open || hints.some(hint => hint.checkVisibility())) return false;
         smart.querySelector('summary').click();
+        const settings = editor.querySelector('.mix-settings').getBoundingClientRect();
         if (hints.some(hint => !hint.checkVisibility() || hint.scrollWidth > hint.clientWidth + 1 ||
-            hint.getBoundingClientRect().bottom > editor.querySelector('[role=status]').getBoundingClientRect().top)) return false;
+            hint.getBoundingClientRect().bottom > settings.bottom + 1)) return false;
         const list = editor.querySelector('.mix-options');
         const filter = document.getElementById('mix-filter');
         const top = filter.getBoundingClientRect().top;
         const fits = editor.scrollHeight <= editor.clientHeight + 1 && list.scrollHeight > list.clientHeight &&
-            list.clientHeight >= list.querySelector('label').offsetHeight &&
+            list.getBoundingClientRect().right < settings.left &&
+            list.clientHeight >= 3 * list.querySelector('label').offsetHeight &&
+            settings.bottom <= editor.querySelector('[role=status]').getBoundingClientRect().top &&
             document.querySelector('#mix-play').getBoundingClientRect().bottom <= innerHeight;
         filter.value = 'Station 233';
         filter.dispatchEvent(new Event('input'));
         return fits && list.querySelectorAll('label:not([hidden])').length === 1 &&
             Math.abs(filter.getBoundingClientRect().top - top) < 1;
-    })()`), true, 'themed Shuffle menus, long saved names and filtering fit at minimum window height');
+    })()`), true, 'both Edit mix columns, playback help and filtering fit at minimum window height');
     await run("document.getElementById('mix-tune').showPicker()");
     await waitFor(() => run(`(() => {
         const tune = document.getElementById('mix-tune');

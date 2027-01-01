@@ -161,7 +161,7 @@ function spaceTurns(order, previous, start = 0) {
     return order;
 }
 
-function weightedOrder(ids, weights, previous) {
+function weightedOrder(ids, weights, previous, prepared) {
     const turns = [];
     // Randomize each station's starting point, then spread its extra draws
     // around the round instead of putting duplicate tickets in a single bag.
@@ -171,7 +171,11 @@ function weightedOrder(ids, weights, previous) {
         for (let i = 0; i < count; i++) turns.push({ id, position: (i + offset) / count });
     }
     turns.sort((a, b) => a.position - b.position);
-    return spaceTurns(turns.map(turn => turn.id), previous);
+    const order = turns.map(turn => turn.id);
+    // Prefer the prepared station unless spacing needs a different opener.
+    const index = order.indexOf(prepared);
+    if (index > 0) order.unshift(...order.splice(index, 1));
+    return spaceTurns(order, previous);
 }
 
 // Undefined is the original even shuffle. An empty map is a weighted
