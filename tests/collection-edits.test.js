@@ -40,11 +40,12 @@ test('Premium edits target one ID on Pandora, refresh related music and survive 
         return { complete: true };
     });
     const calls = [];
-    const lists = { AL: [{ ...album, collectedTrackCount: 2 }], AR: [artist], TR: [track, extra[0]] };
+    const lists = { AL: [{ ...album, artistId: 'AR:2', collectedTrackCount: 2 }],
+        AR: [artist, { ...artist, pandoraId: 'AR:3' }], TR: [track, { ...extra[0], artistId: 'AR:3' }] };
     api.request = async (route, body, config) => {
         calls.push([route, body, config.background, config.isCurrent(), !!config.signal]);
         if (route.endsWith('/addItem')) return { version: 100,
-            added: [artist, { ...track, audioURL: 'private', trackToken: 'private' }] };
+            added: [artist, { ...track, artistPandoraId: 'AR:2', audioURL: 'private', trackToken: 'private' }] };
         if (route.endsWith('/removeItem')) return { version: 100, removed: [track] };
         return page(body, lists);
     };
@@ -61,6 +62,8 @@ test('Premium edits target one ID on Pandora, refresh related music and survive 
     gate.resolve();
     await sync.pending;
     assert.deepEqual(snapshot().songs.map(x => x.id), ['TR:10', 'TR:11']);
+    assert.deepEqual(snapshot().songs.map(x => x.artistId), ['AR:2', 'AR:3']);
+    assert.equal(snapshot().albums[0].artistId, 'AR:2');
     assert.equal(snapshot().albums[0].partial, true);
     assert.equal(snapshot().playlists[0].id, 'PL:1');
     const lastSync = snapshot().lastSync;
@@ -69,6 +72,7 @@ test('Premium edits target one ID on Pandora, refresh related music and survive 
     lists.AL = [];
     assert.deepEqual(await sync.setCollected('TR:10', false), { success: true });
     assert.deepEqual(snapshot().songs.map(x => x.id), ['TR:11']);
+    assert.equal(snapshot().songs[0].artistId, 'AR:3');
     assert.equal(snapshot().liked[0].id, 'TR:10');
     assert.equal(snapshot().albums.length, 0);
     assert.equal(snapshot().lastSync, lastSync);
@@ -591,7 +595,9 @@ test('a late collection response cannot roll back a newer Pandora version from a
         if (route.endsWith('/getStations')) return { stations: [], totalStations: 0 };
         if (route.endsWith('/addItem')) return { version, added: [track] };
         const type = body.request.typePrefixes?.[0];
-        const reply = { ...list(type === 'TR' ? version === 2 ? [track] : [track, extra[0]] : []), version };
+        const saved = version === 2 ? [{ ...track, artistId: 'AR:2' }]
+            : [{ ...track, artistId: 'AR:3' }, { ...extra[0], artistId: 'AR:2' }];
+        const reply = { ...list(type === 'TR' ? saved : []), version };
         if (version === 2 && type === 'AR') {
             started.resolve();
             await gate.promise;
@@ -607,10 +613,11 @@ test('a late collection response cannot roll back a newer Pandora version from a
     gate.resolve();
     assert.deepEqual(await edit, { success: true });
     assert.deepEqual(snapshot().songs.map(s => s.id), ['TR:10', 'TR:11']);
+    assert.deepEqual(snapshot().songs.map(s => s.artistId), ['AR:3', 'AR:2']);
     await sync.close();
     const fresh = new LibrarySync(options);
     await fresh.open();
-    assert.equal(fresh.store.snapshot().songs.length, 2);
+    assert.deepEqual(fresh.store.snapshot().songs.map(s => s.artistId), ['AR:3', 'AR:2']);
     await fresh.close();
 });
 

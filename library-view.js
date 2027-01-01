@@ -557,7 +557,14 @@
                 link.dataset.id = artist.id;
                 list.append(link);
             }
-            const byArtist = item => current.name && key(item.artist) === key(current.name);
+            // Older caches and some Pandora rows have only a display name.
+            // Check the whole library, including categories mid-refresh, so
+            // a filter or partial sync cannot make an ambiguous name unique.
+            const name = key(current.name);
+            const uniqueName = name && !data.library.artists.some(a => a.id !== current.id && key(a.name) === name) &&
+                ![data.library.songs, data.library.albums].some(rows => rows?.some(item =>
+                    item.artistId && item.artistId !== current.id && key(item.artist) === name));
+            const byArtist = item => item.artistId ? item.artistId === current.id : uniqueName && key(item.artist) === name;
             const songs = (data.library.songs || []).filter(byArtist);
             const albums = (data.library.albums || []).filter(byArtist);
             const browse = button('Browse artist', () => handlers.openArtist(current), 'lv-action lv-primary', 'Browse artist ›');
@@ -640,6 +647,7 @@
             const songs = saved.filter(item => {
                 if (item.albumId) return item.albumId === current.id;
                 if (positions.size) return positions.has(item.id);
+                if (item.artistId && current.artistId && item.artistId !== current.artistId) return false;
                 return uniqueRelease && key(item.artist) === key(current.artist) && key(item.album) === key(current.name);
             });
             // Sort a copy of the saved rows, never the Songs tab or queue.

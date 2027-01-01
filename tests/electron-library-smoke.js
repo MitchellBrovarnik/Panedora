@@ -45,6 +45,9 @@ app.whenReady().then(async () => {
     const deletes = [];
     const replies = { AR: 'Test Artist', AL: 'Test Album', TR: 'Collected Song', PL: 'Saved Playlist' };
     const extras = {
+        'AR:11': { name: 'Test Artist' },
+        'AL:11': { name: 'Other album', artistName: 'Test Artist', artistId: 'AR:11' },
+        'TR:11': { name: 'Other song', artistName: 'Test Artist', artistId: 'AR:11', albumId: 'AL:11' },
         'AL:20': { name: 'A new album', trackCount: 2, artistName: 'New Artist' },
         'AR:20': { name: 'New Artist' },
         'TR:20': { name: 'First track', artistName: 'New Artist', albumId: 'AL:20' },
@@ -149,7 +152,9 @@ app.whenReady().then(async () => {
                 for (const item of items) {
                     if (item.pandoraId === 'AL:20') item.collectedTrackCount = added.has('TR:20') ? 2 : 1;
                 }
-                items.push({ pandoraId: id, addedTime: 1700000000, ...(type === 'TR' && { albumId: 'AL:10' }) });
+                items.push({ pandoraId: id, addedTime: 1700000000, ...(type === 'TR' && { albumId: 'AL:10' }),
+                    ...(['AL', 'TR'].includes(type) && { artistPandoraId: 'AR:10' }) });
+                if (type !== 'PL') items.push({ pandoraId: type + ':11' });
                 return json({ totalCount: items.length, items,
                     annotations: { ...extras, [id]: { name: replies[type], artistName: 'Test Artist', totalTracks: 6 } } });
             }
@@ -179,6 +184,16 @@ app.whenReady().then(async () => {
         assert.equal(await run("document.querySelector('.lv-tab[aria-selected=true]').dataset.tab"), name);
     };
     const contents = () => run("document.getElementById('library-browser').textContent");
+    // The two Test Artist entries share a name. Check their actual recording
+    // and release IDs after import, disk restore and collection changes.
+    const checkNamesakes = async () => {
+        await tab('artists');
+        for (const n of [10, 11]) {
+            await run(`document.querySelector('.lv-artists [data-id="AR:${n}"]').click()`);
+            assert.deepEqual(await run(`[...document.querySelectorAll('.lv-artist-detail [data-collection-id]')]
+                .map(button => button.dataset.collectionId).sort()`), ['AL:' + n, 'TR:' + n]);
+        }
+    };
     const themed = async selector => assert.ok(await run(`(() => {
         const field = document.querySelector(${JSON.stringify(selector)});
         return field && getComputedStyle(field, '::picker(select)').appearance === 'base-select' &&
@@ -211,6 +226,7 @@ app.whenReady().then(async () => {
         assert.ok((await contents()).includes(expected), 'Missing ' + name);
         if (['liked', 'songs', 'playlists'].includes(name)) await themed('#library-section .lv-picker');
     }
+    await checkNamesakes();
     await tab('songs');
     await run("document.querySelector('.lv-queue').click()");
     await until(() => run("AppState.playerState.queue?.[0]?.id === 'TR:10'"), 'queued collected song');
@@ -263,6 +279,7 @@ app.whenReady().then(async () => {
     assert.equal(deletes.length, 3);
     assert.deepEqual(deletes[2], { feedbackId: 'fixture-like' });
     assert.doesNotMatch(await contents(), /Liked Song/);
+    await checkNamesakes();
     await run("renderPage('search'); AppState.searchQuery='Test'; window.api.content.search('Test')");
     const bookmark = id => `document.querySelector('[data-collection-id="${id}"]')`;
     const click = id => run(bookmark(id) + '.click()');
@@ -286,7 +303,7 @@ app.whenReady().then(async () => {
         [row.dataset.id, row.querySelector('.lv-track-number')?.textContent])`);
     await until(async () => (await numberedSongs())[0]?.[1] === '1', 'album order without starting playback');
     assert.deepEqual(await numberedSongs(), [['TR:21', '1'], ['TR:20', '2']]);
-    await tab('artists');
+    await checkNamesakes();
     assert.match(await contents(), /New Artist/);
     await run(`document.querySelector('.lv-member[data-id="AR:20"]').click()`);
     assert.ok(await checked('TR:20', true));

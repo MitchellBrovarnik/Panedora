@@ -157,6 +157,53 @@ test('one automatic import per account, disk-only startup, then an explicit refr
     await fresh.close();
 });
 
+test('manual sync upgrades name-only caches, preserves sparse IDs and accepts later corrections per release and song', async t => {
+    const { api, options, last } = await fixture(t);
+    let version = 1, requests = 0;
+    api.request = async (endpoint, body) => {
+        ++requests;
+        if (endpoint.endsWith('/getStations')) return { stations: [], totalStations: 0 };
+        const type = body.request.typePrefixes?.[0];
+        if (!type) return { totalCount: 0 };
+        const items = [1, 2].map(n => {
+            const pandoraId = type + ':' + n;
+            if (type === 'AR') return { pandoraId, name: 'Echo' };
+            const row = { pandoraId, artistName: 'Echo' };
+            if (version === 2) row.artistPandoraId = 'AR:' + n;
+            if (version === 3 && type === 'AL') row.pandoraId = 'invalid';
+            if (version === 4 && n === 2) row.artistId = 'AR:1';
+            return row;
+        });
+        return { version, totalCount: 2, items: version === 3 ? items.reverse() : items };
+    };
+    options.read = (client, params) => readLibrary(client, { ...params, delayMs: 0 });
+    const check = expected => {
+        assert.equal(last().artists.length, 2);
+        for (const rows of [last().songs, last().albums]) {
+            assert.deepEqual(rows.slice().sort((a, b) => a.id.localeCompare(b.id)).map(row => row.artistId), expected);
+        }
+    };
+    const first = new LibrarySync(options);
+    await first.open();
+    await first.pending;
+    check([undefined, undefined]);
+    await first.close();
+    const sync = new LibrarySync(options);
+    await sync.open();
+    assert.equal(requests, 5);
+    for (version of [2, 3, 4]) {
+        assert.equal(sync.start(), true);
+        await sync.pending;
+        check(['AR:1', version === 4 ? 'AR:1' : 'AR:2']);
+    }
+    await sync.close();
+    const restored = new LibrarySync(options);
+    await restored.open();
+    check(['AR:1', 'AR:1']);
+    assert.equal(requests, 20);
+    await restored.close();
+});
+
 test('concurrent rating and undo beat an older page, including across reload', async t => {
     const { options, last } = await fixture(t);
     const started = Promise.withResolvers(), gate = Promise.withResolvers();
