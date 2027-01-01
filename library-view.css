@@ -112,8 +112,15 @@
 :is(.lv-track, .lv-member) .lv-art { width: 3.25em; border-radius: 6px; }
 .lv-compact .lv-art { width: 2.6em; }
 .lv-song-actions { display: flex; align-items: center; justify-content: space-between; }
-.lv-queue { display: grid; place-items: center; width: 2.5em; height: 2.5em; border-radius: 50%; }
-.lv-queue:hover { background: var(--glass-active); }
+.lv-row.is-current {
+    background: linear-gradient(106deg, color-mix(in srgb, var(--accent) 20%, transparent),
+        color-mix(in srgb, var(--lv-ink) 10%, transparent));
+    box-shadow: inset 3px 0 var(--lv-ink), inset 0 0 0 1px var(--glass-border-hover);
+}
+.lv-row.is-current :is(strong, .lv-track-number) { color: var(--lv-ink); }
+.lv-queue { width: 2.5em; height: 2.5em; border: 0; }
+.lv-queue:not(:hover, [aria-pressed="true"]) { color: var(--text-2); background: transparent; }
+.lv-queue[aria-pressed="true"] { color: #101018; background: var(--lv-ink); }
 .lv-collect {
     display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
     width: 32px; height: 32px; color: var(--text-2); border-radius: 50%;

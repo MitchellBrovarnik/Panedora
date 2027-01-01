@@ -9,7 +9,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 // Exercise the renderer and mix editor together with the desktop adapter.
 function setup(t) {
     const { window } = new JSDOM(`<div id="search-container"></div><div id="main-scroll"><div id="page-content"></div></div>
-        <span id="now-playing-title"></span><span id="now-playing-artist"></span>`,
+        <span id="now-playing-title"></span><span id="now-playing-artist"></span><button id="lyrics-btn"></button>
+        <button id="play-pause-btn"><svg id="play-icon"></svg></button>`,
         { runScripts: 'outside-only', pretendToBeVisual: true });
     t.after(() => window.close());
     window.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
@@ -21,6 +22,7 @@ function setup(t) {
     let saved = { mode: 'custom', ids: ['1'], activePreset: 'Morning',
         presets: [{ name: 'Morning', ids: ['1'] }, { name: 'Evening', ids: ['2'] }] };
     const content = {
+        queue: async action => action === 'get' ? { queue: [] } : false,
         getMix: async () => structuredClone(saved),
         saveMix: async draft => {
             saved = draft.selectOnly ? { ...saved, activePreset: draft.activePreset } : structuredClone(draft);
@@ -30,7 +32,7 @@ function setup(t) {
     };
     window.api = { content };
     const read = file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
-    window.eval(['components.js', 'library-view.js', 'library-desktop.js', 'renderer.js'].map(read).join('\n') + `
+    window.eval(['components.js', 'radio-home.js', 'library-view.js', 'library-desktop.js', 'renderer.js'].map(read).join('\n') + `
         document.removeEventListener('DOMContentLoaded', init);
         window.ui = { AppState, renderLibraryPage, renderPage, updatePlayerUI };
     `);
@@ -39,6 +41,7 @@ function setup(t) {
     AppState.currentPage = 'library';
     AppState.stations = ['1', '2'].map(id => ({ id, stationId: id, name: 'Radio ' + id }));
     window.DesktopLibrary.login({ isLoggedIn: true, historySession: 3 });
+    void window.SongQueue.login({ isLoggedIn: true, premium: true });
     const publish = library => window.DesktopLibrary.receive({ session: 3, library, status: { running: true } });
     const find = selector => window.document.querySelector(selector);
     function change(selector, value, event = 'change') {
@@ -486,6 +489,53 @@ test('Browse artist restores an updated album bookmark and removes the exact rel
     assert.deepEqual(plays, []);
     assert.equal(button().getAttribute('aria-pressed'), 'false');
     assert.equal(find('#search-albums [data-collection-id="AL:3"]').getAttribute('aria-pressed'), 'true');
+});
+
+test('Library shows the live queue and current track when browsing an album and returning from Search', async t => {
+    const { window, AppState, find, publish, updatePlayerUI, content, renderPage } = setup(t);
+    AppState.premium = true;
+    const songs = [23, 24].map(n => ({ id: 'TR:' + n, name: 'Title ' + n, artist: 'Artist', albumId: 'AL:2' }));
+    const albums = [{ id: 'AL:2', name: 'Two', trackIds: songs.map(song => song.id) }];
+    const calls = [];
+    content.queue = async (action, item) => { calls.push([action, item.id, item.title]); return true; };
+    const button = n => find('.lv-row[data-id="TR:' + n + '"] .lv-queue');
+    const checked = n => button(n).getAttribute('aria-pressed') === 'true';
+    const current = () => find('.lv-row.is-current')?.dataset.id;
+    const player = n => updatePlayerUI({ trackToken: 'token' + n, catalogId: 'TR:' + n, trackEnded: false });
+    player(23);
+    publish({ songs, albums });
+    find('#library-tab-albums').click();
+    assert.equal(current(), 'TR:23');
+    button(23).click();
+    button(24).click();
+    assert.equal(checked(23), false, 'wait for the real queue');
+    updatePlayerUI({ queue: songs });
+    assert.ok(checked(23) && checked(24));
+    assert.equal(button(23).title, 'Remove from queue');
+    assert.equal(current(), 'TR:23');
+    button(23).click();
+    updatePlayerUI({ queue: [songs[1]] });
+    assert.ok(!checked(23) && checked(24));
+    assert.deepEqual(calls, [['add', 'TR:23', 'Title 23'], ['add', 'TR:24', 'Title 24'], ['remove', 'TR:23', 'Title 23']]);
+    publish({ songs, albums });
+    assert.ok(checked(24));
+    const same = button(24);
+    renderPage('search');
+    updatePlayerUI({ queue: [] });
+    player(24);
+    renderPage('library');
+    assert.equal(button(24), same);
+    assert.equal(checked(24), false);
+    assert.equal(current(), 'TR:24');
+    updatePlayerUI({ isPlaying: false });
+    assert.equal(current(), 'TR:24');
+    updatePlayerUI({ trackEnded: true });
+    assert.equal(current(), undefined);
+    player(23);
+    updatePlayerUI({ trackToken: 'unknown' });
+    assert.equal(current(), undefined);
+    await tick();
+    assert.equal(window.document.querySelectorAll('.lv-queue[aria-pressed=true]').length, 0);
 });
 
 test('Now Playing keeps the current collection control through partial updates and drops stale IDs at song changes', t => {

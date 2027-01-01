@@ -397,6 +397,23 @@
             (select || cancel).focus();
         }
 
+        let playingId;
+        function markPlaying(row) {
+            const active = row.dataset.id === playingId;
+            row.classList.toggle('is-current', active);
+            const target = row.querySelector('.lv-play') || row;
+            if (active) target.setAttribute('aria-current', 'true');
+            else target.removeAttribute('aria-current');
+        }
+
+        // A track or queue transition shouldn't redraw the list, move focus
+        // or change the user's scroll position while browsing the album.
+        function syncPlaying(id) {
+            if (id === playingId) return;
+            playingId = id;
+            panel.querySelectorAll('.lv-songs .lv-row[data-id]').forEach(markPlaying);
+        }
+
         function songList(items, mode = 'compact', positions) {
             const list = element('div', 'lv-songs lv-' + mode);
             if (mode !== 'compact') {
@@ -427,9 +444,12 @@
                 }
                 row.append(element('span', 'lv-time', duration(song.duration)));
                 if (data.premium) {
-                    const queue = button('Add ' + name + ' to queue', () => handlers.queueSong(song), 'lv-queue', icon('add'));
-                    queue.title = 'Add to queue';
-                    const actions = element('div', 'lv-song-actions', queue);
+                    const actions = element('div', 'lv-song-actions');
+                    const queue = handlers.queueButton?.(song);
+                    if (queue) {
+                        queue.classList.add('lv-queue');
+                        actions.append(queue);
+                    }
                     const collect = handlers.collectionButton?.(song);
                     if (collect) actions.append(collect);
                     row.append(actions);
@@ -444,6 +464,7 @@
                     remove.disabled = !song.stationIds?.length;
                     row.append(remove);
                 }
+                if (playingId === song.id) markPlaying(row);
                 return row;
             });
             return list;
@@ -734,7 +755,7 @@
             render(refresh);
         }
 
-        return { update, selectMix, destroy() { clearTimeout(orderTimer); closeRemoval(); } };
+        return { update, selectMix, syncPlaying, destroy() { clearTimeout(orderTimer); closeRemoval(); } };
     }
 
     window.PanedoraLibrary = { mount };

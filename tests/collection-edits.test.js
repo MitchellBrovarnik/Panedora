@@ -141,6 +141,32 @@ test('saving a song already in a collected album refreshes the bookmark without 
     assert.equal(writes, 0);
 });
 
+test('an album-only acknowledgement rechecks lagging song membership without repeating the write', async () => {
+    for (const adding of [true, false]) {
+        for (const stalePages of [0, 1, 2, 10]) {
+            let reads = 0, writes = 0;
+            const other = { ...track, pandoraId: 'TR:55', albumPandoraId: 'AL:33' };
+            const api = { request: async (route, body) => {
+                if (route.endsWith('Item')) {
+                    writes++;
+                    return { [adding ? 'added' : 'removed']: [{ pandoraId: album.pandoraId }] };
+                }
+                if (body.request.typePrefixes[0] !== 'TR') return page(body, {
+                    AL: adding ? [{ ...album, collectedTrackCount: 3 }] : []
+                });
+                const stale = ++reads <= stalePages;
+                const saved = adding ? (stale ? [track] : [track, ...extra]) : (stale ? [track, ...extra] : []);
+                return list([other, ...saved]);
+            } };
+            const result = await changeCollection(api, { id: album.pandoraId, collected: adding, delayMs: 0 });
+            assert.equal(writes, 1);
+            assert.equal(reads, Math.min(stalePages + 1, 3));
+            assert.equal(result.lists.songs[0].id, other.pandoraId);
+            if (stalePages < 3) assert.equal(result.lists.songs.length, adding ? 4 : 1);
+        }
+    }
+});
+
 test('album changes recheck stale Songs only for tracks belonging to that album', async () => {
     for (const adding of [true, false]) {
         let reads = 0, writes = 0;

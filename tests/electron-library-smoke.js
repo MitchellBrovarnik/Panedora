@@ -108,7 +108,7 @@ app.whenReady().then(async () => {
                 for (const item of items) {
                     if (item.pandoraId === 'AL:20') item.collectedTrackCount = added.has('TR:20') ? 2 : 1;
                 }
-                items.push({ pandoraId: id, addedTime: 1700000000 });
+                items.push({ pandoraId: id, addedTime: 1700000000, ...(type === 'TR' && { albumId: 'AL:10' }) });
                 return json({ totalCount: items.length, items,
                     annotations: { ...extras, [id]: { name: replies[type], artistName: 'Test Artist', totalTracks: 6 } } });
             }
@@ -164,9 +164,20 @@ app.whenReady().then(async () => {
     await tab('songs');
     await run("document.querySelector('.lv-queue').click()");
     await until(() => run("AppState.playerState.queue?.[0]?.id === 'TR:10'"), 'queued collected song');
+    assert.equal(await run("document.querySelector('.lv-queue').getAttribute('aria-pressed')"), 'true');
     await tab('liked');
     await run("document.querySelector('.lv-queue').click()");
     await until(() => run("AppState.playerState.queue?.[1]?.id === 'TR:1'"), 'queued liked song');
+    await tab('albums');
+    await run("document.querySelector('.lv-albums [data-id=\"AL:10\"]').click()");
+    const queued = () => run("document.querySelector('.lv-row[data-id=\"TR:10\"] .lv-queue')?.getAttribute('aria-pressed')");
+    assert.equal(await queued(), 'true');
+    await run("document.querySelector('.lv-row[data-id=\"TR:10\"] .lv-queue').click()");
+    await until(async () => await queued() === 'false', 'removed one song from the queue');
+    assert.deepEqual(await run("AppState.playerState.queue.map(item => item.id)"), ['TR:1']);
+    await run("document.querySelector('.lv-row[data-id=\"TR:10\"] .lv-queue').click()");
+    await until(async () => await queued() === 'true', 'requeued from album');
+    await tab('liked');
     const disliked = () => run(`[...document.querySelectorAll('.lv-toolbar button')]
         .find(button => button.textContent.startsWith('Disliked')).click()`);
     const confirm = () => run("document.querySelector('.lv-remove-dialog .stream-dialog-primary').click()");

@@ -29,6 +29,12 @@ function setup(t, initial = {}) {
     for (const action of ['playSong', 'queueSong', 'playStation', 'playMix', 'editMix', 'openArtist', 'openAlbum']) {
         handlers[action] = value => calls.push([action, value]);
     }
+    handlers.queueButton = song => {
+        const button = document.createElement('button');
+        button.setAttribute('aria-label', 'Add ' + song.name + ' to queue');
+        button.onclick = () => handlers.queueSong(song);
+        return button;
+    };
     const view = window.PanedoraLibrary.mount(one('#root'), handlers);
     let state = {
         tab: 'stations', query: '', premium: true, status: {}, mixes: [],
@@ -306,6 +312,34 @@ test('album rows use release positions through removal and recollection without 
     update({ tab: 'songs', library });
     assert.deepEqual(numbers(), []);
     assert.deepEqual(all('.lv-row[data-id]').map(row => row.dataset.id), [other.id, trackIds[17], trackIds[2], 'TR:999', trackIds[6]]);
+});
+
+test('the current song follows the recording across pagination, a different release and an album refresh', t => {
+    const { view, one, update, document } = setup(t);
+    const songs = Array.from({ length: 86 }, (_, i) => ({ ...song, id: 'TR:' + (i + 1) }));
+    const album = { id: song.albumId, name: song.album, trackIds: songs.map(row => row.id) };
+    const library = { albums: [album], songs };
+    view.syncPlaying('TR:84');
+    update({ tab: 'albums', library });
+    const current = () => one('.lv-row.is-current .lv-play[aria-current=true]')?.closest('.lv-row')?.dataset.id;
+    assert.equal(current(), undefined);
+    one('.lv-more').click();
+    assert.equal(current(), 'TR:84');
+    const focused = one('.lv-queue');
+    focused.focus();
+    one('.lv-album-detail').scrollTop = 320;
+    view.syncPlaying('TR:86');
+    assert.equal(current(), 'TR:86');
+    assert.equal(document.activeElement, focused);
+    assert.equal(one('.lv-album-detail').scrollTop, 320);
+    update({ library: { ...library, songs: songs.slice(1) } });
+    assert.equal(current(), 'TR:86');
+    view.syncPlaying('TR:300');
+    assert.equal(one('.is-current'), null, 'a matching title does not identify a recording');
+    view.syncPlaying('TR:13');
+    assert.equal(current(), 'TR:13');
+    view.syncPlaying(null);
+    assert.equal(one('.is-current, [aria-current]'), null);
 });
 
 test('a soundtrack credited to different artists can resolve an unassigned song by ID', async t => {

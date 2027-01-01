@@ -447,6 +447,9 @@ function renderPage(page, origin = null) {
     updateFooterThumbVisibility();
 
     if (origin?.restore?.()) {
+        // Queue changes made while the original rows were detached are
+        // already in SongQueue, but those buttons missed the live update.
+        window.SongQueue?.refreshButtons?.(DOM.pageContent);
         if (mainScroll) mainScroll.scrollTop = origin.top;
         return;
     }
@@ -461,6 +464,7 @@ function renderPage(page, origin = null) {
         case 'artist':
             DOM.pageContent.replaceChildren(origin.browser);
             window.DesktopLibrary?.refreshCollectionButtons?.();
+            window.SongQueue?.refreshButtons?.(DOM.pageContent);
             break;
         case 'library':
             // Explicit navigation also returns from the artist catalog.
@@ -4072,6 +4076,9 @@ function updatePlayerUI(state) {
     }
     AppState.playerState = { ...AppState.playerState, ...state };
     window.SongQueue?.sync(state.queue);
+    if (changedTrack || state.catalogId !== undefined || state.trackEnded !== undefined) {
+        window.DesktopLibrary?.syncPlaying?.();
+    }
     if (archive?.active && archive.active.token === state.trackToken && state.feedback !== undefined &&
         archive.active.row.feedback !== (state.feedback || '')) {
         archive.active.row.feedback = state.feedback || '';

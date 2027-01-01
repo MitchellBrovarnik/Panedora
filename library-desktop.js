@@ -195,8 +195,15 @@ window.DesktopLibrary = (() => {
         };
     }
 
+    function syncPlaying() {
+        if (!root?.isConnected) return;
+        const state = AppState.playerState;
+        view.syncPlaying(state.trackEnded ? null : state.catalogId);
+    }
+
     function refresh() {
         if (!root?.isConnected || AppState.currentPage !== 'library') return;
+        syncPlaying();
         view.update({ tab, query: AppState.libraryFilter || '', premium: AppState.premium,
             stations: AppState.stations, mixes, library, status });
     }
@@ -333,16 +340,9 @@ window.DesktopLibrary = (() => {
                 if (station) playStation(station);
             },
             playSong: song => play(song, 'catalog-track'),
-            queueSong: async song => {
-                const current = session;
-                const ok = await window.api.content.queue('add', {
-                    id: song.id, title: song.name, artist: song.artist
-                }).catch(() => false);
-                if (current === session) {
-                    if (ok) showMixToast('Added to queue.');
-                    else showErrorToast('Could not add this song. Check your queue.');
-                }
-            },
+            queueButton: song => window.SongQueue.createButton({
+                id: song.id, title: song.name || 'Untitled', artist: song.artist
+            }),
             openArtist, openAlbum
         });
     }
@@ -361,5 +361,5 @@ window.DesktopLibrary = (() => {
         return stations;
     }
 
-    return { login, receive, mount, render, remember, bindSettings, refreshMixes, collectionButton, refreshCollectionButtons };
+    return { login, receive, mount, render, remember, bindSettings, refreshMixes, syncPlaying, collectionButton, refreshCollectionButtons };
 })();

@@ -654,15 +654,13 @@ window.SongQueue = (() => {
             <path d="${queued ? 'M3 8l3.5 3.5L13 5' : 'M8 3v10M3 8h10'}"/></svg>`;
     }
 
-    function addButton(row, track) {
+    function createButton(track) {
         if (!enabled) return;
         const id = track.catalogId || track.id;
-        const existing = row.querySelector('.queue-add');
-        if (existing?.dataset.queueId === id) return;
-        existing?.remove();
         if (!/^TR:\d+$/.test(id)) return;
         const item = { id, title: track.songTitle || track.title, artist: track.artistName || track.artist };
         const button = document.createElement('button');
+        button.type = 'button';
         button.className = 'queue-add';
         button.dataset.queueId = id;
         button.dataset.song = item.title;
@@ -671,7 +669,20 @@ window.SongQueue = (() => {
             void change(button.getAttribute('aria-pressed') === 'true' ? 'remove' : 'add', item);
         };
         mark(button);
-        row.append(button);
+        return button;
+    }
+
+    function addButton(row, track) {
+        if (!enabled) return;
+        const existing = row.querySelector('.queue-add');
+        if (existing?.dataset.queueId === (track.catalogId || track.id)) return;
+        existing?.remove();
+        const button = createButton(track);
+        if (button) row.append(button);
+    }
+
+    function refreshButtons(root = document) {
+        if (enabled) root.querySelectorAll('.queue-add').forEach(mark);
     }
 
     function bindQueueRow(row, item, index) {
@@ -819,7 +830,7 @@ window.SongQueue = (() => {
         items = queue;
         trigger.querySelector('span').textContent = items.length || '';
         trigger.setAttribute('aria-label', 'Song queue, ' + items.length + ' songs');
-        document.querySelectorAll('.queue-add').forEach(mark);
+        refreshButtons();
         draw();
     }
 
@@ -845,5 +856,5 @@ window.SongQueue = (() => {
         if (initialRead === request) sync(state?.queue);
     }
 
-    return { login, addButton, sync };
+    return { login, addButton, createButton, refreshButtons, sync };
 })();

@@ -285,17 +285,27 @@ async function readAlbumOrder(api, id, { listenerId, ...options }) {
 // The first Songs listing can lag behind a successful write. Give Pandora
 // time to catch up, restarting at offset zero so pages never mix revisions.
 // Never retry a write or retry an error such as a rate limit.
-async function readAfterEdit(category, refresh, reader, expectedSongs, adding, delayMs) {
+async function readAfterEdit(category, refresh, reader, expectedSongs, adding, delayMs, albumCount) {
     // One higher collection revision doesn't prove that the Songs index
     // has caught up. Space the later checks out under the same 30s limit.
     const delays = [350, 900, 2100, 3500, 5500, 8000];
+    // Some album writes acknowledge just the album. Its confirmed count
+    // can expose a stale Songs page, but unavailable tracks can also cause
+    // gaps. Only check twice more and never invent or delete song rows.
+    const retries = expectedSongs.length ? delays.length : albumCount ? 2 : 0;
+    function matches(rows) {
+        if (expectedSongs.length) return expectedSongs.every(id => rows.has(id) === adding);
+        let count = 0;
+        for (const song of rows.values()) if (song.albumId === albumCount.id) count++;
+        return count === albumCount.total;
+    }
     for (let attempt = 0; ; attempt++) {
         const list = savedList(category, categories[category], refresh);
-        const retry = category === 'songs' && expectedSongs.length && attempt < delays.length;
+        const retry = category === 'songs' && attempt < retries;
         try {
             while (await list.next()) reader.check();
             if (!retry) return list;
-            if (!list.changedDuringRead && (!list.complete || expectedSongs.every(id => list.rows.has(id) === adding))) return list;
+            if (!list.changedDuringRead && (!list.complete || matches(list.rows))) return list;
         } catch (error) {
             if (!retry || !(error instanceof Stop) || error.message !== 'stale') throw error;
         }
@@ -359,11 +369,11 @@ async function changeCollection(api, { id, collected: adding, listenerId, onSong
         };
         // A single song can add or remove an artist or turn an album into a
         // partial album. Refresh just these lists, never playlists or thumbs.
-        let serviceFailure = false;
+        let serviceFailure = false, albumCount;
         for (const category of [target, album ? 'songs' : 'albums', 'artists']) {
             let list;
             try {
-                list = await readAfterEdit(category, refresh, reader, expectedSongs, adding, options.delayMs);
+                list = await readAfterEdit(category, refresh, reader, expectedSongs, adding, options.delayMs, albumCount);
             } catch (error) {
                 // An isolated failed page needn't strand the other lists.
                 // Don't retry that page, or continue on throttling or logout.
@@ -381,6 +391,9 @@ async function changeCollection(api, { id, collected: adding, listenerId, onSong
                 // the write, particularly an album that is still partial.
                 if (adding !== !!row || row?.partial) return { reason: 'unconfirmed', conflictingVersion: list.version };
                 if (album && !confirmed && adding && row.partial !== false) return { reason: 'unconfirmed' };
+                if (album && !expectedSongs.length && (!adding || row.partial === false)) {
+                    albumCount = { id, total: adding ? row.trackCount : 0 };
+                }
                 if (!album && !confirmed) onSongConfirmed?.();
             }
             lists[category] = [...list.rows.values()];
