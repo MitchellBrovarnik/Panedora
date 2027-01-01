@@ -325,6 +325,55 @@ test('artist and album panes show only collected tracks for the selected item, e
     assert.match(one('.lv-details').textContent, /No individual songs/);
 });
 
+test('namesakes keep separate songs and albums across artist selection, search and sync', t => {
+    const artists = [{ id: 'AR:1', name: 'Echo' }, { id: 'AR:2', name: ' ECHO ' }];
+    const library = { artists, songs: [
+        { ...song, artistId: 'AR:1' }, { ...other, artist: 'Echo & Guests', artistId: 'AR:2' },
+        { id: 'TR:3', name: 'Unassigned', artist: 'echo' }
+    ], albums: [
+        { id: 'AL:1', name: 'First', artistId: 'AR:1' }, { id: 'AL:2', name: 'Second', artist: 'Echo', artistId: 'AR:2' },
+        { id: 'AL:3', name: 'Older', artist: 'Echo' }
+    ] };
+    const { one, all, control, calls, update } = setup(t, { tab: 'artists', library });
+    const detail = () => all('.lv-artist-detail .lv-play strong, .lv-release .lv-name').map(el => el.textContent);
+    one('.lv-artists [data-id="AR:1"]').click();
+    assert.deepEqual(detail(), ['Anchor', 'First']);
+    one('.lv-artists [data-id="AR:2"]').click();
+    assert.deepEqual(detail(), ['Zephyr', 'Second']);
+    update({ library: { ...library, artists: [...artists].reverse() }, query: 'echo' });
+    assert.deepEqual(detail(), ['Zephyr', 'Second']);
+    control('Browse artist').click();
+    assert.deepEqual(calls, [['openArtist', artists[1]]]);
+    update({ tab: 'songs', query: '' });
+    assert.equal(all('.lv-play').length, 3);
+    update({ tab: 'albums' });
+    assert.equal(all('.lv-albums .lv-member').length, 3);
+});
+
+test('name-only entries require an unambiguous artist even while different categories are syncing', t => {
+    const library = { artists: [{ id: 'AR:1', name: '  ECHO' }], songs: [song], albums: [] };
+    const { one, update } = setup(t, { tab: 'artists', library });
+    assert.equal(one('.lv-play strong').textContent, 'Anchor');
+    update({ library: { ...library, albums: [{ id: 'AL:2', artist: 'Echo', artistId: 'AR:2' }] } });
+    assert.equal(one('.lv-play'), null);
+    assert.equal(one('.lv-release'), null);
+    update({ library: { ...library, artists: [...library.artists, { id: 'AR:2', name: 'Echo' }] } });
+    assert.equal(one('.lv-play'), null);
+    update({ library });
+    assert.equal(one('.lv-play strong').textContent, 'Anchor');
+});
+
+test('a conflicting artist ID blocks an album name guess but explicit compilation membership still wins', t => {
+    const album = { id: 'AL:1', name: song.album, artist: song.artist, artistId: 'AR:1' };
+    const track = { ...song, albumId: undefined, artistId: 'AR:2' };
+    const { one, update } = setup(t, { tab: 'albums', library: { albums: [album], songs: [track] } });
+    assert.equal(one('.lv-play'), null);
+    update({ library: { albums: [album], songs: [{ ...track, albumId: album.id }] } });
+    assert.equal(one('.lv-play strong').textContent, 'Anchor');
+    update({ library: { albums: [{ ...album, trackIds: [track.id] }], songs: [track] } });
+    assert.equal(one('.lv-play strong').textContent, 'Anchor');
+});
+
 test('album rows use release positions through removal and recollection without reordering Songs or sending a different ID', t => {
     const { all, update, calls, control } = setup(t);
     const trackIds = Array.from({ length: 34 }, (_, i) => 'TR:' + (100 - i));

@@ -121,10 +121,35 @@ test('Premium reads four saved lists before feedback and only uses annotations f
     assert.equal(collections.albums[0].addedTime, 1712645025631);
     assert.equal(collections.playlists[0].trackCount, 0);
     assert.equal(new URL(collections.playlists[0].image).searchParams.get('l'), 'grid(a,b)');
-    assert.deepEqual(collections.songs, [{ id: 'TR:3', name: 'Track', artist: 'Artist', album: 'Record', albumId: 'AL:2',
+    assert.deepEqual(collections.songs, [{ id: 'TR:3', name: 'Track', artist: 'Artist', artistId: 'AR:1', album: 'Record', albumId: 'AL:2',
         duration: 185, image: 'https://content-images.p-cdn.com/images/cover_500W_500H.jpg', addedTime: 1712645025000,
         trackCount: undefined }]);
     assert.equal(ratings['station-0'][0].id, 'TR:9');
+});
+
+test('collection artist IDs come from the recording or release, never from its parent or an unrelated annotation', async () => {
+    const { collections, result } = await run({
+        getSortedByTypes: ({ request }) => {
+            const type = request.typePrefixes[0];
+            if (type === 'AR') return { totalCount: 0 };
+            const items = [
+                { pandoraId: type + ':1', artistPandoraId: 'AR:1', artistId: 'AR:2' },
+                { pandoraId: type + ':2', artistPandoraId: 2, artistId: 'AR:2' },
+                { pandoraId: type + ':3', artistId: 'AL:1' },
+                { pandoraId: type + ':4', artistId: ['AR:4'], albumId: 'AL:1' }
+            ];
+            return { totalCount: items.length, items, annotations: {
+                [type + ':3']: { artistPandoraId: 'AR:3' }, [type + ':4']: { artistId: 'AR:private' },
+                'AL:1': { artistId: 'AR:8' }, 'AR:3': { name: 'Echo' }
+            } };
+        }
+    }, { premium: true });
+    assert.equal(result.complete, true);
+    for (const items of [collections.albums, collections.songs]) {
+        assert.deepEqual(items.map(item => item.artistId), ['AR:1', 'AR:2', 'AR:3', undefined]);
+        assert.equal(items[2].artist, 'Echo');
+    }
+    assert.deepEqual(collections.artists, []);
 });
 
 test('only confirmed empty lists may clear cached stations and saved categories', async () => {

@@ -11,6 +11,10 @@ const types = {
 const categories = Object.keys(types);
 const active = new Map();
 
+function isArtistId(value) {
+    return typeof value === 'string' && types.artists.test(value);
+}
+
 function stationKey(value) {
     if (Number.isSafeInteger(value) && value >= 0) return String(value);
     return typeof value === 'string' && /^[\w:-]{1,128}$/.test(value) ? value : null;
@@ -67,14 +71,23 @@ function albumTrackIds(ids, total) {
 
 // A malformed replacement is not proof that an older entry was removed.
 // Validate the whole list before touching either the in-memory or disk copy.
-function validated(rows, category, previous) {
+function validated(rows, category, previous, additions) {
     if (!Array.isArray(rows)) return null;
     const unique = new Map();
-    const orders = category === 'albums' && previous ? new Map(previous.map(row => [row.id, row.trackIds])) : null;
+    const music = category === 'albums' || category === 'songs';
+    const prior = music && previous ? new Map(previous.map(row => [row.id, row])) : null;
+    const added = additions?.length ? new Map(additions.map(row => [row?.id, row?.artistId])) : null;
     for (const row of rows) {
         const item = metadata(row, category || 'songs');
         if (!item) return null;
         if (category) {
+            // A refresh can omit metadata present in the add response or
+            // cache. Carry it forward only for the exact recording/release.
+            const old = prior?.get(item.id);
+            if (music) {
+                const artistId = [row.artistId, added?.get(item.id), old?.artistId].find(isArtistId);
+                if (artistId) item.artistId = artistId;
+            }
             if (typeof row.albumId === 'string' && types.albums.test(row.albumId)) item.albumId = row.albumId;
             if (timestamp(row.addedTime)) item.addedTime = row.addedTime;
             if (Number.isSafeInteger(row.trackCount) && row.trackCount >= 0) item.trackCount = row.trackCount;
@@ -83,7 +96,7 @@ function validated(rows, category, previous) {
                 // Edits and sync both replace this list. Pandora may omit the
                 // track list even when only the collected song count changed.
                 const ids = albumTrackIds(row.trackIds, item.trackCount) ||
-                    albumTrackIds(orders?.get(item.id), item.trackCount);
+                    albumTrackIds(old?.trackIds, item.trackCount);
                 if (ids) item.trackIds = ids;
             }
             unique.set(item.id, item);
@@ -235,8 +248,9 @@ class LibraryStore {
             // sync may already have delivered a newer copy of this list.
             const revision = versions[category] ?? version;
             if (compareVersions(revision, this.versions[category]) < 0) continue;
+            const changes = category === target ? [confirmed] : category === 'songs' ? tracks : null;
             if (lists[category]) {
-                const rows = validated(lists[category], category, this.saved[category]);
+                const rows = validated(lists[category], category, this.saved[category], adding ? changes : null);
                 if (!rows) return false;
                 this.saved[category] = rows;
                 this.versions[category] = numericVersion(revision);
@@ -246,7 +260,6 @@ class LibraryStore {
             }
             // A failed list read cannot erase other rows. Keep only changes
             // explicitly confirmed for this ID or tracks on this album.
-            const changes = category === target ? [confirmed] : category === 'songs' ? tracks : null;
             if (!changes?.length) continue;
             const rows = validated(changes, category);
             if (!rows) return false;
@@ -405,4 +418,4 @@ class LibraryStore {
     }
 }
 
-module.exports = { LibraryStore, stationKey, artwork, compareVersions, albumTrackIds };
+module.exports = { LibraryStore, stationKey, artwork, compareVersions, albumTrackIds, isArtistId };

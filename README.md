@@ -98,6 +98,7 @@ Panedora imports your library in the background the first time you sign in on th
 - On Premium, use the **bookmark** in Search, Browse artist, Now Playing or Library to collect a song or album on Pandora. A filled bookmark means it's saved. Click it and confirm to remove the item. The **+** button still queues a song, and station ratings stay separate.
 - A partially filled bookmark means Pandora reports that only some songs on the album are collected. Choose **Collect full album** or **Remove collected songs**. Removing an album can also remove its songs from your collection.
 - Panedora refreshes **Songs**, **Albums** and **Artists** after a collection edit without scanning station ratings. Artists come from the songs and albums you've collected. **Browse artist** shows the wider catalog.
+- **Artists** uses Pandora’s artist IDs to separate artists who share a name. If Pandora omits an ID and the name is ambiguous, the item stays in **Songs** or **Albums**. If you used an earlier Library preview, run **Sync from Pandora** once to fill in available IDs.
 - Songs collected through an album share the same bookmark in Songs, Albums, artist pages and the player. A single or another edition with a different Pandora track ID has its own bookmark.
 - If Pandora takes a few seconds to show a song change, Panedora checks again automatically without resending the edit. If you sign out or quit during an edit, Panedora checks these three lists the next time you sign in.
 

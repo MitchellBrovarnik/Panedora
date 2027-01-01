@@ -3,7 +3,7 @@
 const { setTimeout: wait } = require('node:timers/promises');
 const { recordingId } = require('./smart-shuffle');
 const { catalogArtwork } = require('./pandora-catalog');
-const { stationKey, artwork, compareVersions, albumTrackIds } = require('./library-store');
+const { stationKey, artwork, compareVersions, albumTrackIds, isArtistId } = require('./library-store');
 
 const categories = { artists: 'AR', albums: 'AL', playlists: 'PL', songs: 'TR' };
 const scalar = value => (typeof value === 'string' && !!value.trim()) || Number.isSafeInteger(value);
@@ -54,7 +54,7 @@ function collected(type, item, { annotations }) {
     if (meta.pandoraId != null && meta.pandoraId !== id) return;
     const albumId = [item.albumPandoraId, item.albumId, meta.albumPandoraId, meta.albumId]
         .find(v => typeof v === 'string' && /^AL:\d{1,20}$/.test(v));
-    const artistId = [item.artistPandoraId, item.artistId, meta.artistId].find(v => typeof v === 'string' && /^AR:\d{1,20}$/.test(v));
+    const artistId = [item.artistPandoraId, item.artistId, meta.artistPandoraId, meta.artistId].find(isArtistId);
     const album = albumId && annotations?.[albumId];
     const artist = artistId && annotations?.[artistId];
     const trackCount = count(meta.totalTracks ?? item.totalTracks ?? meta.trackCount ?? item.trackCount ??
@@ -66,6 +66,7 @@ function collected(type, item, { annotations }) {
         ...(trackIds && { trackIds }),
         ...(type === 'AL' && trackCount && savedCount !== null && savedCount <= trackCount
             ? { partial: savedCount < trackCount } : {}),
+        ...((type === 'TR' || type === 'AL') && artistId && { artistId }),
         artist: text(item.artistName, meta.artistName, artist?.name),
         album: text(item.albumName, meta.albumName, item.albumTitle, meta.albumTitle, album?.name), albumId,
         duration: duration(item.duration ?? meta.duration ?? item.trackLength ?? meta.trackLength),

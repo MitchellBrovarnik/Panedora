@@ -31,6 +31,31 @@ async function profile(t) {
     return { create, open };
 }
 
+test('album edits keep each track’s own artist through sparse reads, stale syncs and removal', async t => {
+    const { open } = await profile(t);
+    const store = await open();
+    const album = { id: 'AL:1', artistId: 'AR:9' };
+    const tracks = [{ ...song, artistId: 'AR:1' }, { ...song, id: 'TR:2', artistId: 'AR:2' }];
+    store.begin();
+    assert.ok(store.applyCollectionChange({ target: 'albums', version: '5', versions: {}, confirmed: album, tracks,
+        lists: { albums: [{ id: album.id }], songs: [song, { id: 'TR:2' }] } }, true));
+    store.collection('songs', [{ ...song, artistId: 'AR:9' }], '4');
+    store.collection('albums', [], '4');
+    assert.deepEqual(store.snapshot().songs.map(row => row.artistId), ['AR:1', 'AR:2']);
+    assert.equal(store.snapshot().albums[0].artistId, 'AR:9');
+    store.finish(true);
+    assert.ok(store.applyCollectionChange({ target: 'albums', version: '6', versions: {}, confirmed: album,
+        tracks, lists: {} }, false));
+    store.begin();
+    store.collection('songs', [song, { id: 'TR:2', artistId: ['AR:2'] }], '7');
+    store.collection('albums', [{ id: album.id, artistId: 'AR:bad' }], '7');
+    store.finish(true);
+    await store.close();
+    const restored = await open();
+    assert.deepEqual(restored.snapshot().songs, [song, { id: 'TR:2' }]);
+    assert.deepEqual(restored.snapshot().albums, [{ id: album.id }]);
+});
+
 test('album order survives song edits and restart only for that album and account', async t => {
     const { open } = await profile(t);
     const store = await open();
