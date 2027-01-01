@@ -59,7 +59,10 @@
     border: var(--lv-edge); border-radius: var(--r-pill); background: var(--glass);
 }
 .library-view .lv-action { font-weight: 560; }
-.lv-picker { color: var(--text-1); cursor: pointer; max-width: min(100%, 25em); color-scheme: dark; }
+.lv-picker {
+    justify-content: space-between; min-width: 0; max-width: min(100%, 25em);
+    color: var(--text-1); cursor: pointer; color-scheme: dark;
+}
 .lv-picker option { background: var(--bg-base); color: var(--text-1); }
 .lv-choices { padding: 2px; gap: 0; }
 .lv-choices button { background: none; border: none; min-height: 2.35em; }
@@ -155,7 +158,9 @@
 }
 .lv-remove:hover:not(:disabled) { color: var(--text-1); background: var(--glass-active); }
 .lv-remove-dialog .lv-track { margin: 1.2em 0; overflow-wrap: anywhere; }
-.lv-remove-dialog .lv-picker { width: 100%; max-width: none; margin-top: 1em; }
+.lv-remove-dialog .lv-picker {
+    width: 100%; max-width: none; margin-top: 1em; border: 1px solid var(--glass-border-hover);
+}
 .lv-remove-dialog .stream-dialog-copy p { overflow-wrap: anywhere; color: var(--lv-secondary); }
 .lv-remove-dialog .stream-dialog-copy strong { color: var(--text-1); }
 .lv-remove-dialog .stream-dialog-status:empty { display: none; }

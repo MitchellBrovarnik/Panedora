@@ -375,6 +375,20 @@ test('the current song follows the recording across pagination, a different rele
     assert.equal(one('.is-current, [aria-current]'), null);
 });
 
+test('a song with no release ID never appears under the wrong same-named edition while its order loads', t => {
+    const first = { id: 'AL:1', name: song.album, artist: song.artist, trackIds: [song.id] };
+    const second = { ...first, id: 'AL:2', trackIds: undefined };
+    const songs = [{ ...song, albumId: undefined }, other];
+    const { one, all, update } = setup(t, { tab: 'albums', library: { albums: [first, second], songs } });
+    const ids = () => all('.lv-album-detail .lv-row').map(row => row.dataset.id);
+    assert.deepEqual(ids(), [song.id]);
+    one('.lv-albums [data-id="AL:2"]').click();
+    assert.deepEqual(ids(), [other.id]);
+    update({ library: { albums: [first, { ...second, trackIds: [other.id] }], songs } });
+    assert.deepEqual(ids(), [other.id]);
+    assert.equal(one('.lv-track-number').textContent, '1');
+});
+
 test('a soundtrack credited to different artists can resolve an unassigned song by ID', async t => {
     const { one, update, handlers } = setup(t);
     const requests = [];

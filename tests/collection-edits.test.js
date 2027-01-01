@@ -164,6 +164,98 @@ test('saving a single alongside an album follows the refreshed Songs list, inclu
     }
 });
 
+test('one failed Songs refresh cannot leave a cached album version beside its replacement', async t => {
+    const single = { ...track, pandoraId: 'TR:20', albumPandoraId: 'AL:2', name: 'One (Single)' };
+    const { sync, api, snapshot, options } = await setup(t, async (_, c) => {
+        c.onCollection('songs', [{ id: 'TR:10', albumId: 'AL:1', name: 'One' }], '98');
+        return { complete: true };
+    });
+    await sync.pending;
+    let writes = 0, reads = 0;
+    api.request = async (route, body) => {
+        if (route.endsWith('Item')) {
+            writes++;
+            return { added: [single], version: 100 };
+        }
+        if (body.request.typePrefixes[0] === 'TR' && ++reads === 1) throw { status: 503 };
+        return page(body, { TR: [single] });
+    };
+    assert.deepEqual(await sync.setCollected('TR:20', true), { success: true });
+    assert.deepEqual(snapshot().songs.map(row => row.id), ['TR:20']);
+    await sync.close();
+    const next = new LibrarySync(options);
+    await next.open();
+    assert.deepEqual(next.store.snapshot().songs.map(row => row.id), ['TR:20']);
+    await next.close();
+    assert.equal(writes, 1);
+    assert.equal(reads, 2);
+});
+
+test('an explicit replacement checks both IDs before accepting a delayed list', async () => {
+    for (const adding of [true, false]) {
+        let writes = 0, reads = 0;
+        const api = { request: async (route, body) => {
+            if (route.endsWith('Item')) {
+                writes++;
+                return { added: [extra[0]], removed: [track] };
+            }
+            if (body.request.typePrefixes[0] !== 'TR') return list([]);
+            return list(++reads === 1 ? (adding ? [track, extra[0]] : []) : [extra[0]]);
+        } };
+        const result = await changeCollection(api, { id: adding ? 'TR:11' : 'TR:10', collected: adding, delayMs: 0 });
+        assert.equal(writes, 1);
+        assert.equal(reads, 2);
+        assert.deepEqual(result.lists.songs.map(item => item.id), ['TR:11']);
+    }
+});
+
+test('only a failed list read can retry once, never the mutation, rate limit or access denial', async () => {
+    for (const failure of ['write', 503, 429, 403]) {
+        let writes = 0, reads = 0;
+        const api = { request: async (route, body) => {
+            if (route.endsWith('Item')) {
+                writes++;
+                if (failure === 'write') throw { status: 503 };
+                return { added: [track] };
+            }
+            if (body.request.typePrefixes[0] !== 'TR') return list([]);
+            reads++;
+            throw { status: failure };
+        } };
+        const result = await changeCollection(api, { id: track.pandoraId, collected: true, delayMs: 0 });
+        assert.equal(writes, 1);
+        assert.equal(reads, failure === 'write' ? 0 : failure === 503 ? 2 : 1);
+        assert.equal(result.lists?.songs, undefined);
+    }
+});
+
+test('a delayed Albums listing catches up after album and song edits without a second write', async () => {
+    const full = [{ ...album, collectedTrackCount: 3 }];
+    const partial = [{ ...album, collectedTrackCount: 2 }];
+    const all = [track, ...extra];
+    for (const [id, adding, delta, albums, songs] of [
+        ['AL:1', true, [album, track], full, all],
+        ['AL:1', false, [album, ...all], [], []],
+        ['TR:10', true, [track], full, all],
+        ['TR:10', false, [track], partial, extra]
+    ]) {
+        let reads = 0, writes = 0;
+        const api = { request: async (route, body) => {
+            if (route.endsWith('Item')) {
+                writes++;
+                return { version: 100, [adding ? 'added' : 'removed']: delta };
+            }
+            if (body.request.typePrefixes[0] === 'AL') return list(++reads === 1 ? (adding ? partial : full) : albums);
+            return page(body, { TR: songs });
+        } };
+        const result = await changeCollection(api, { id, collected: adding, delayMs: 0 });
+        assert.equal(writes, 1);
+        assert.equal(reads, 2);
+        assert.deepEqual(result.lists.albums.map(row => row.partial), albums.length ? [!adding] : []);
+        assert.deepEqual(result.lists.songs.map(row => row.id), songs.map(song => song.pandoraId));
+    }
+});
+
 test('an album-only acknowledgement rechecks lagging song membership without repeating the write', async () => {
     for (const adding of [true, false]) {
         for (const stalePages of [0, 1, 2, 10]) {
@@ -185,8 +277,31 @@ test('an album-only acknowledgement rechecks lagging song membership without rep
             assert.equal(writes, 1);
             assert.equal(reads, Math.min(stalePages + 1, 3));
             assert.equal(result.lists.songs[0].id, other.pandoraId);
+            assert.equal(!!result.incomplete, stalePages >= 3);
             if (stalePages < 3) assert.equal(result.lists.songs.length, adding ? 4 : 1);
         }
+    }
+});
+
+test('a persistently stale Songs listing cannot overwrite confirmed album track changes', async () => {
+    for (const adding of [true, false]) {
+        let reads = 0, writes = 0;
+        const api = { request: async (route, body) => {
+            if (route.endsWith('Item')) {
+                writes++;
+                return { [adding ? 'added' : 'removed']: [album, track, ...extra] };
+            }
+            if (body.request.typePrefixes[0] === 'TR') {
+                reads++;
+                return list(adding ? [] : [track, ...extra]);
+            }
+            return page(body, { AL: adding ? [{ ...album, collectedTrackCount: 3 }] : [] });
+        } };
+        const result = await changeCollection(api, { id: album.pandoraId, collected: adding, delayMs: 0 });
+        assert.equal(writes, 1);
+        assert.ok(reads > 1 && reads <= 7);
+        assert.equal(result.lists.songs, undefined);
+        assert.deepEqual(result.tracks.map(row => row.id), ['TR:10', 'TR:11', 'TR:12']);
     }
 });
 

@@ -81,6 +81,45 @@ test('a failed, cross-account or late album lookup cannot replace the library', 
     assert.equal(changes.length, length);
 });
 
+test('an album edit reports a conflict if a newer sync reversed it or left the album partial', async t => {
+    const id = 'AL:1';
+    await Promise.all([[], [{ id }], [{ id, partial: true }]].map(async latest => {
+        const { api, options, last } = await fixture(t);
+        const adding = !latest.length || !!latest[0].partial;
+        let imports = 0, writes = 0;
+        const sync = new LibrarySync({ ...options, read: async (_, c) => {
+            if (++imports === 1) c.onCollection('albums', adding ? [] : [{ id }], '1');
+            else c.onCollection('albums', latest, '3');
+            return { complete: true };
+        } });
+        t.after(() => sync.close());
+        await sync.open();
+        await sync.pending;
+        const album = { pandoraId: id, trackCount: 1, collectedTrackCount: 1 };
+        const track = { pandoraId: song.id, albumPandoraId: id };
+        api.request = async (route, body) => {
+            if (route.endsWith('Item')) {
+                writes++;
+                return { version: 2, [adding ? 'added' : 'removed']: [album, track] };
+            }
+            const type = body.request.typePrefixes[0];
+            if (type === 'AR') {
+                // The edit already read Albums at version 2 and is waiting on Artists.
+                sync.start();
+                await sync.pending;
+            }
+            const items = adding && type === 'AL' ? [album] : adding && type === 'TR' ? [track] : [];
+            return { items, totalCount: items.length, version: 2 };
+        };
+        const result = await sync.setCollected(id, adding);
+        assert.equal(writes, 1);
+        assert.equal(imports, 2);
+        assert.deepEqual(last().albums, latest);
+        assert.equal(result.success, false);
+        assert.ok(result.error);
+    }));
+});
+
 test('one automatic import per account, disk-only startup, then an explicit refresh', async t => {
     const { api, options, changes, last } = await fixture(t);
     let requests = 0;

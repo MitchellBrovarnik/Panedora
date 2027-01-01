@@ -80,6 +80,11 @@
     function picker(label, options, value, change) {
         const select = element('select', 'lv-picker');
         select.setAttribute('aria-label', label);
+        if (window.HTMLSelectedContentElement) {
+            const trigger = element('button', '', element('selectedcontent'));
+            trigger.type = 'button';
+            select.append(trigger);
+        }
         for (const [id, text] of options) select.add(new Option(text, id));
         select.value = value;
         select.onchange = () => change(select.value);
@@ -629,10 +634,13 @@
             // A saved album may have only some tracks collected separately.
             // Never call these the full track list or infer an album by title alone.
             const saved = data.library.songs || [];
+            const matchesRelease = album => key(album.artist) === key(current.artist) && key(album.name) === key(current.name);
+            const uniqueRelease = !positions.size && current.artist && current.name &&
+                !data.library.albums.some(album => album.id !== current.id && matchesRelease(album));
             const songs = saved.filter(item => {
                 if (item.albumId) return item.albumId === current.id;
                 if (positions.size) return positions.has(item.id);
-                return current.artist && current.name && key(item.artist) === key(current.artist) && key(item.album) === key(current.name);
+                return uniqueRelease && key(item.artist) === key(current.artist) && key(item.album) === key(current.name);
             });
             // Sort a copy of the saved rows, never the Songs tab or queue.
             // Keep unrecognized recordings at the end without inventing a number.

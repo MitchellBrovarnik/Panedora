@@ -33,9 +33,12 @@ function artwork(value) {
 
 // Compare only numeric Pandora collection revisions. When either is
 // missing, keep the existing protection for edits during an import.
+function numericVersion(value) {
+    if ((typeof value === 'string' || Number.isSafeInteger(value)) && /^\d{1,20}$/.test(value)) return String(value);
+}
+
 function compareVersions(a, b) {
-    const numeric = value => /^\d{1,20}$/.test(String(value));
-    if (!numeric(a) || !numeric(b)) return 0;
+    if (!numericVersion(a) || !numericVersion(b)) return 0;
     return Number(BigInt(a) - BigInt(b));
 }
 
@@ -130,7 +133,9 @@ class LibraryStore {
             this.interruptedEdit = data.interruptedEdit === true;
             this.lastSync = timestamp(data.lastSync);
             for (const category of categories) {
-                this.saved[category] = validated(data.saved?.[category], category) || [];
+                const rows = validated(data.saved?.[category], category);
+                this.saved[category] = rows || [];
+                if (rows) this.versions[category] = numericVersion(data.versions?.[category]);
             }
             for (const [id, rows] of Object.entries(data.stations || {})) {
                 if (stationKey(id)) this.replace(id, validated(rows) || []);
@@ -179,20 +184,31 @@ class LibraryStore {
     collection(category, items, version) {
         if (!this.importing || !this.premium || !categories.includes(category)) return false;
         const order = compareVersions(version, this.versions[category]);
-        if (order < 0 || (this.refreshed.has(category) && order === 0)) return true;
+        const pending = this.collectionEdits.get(category);
+        // A first import may be the only source for unrelated rows. Overlay
+        // edits on that list unless it predates the last complete snapshot.
+        if (order < 0 && (!pending || compareVersions(version, pending.baseVersion) < 0)) return true;
+        if (this.refreshed.has(category) && order <= 0) return true;
         const rows = validated(items, category, this.saved[category]);
         if (!rows) return false;
-        const edits = this.collectionEdits.get(category);
-        this.versions[category] = version;
+        // Pending changes protect against an overlapping import. A newer
+        // complete revision already includes or supersedes those changes.
+        if (order > 0) this.collectionEdits.delete(category);
+        const edits = order > 0 ? null : pending?.rows;
+        if (!edits) this.versions[category] = numericVersion(version);
         this.saved[category] = edits ? [...edits.values()].filter(Boolean)
             .concat(rows.filter(row => !edits.has(row.id))) : rows;
         this.changed();
         return true;
     }
 
-    hasCollected(id) {
+    collectedItem(id) {
         const category = id.startsWith('AL:') ? 'albums' : 'songs';
-        return this.saved[category]?.some(row => row.id === id) === true;
+        return this.saved[category]?.find(row => row.id === id);
+    }
+
+    hasCollected(id) {
+        return !!this.collectedItem(id);
     }
 
     needsAlbumOrder(id) {
@@ -223,7 +239,8 @@ class LibraryStore {
                 const rows = validated(lists[category], category, this.saved[category]);
                 if (!rows) return false;
                 this.saved[category] = rows;
-                this.versions[category] = revision;
+                this.versions[category] = numericVersion(revision);
+                this.collectionEdits.delete(category);
                 if (this.importing) this.refreshed.add(category);
                 continue;
             }
@@ -245,9 +262,12 @@ class LibraryStore {
             }
             this.saved[category] = [...edits.values()].filter(Boolean).concat([...prior.values()]);
             if (this.importing && !this.refreshed.has(category)) {
-                if (!this.collectionEdits.has(category)) this.collectionEdits.set(category, new Map());
-                for (const [id, row] of edits) this.collectionEdits.get(category).set(id, row);
+                const pending = this.collectionEdits.get(category) || { baseVersion: this.versions[category], rows: new Map() };
+                for (const [id, row] of edits) pending.rows.set(id, row);
+                this.collectionEdits.set(category, pending);
             }
+            // The write may be the only known revision if its list read failed.
+            this.versions[category] = numericVersion(revision) ?? this.versions[category];
         }
         this.changed(true);
         return true;
@@ -336,7 +356,7 @@ class LibraryStore {
         try {
             const data = JSON.stringify({ version: 1, owner: this.owner, attempted: this.attempted,
                 interruptedEdit: this.interruptedEdit || undefined,
-                lastSync: this.lastSync, saved: this.saved, stations: Object.fromEntries(this.stations) });
+                lastSync: this.lastSync, saved: this.saved, versions: this.versions, stations: Object.fromEntries(this.stations) });
             await fs.mkdir(path.dirname(this.file), { recursive: true, mode: 0o700 });
             await fs.writeFile(temp, data, { flag: 'wx', mode: 0o600, flush: true });
             await fs.rename(temp, this.file);

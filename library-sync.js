@@ -161,7 +161,12 @@ class LibrarySync {
             this.send(true);
             return { success: true, unchanged: true };
         }
-        const initialVersion = this.store.versions.songs;
+        const category = song ? 'songs' : 'albums';
+        const initialVersion = this.store.versions[category];
+        const matches = () => {
+            const item = this.store.collectedItem(id);
+            return collected ? !!item && !item.partial : !item;
+        };
         let stage = 'Updating collection', requests = 0;
         const fail = reason => {
             // Only internal categories and counts belong in diagnostics.
@@ -171,6 +176,7 @@ class LibrarySync {
         this.collectionEdit = new AbortController();
         try {
             const result = await changeCollection(this.api, { id, collected, listenerId: this.listenerId,
+                previousAlbumId: song ? this.store.collectedItem(id)?.albumId : undefined,
                 signal: this.collectionEdit.signal, isCurrent,
                 progress: update => { stage = update.stage; requests++; },
                 onSongConfirmed: () => {
@@ -181,22 +187,23 @@ class LibrarySync {
             if (result.reason) {
                 // An overlapping sync may have already published a complete,
                 // strictly newer list while this read was still in flight.
-                if (song && this.store.versions.songs !== initialVersion &&
-                    compareVersions(this.store.versions.songs, result.conflictingVersion) > 0 &&
-                    this.store.hasCollected(id) === collected) return { success: true };
+                if (this.store.versions[category] !== initialVersion &&
+                    compareVersions(this.store.versions[category], result.conflictingVersion) > 0 && matches()) {
+                    return { success: true };
+                }
                 return fail(result.reason);
             }
             if (!this.store.applyCollectionChange(result, collected)) return fail('local update failed');
             this.send(true);
             const saved = await this.store.flush().catch(() => false);
             if (!isCurrent()) return failed;
-            if (song && this.store.hasCollected(id) !== collected) return fail('conflicting change');
+            if (!matches()) return fail('conflicting change');
             if (!saved || this.status.error === saveWarning) {
                 this.status = { ...this.status, error: saved ? null : saveWarning };
                 this.send();
             }
             if (!saved) return { success: true, warning: 'Updated on Pandora. ' + saveWarning };
-            if (Object.keys(result.lists).length < 3) return { success: true,
+            if (result.incomplete || Object.keys(result.lists).length < 3) return { success: true,
                 warning: 'Updated on Pandora. Sync your library to refresh the remaining details.' };
             return { success: true };
         } catch {

@@ -138,10 +138,17 @@ app.whenReady().then(async () => {
         assert.equal(await run("document.querySelector('.lv-tab[aria-selected=true]').dataset.tab"), name);
     };
     const contents = () => run("document.getElementById('library-browser').textContent");
+    const themed = async selector => assert.ok(await run(`(() => {
+        const field = document.querySelector(${JSON.stringify(selector)});
+        return field && getComputedStyle(field, '::picker(select)').appearance === 'base-select' &&
+            getComputedStyle(field.options[0], '::checkmark').maskImage !== 'none';
+    })()`), 'Expected a themed menu for ' + selector);
     await until(() => run("typeof AppState !== 'undefined' && !!document.getElementById('login-form')"), 'login screen');
     await login();
     await run("renderPage('settings')");
     await until(() => run("document.querySelector('#library-sync-status').textContent.includes('Last complete sync')"), 'automatic sync');
+    await themed('#colorblind-mode');
+    await themed('#eq-panel select');
     assert.equal(feedback, 2);
     assert.equal(saved, 4);
     assert.equal(await run(`window.api.content.saveMix({ mode: 'custom', ids: ['123'],
@@ -149,6 +156,7 @@ app.whenReady().then(async () => {
     await run("renderPage('library')");
     assert.equal(await run("document.querySelectorAll('.lv-tab').length"), 7);
     assert.match(await run("document.getElementById('library-cards').textContent"), /Test Radio/);
+    await themed('#library-station-sort');
     await tab('mixes');
     await until(async () => (await contents()).includes('Morning'), 'saved mix');
     assert.match(await contents(), /Weighted/);
@@ -160,6 +168,7 @@ app.whenReady().then(async () => {
         artists: 'Test Artist', albums: 'Test Album', playlists: 'Saved Playlist' })) {
         await tab(name);
         assert.ok((await contents()).includes(expected), 'Missing ' + name);
+        if (['liked', 'songs', 'playlists'].includes(name)) await themed('#library-section .lv-picker');
     }
     await tab('songs');
     await run("document.querySelector('.lv-queue').click()");

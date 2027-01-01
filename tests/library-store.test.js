@@ -66,6 +66,73 @@ test('album order survives song edits and restart only for that album and accoun
     assert.ok(again.needsAlbumOrder(album.id), 'removal cleared its cached order');
 });
 
+test('confirmed album and track changes survive older sync pages before and after reopening', async t => {
+    const { open } = await profile(t);
+    const album = { id: 'AL:2' };
+    const track = { ...song, albumId: album.id };
+    for (const adding of [true, false]) {
+        const owner = 'listener-' + adding;
+        const store = await open(owner);
+        const before = { songs: adding ? [] : [track], albums: adding ? [] : [album] };
+        const after = { songs: adding ? [track] : [], albums: adding ? [album] : [] };
+        function staleSync(session) {
+            session.begin();
+            for (const category of ['albums', 'songs']) session.collection(category, before[category], '9007199254740992');
+            session.finish(true);
+        }
+        staleSync(store);
+        // The album list refreshed, but Songs failed. Only the confirmed track delta is available.
+        assert.ok(store.applyCollectionChange({ target: 'albums', version: '9007199254740993',
+            lists: { albums: after.albums }, versions: {}, tracks: [track] }, adding));
+        staleSync(store);
+        assert.deepEqual(store.snapshot().songs, after.songs);
+        await store.close();
+        const next = await open(owner);
+        staleSync(next);
+        assert.deepEqual(next.snapshot().songs, after.songs);
+        assert.deepEqual(next.snapshot().albums, after.albums);
+    }
+});
+
+test('the initial import still supplies unrelated songs when a newer write confirms only a delta', async t => {
+    const { open } = await profile(t);
+    const store = await open();
+    store.begin();
+    store.applyCollectionChange({ target: 'songs', confirmed: song, lists: {}, versions: {}, version: 2 }, true);
+    const other = { id: 'TR:99' };
+    store.collection('songs', [other], '1');
+    store.finish(true);
+    assert.deepEqual(store.snapshot().songs, [song, other]);
+    store.begin();
+    store.collection('songs', [other], '1');
+    store.finish(true);
+    assert.deepEqual(store.snapshot().songs, [song, other]);
+});
+
+test('a newer complete Songs list supersedes a failed refresh even after reversing the edit mid-sync', async t => {
+    const { open } = await profile(t);
+    for (const adding of [true, false]) {
+        for (const reverse of [false, true]) {
+            const store = await open('listener-' + adding + '-' + reverse);
+            const before = adding ? [] : [song];
+            store.begin();
+            store.collection('songs', before, '1');
+            store.finish(true);
+            store.begin();
+            store.applyCollectionChange({ target: 'songs', confirmed: song, lists: {}, versions: {}, version: 2 }, adding);
+            assert.deepEqual(store.snapshot().songs, adding ? [song] : []);
+            if (reverse) {
+                store.applyCollectionChange({ target: 'songs', lists: { songs: before }, versions: { songs: '3' } }, !adding);
+                assert.deepEqual(store.snapshot().songs, before);
+            }
+            const latest = [...before, { id: 'TR:9' }];
+            store.collection('songs', latest, '4');
+            store.finish(true);
+            assert.deepEqual(store.snapshot().songs, latest);
+        }
+    }
+});
+
 test('only safe metadata is persisted or returned, including after a new launch', async t => {
     const { open } = await profile(t);
     const store = await open();

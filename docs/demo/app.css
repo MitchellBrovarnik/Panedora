@@ -4401,80 +4401,89 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 }
 #mix-editor :is(select, input[type="text"]) { width: 100%; min-width: 0; }
 #mix-editor select { background: #20202a; }
-/* Use the station picker's theme while retaining native select input and
-   top-layer placement, even when the Pandora-only dialog is short. */
+/* Keep the native keyboard, type-ahead and top-layer behavior. Share one
+   theme for the open menus without changing the shape of every trigger. */
 @supports (appearance: base-select) {
-    #mix-editor select,
-    #mix-editor select::picker(select) {
-        appearance: base-select;
-        border-color: var(--glass-border-hover);
-        border-radius: var(--r-sm);
-    }
     #mix-editor select {
         background: var(--glass-hover);
-        align-items: center;
-        cursor: pointer;
+        border-color: var(--glass-border-hover);
+        border-radius: var(--r-sm);
         transition: background 150ms var(--ease), border-color 150ms var(--ease);
     }
-    #mix-editor select:is(:hover, :open) {
-        background: var(--accent-soft);
-        border-color: var(--accent);
-    }
-    #mix-editor select::picker-icon,
-    #mix-editor option::checkmark {
-        content: "";
-        width: 16px;
-        height: 16px;
-        flex: none;
-    }
-    #mix-editor select::picker-icon {
-        background: var(--text-2);
-        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain;
-        transition: transform 150ms var(--ease);
-    }
-    #mix-editor select:open::picker-icon { transform: rotate(180deg); }
-    #mix-editor select::picker(select) {
-        margin-block: 6px;
-        padding: 4px;
-        width: anchor-size(width);
-        max-height: min(282px, 45vh);
-        overflow-y: auto;
-        overscroll-behavior: contain;
-        scrollbar-width: thin;
-        background: linear-gradient(var(--glass), var(--glass)), var(--bg-base);
-        box-shadow: 0 12px 30px rgba(0, 0, 0, .22);
-    }
-    /* Truncate long names in the closed field only. Keep the full menu readable. */
-    #mix-editor .mix-presets select > button {
-        all: unset;
-        min-width: 0;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
+    #mix-editor select, #stage-nav select, select.colorblind-select, select.lv-picker {
+        appearance: base-select;
+        align-items: center;
+        cursor: pointer;
+        &::picker(select) {
+            appearance: base-select;
+            border-color: var(--glass-border-hover);
+            border-radius: var(--r-sm);
+            margin-block: 6px;
+            padding: 4px;
+            width: anchor-size(width);
+            max-height: min(282px, 45vh);
+            max-width: calc(100vw - 16px);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            scrollbar-width: thin;
+            background: linear-gradient(var(--glass), var(--glass)), var(--bg-base);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, .22);
+        }
+        &:is(.lv-picker, .colorblind-select, #stage-nav select)::picker(select) {
+            width: max-content;
+            min-width: min(212px, 76vw);
+            max-width: min(340px, calc(100vw - 16px));
+        }
+        &:is(:hover, :open) {
+            background: var(--accent-soft);
+            border-color: var(--accent);
+        }
+        &::picker-icon,
+        & option::checkmark {
+            content: "";
+            width: 16px;
+            height: 16px;
+            flex: none;
+        }
+        &::picker-icon {
+            background: var(--text-2);
+            mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain;
+            transition: transform 150ms var(--ease);
+        }
+        &:open::picker-icon { transform: rotate(180deg); }
+        /* Truncate long names in the closed field only. Keep the full menu readable. */
+        & > button {
+            all: unset;
+            min-width: 0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        & option {
+            min-height: 32px;
+            padding: 6px 10px;
+            border-radius: 8px;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            background: transparent;
+            color: var(--text-2);
+            font-size: 13px;
+            font-weight: 500;
+            line-height: 1.4;
+            cursor: pointer;
+        }
+        & option + option { margin-top: 2px; }
+        & option:is(:hover, :focus-visible) { background: var(--glass-hover); color: var(--text-1); }
+        & option:checked { background: var(--accent-soft); color: var(--text-1); }
+        & option:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+        & option::checkmark {
+            order: 1;
+            margin-left: auto;
+            background: var(--accent);
+            mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center/contain;
+        }
     }
     #mix-editor .mix-presets select::picker(select) { min-width: min(256px, 76vw); }
-    #mix-editor option {
-        min-height: 32px;
-        padding: 6px 10px;
-        border-radius: 8px;
-        white-space: normal;
-        overflow-wrap: anywhere;
-        color: var(--text-2);
-        font-size: 13px;
-        font-weight: 500;
-        line-height: 1.4;
-        cursor: pointer;
-    }
-    #mix-editor option + option { margin-top: 2px; }
-    #mix-editor option:is(:hover, :focus-visible) { background: var(--glass-hover); color: var(--text-1); }
-    #mix-editor option:checked { background: var(--accent-soft); color: var(--text-1); }
-    #mix-editor option:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-    #mix-editor option::checkmark {
-        order: 1;
-        margin-left: auto;
-        background: var(--accent);
-        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center/contain;
-    }
 }
 #mix-editor input::placeholder { color: var(--text-2); }
 #mix-editor button { width: auto; }
