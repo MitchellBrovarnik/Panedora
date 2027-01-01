@@ -6,6 +6,23 @@
 const config = require('./config');
 const { PandoraCatalog } = require('./pandora-catalog');
 
+function retryAfterMs(headers) {
+    const value = headers?.get?.('Retry-After')?.trim();
+    if (!value) return undefined;
+    if (/^\d+$/.test(value)) {
+        const delay = Number(value) * 1000;
+        return Number.isSafeInteger(delay) ? delay : Infinity;
+    }
+    // Date.parse alone also accepts malformed delays such as "-1" and "1.5".
+    if (!/^[A-Za-z]{3,9}[, ]/.test(value) || !/\d\d:\d\d:\d\d/.test(value)) return undefined;
+    const target = Date.parse(value);
+    if (!Number.isFinite(target)) return undefined;
+    const serverDate = Date.parse(headers.get('Date'));
+    const now = Date.now();
+    const base = Number.isFinite(serverDate) ? Math.min(serverDate, now) : now;
+    return Math.max(0, target - base);
+}
+
 class PandoraAPI {
     constructor() {
         this.baseUrl = 'www.pandora.com';
@@ -161,20 +178,24 @@ class PandoraAPI {
             });
 
             const bodyText = await response.text();
+            const status = { status: response.status };
+            // Keep the server's delay even on a plain-text response. The body
+            // must never override the status or the Retry-After header.
+            if (response.status === 429) status.retryAfterMs = retryAfterMs(response.headers);
             let json;
             try {
                 json = JSON.parse(bodyText);
             } catch (e) {
-                throw { error: 'Invalid JSON', body: bodyText, status: response.status };
+                throw { error: 'Invalid JSON', body: bodyText, ...status };
             }
 
             if (response.ok) {
                 return json;
             } else {
-                throw { ...json, status: response.status };
+                throw { ...json, ...status };
             }
         } catch (error) {
-            if (error.name === 'AbortError') {
+            if (error.name === 'AbortError' && error.status !== 429) {
                 throw { error: 'Request timed out', message: 'Request timed out' };
             }
             throw error;
@@ -535,7 +556,7 @@ class PandoraAPI {
     static isStreamConflict(value) {
         return value?.errorString === 'STREAM_VIOLATION' ||
             ['SimStreamViolation', 'SimStreamViolationItem'].includes(value?.trackType) ||
-            value?.tracks?.some(track => PandoraAPI.isStreamConflict(track)) === true ||
+            (Array.isArray(value?.tracks) && value.tracks.some(track => PandoraAPI.isStreamConflict(track))) ||
             /SimStreamViolation/.test(value?.message || '');
     }
 
@@ -606,16 +627,15 @@ class PandoraAPI {
     /**
      * Delete feedback (undo thumbs up/down)
      */
-    async deleteFeedback(feedbackId) {
+    async deleteFeedback(feedbackId, options = {}) {
         try {
-            const response = await this.request('/v1/station/deleteFeedback', {
-                feedbackId
-            });
-
-            return { success: true, ...response };
-        } catch (error) {
-            console.error('[API] Failed to delete feedback:', error);
-            return { success: false, error };
+            const response = await this.request('/v1/station/deleteFeedback', { feedbackId }, options);
+            return { success: !!response && typeof response === 'object' && !Array.isArray(response) &&
+                !response.error && !response.errorString && !response.errors?.length && !Number(response.errorCode) &&
+                response.stat !== 'fail' && response.status !== 'fail' && !(Number(response.status) >= 400) &&
+                (response.success === undefined || response.success === true) };
+        } catch {
+            return { success: false };
         }
     }
 

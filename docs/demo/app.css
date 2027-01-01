@@ -1737,12 +1737,21 @@ body::before {
 }
 
 .now-playing-artist {
+    text-align: left;
     font-size: 11px;
     color: var(--text-2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
+
+.artist-link:is(:hover, :focus-visible) {
+    color: var(--text-1);
+    text-decoration: underline;
+    text-underline-offset: .16em;
+}
+.artist-link[aria-busy=true] { cursor: progress; opacity: .7; }
+:is(.artist-link, #playing-artists button):focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 .now-playing-heart {
     padding: 7px;
@@ -2363,10 +2372,15 @@ body.mini-mode:not(.classic-mini) .volume-popover {
 }
 
 .np-artist {
+    display: block;
+    margin-inline: auto;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     font-size: 15px;
     color: var(--text-2);
     margin-bottom: 2px;
 }
+.np-artist:disabled { cursor: default; }
 
 .np-album {
     font-size: 12px;
@@ -3844,7 +3858,8 @@ body.mini-mode #mini-player-btn:hover {
 }
 
 /* A catalog selection has no station to rate or tune. */
-body.catalog-playing .np-feedback-row,
+body.catalog-playing .np-feedback-row:not(:has(.lv-collect)),
+body.catalog-playing .np-feedback-btn,
 body.catalog-playing .classic-thumbs,
 body.catalog-playing #mini-thumbs,
 .history-thumbs[hidden] { display: none; }
@@ -3859,7 +3874,39 @@ body.catalog-playing #mini-thumbs,
 }
 .catalog-radio:hover, .catalog-radio:focus-visible { color: var(--text-1); border-color: currentColor; }
 .track-row:has(.catalog-radio) { grid-template-columns: 24px minmax(0, 1fr) auto auto; }
+.track-row:has(.lv-collect) { grid-auto-flow: column; }
+#search-albums .card-content:has(.lv-collect) { padding-right: 36px; }
+#search-albums .lv-collect { position: absolute; right: 0; top: 50%; transform: translateY(-50%); }
+.np-feedback-row .lv-collect { width: 40px; height: 40px; }
+.np-feedback-row .lv-collect svg { width: 22px; height: 22px; }
+/* Keep the bookmark and thumbs in view in short Classic windows. */
+@media (max-height: 740px) {
+    body:not([data-stage]) .now-playing-page:not(.radio-player) .np-left:has(.lv-collect) {
+        .np-artwork { width: clamp(150px, 100vh - 414px, 280px); height: auto; aspect-ratio: 1; margin-bottom: 10px; }
+        .np-track-info { margin-bottom: 0; }
+        .np-feedback-row { margin-top: 4px; }
+    }
+}
 .catalog-artist-heading { display: flex; align-items: center; gap: 16px; margin: 12px 0 22px; }
+.catalog-artist-heading h2 { min-width: 0; overflow-wrap: anywhere; }
+#playing-artists .section-title:has(+ .artist-credit) { margin-bottom: 6px; }
+.artist-credit { color: var(--text-2); margin-bottom: 22px; overflow-wrap: anywhere; }
+.artist-lookup:not([hidden]) { display: flex; gap: 10px; max-width: 520px; margin-bottom: 18px; }
+.artist-lookup .search-input { font-size: 14px; padding-left: 16px; }
+.artist-lookup .catalog-radio { padding-inline: 18px; border-radius: var(--r-pill); }
+.artist-choices { display: grid; gap: 8px; max-width: 680px; color: var(--text-2); }
+.artist-choices button {
+    display: flex; align-items: center; gap: 14px; min-width: 0; padding: 10px 16px 10px 12px;
+    font-size: clamp(15px, 1.15vw, 21px); font-weight: 600; color: var(--text-1);
+    text-align: left; overflow-wrap: anywhere; border-radius: var(--r-sm);
+    background: var(--glass); border: 1px solid var(--glass-border);
+}
+.artist-choices button:hover { background: var(--glass-hover); border-color: var(--glass-border-hover); }
+.artist-choices button::after { content: '›'; font-size: 1.35em; color: var(--text-2); margin-left: auto; }
+.artist-choices :is(img, .artist-initial) {
+    flex: none; width: 3em; aspect-ratio: 1; border-radius: 50%; object-fit: cover;
+    display: grid; place-items: center; background: var(--accent-glow);
+}
 
 .nav-item[hidden], #archive-more[hidden] { display:none; }
 .archive-tools, #archive-tabs { display:flex; flex-wrap:wrap; gap:12px; align-items:center; margin:18px 0; }
@@ -4253,18 +4300,18 @@ body[data-stage] :is(.card-title, .track-title, .catalog-radio) { font-size: var
 body[data-stage] :is(.card-subtitle, .track-artist, .track-duration) { font-size: clamp(12px, 1.4vh, 22px); }
 body[data-stage] .track-art { width: max(40px, 5vh); height: max(40px, 5vh); }
 body[data-stage] .section-title { font-size: clamp(20px, 2.6vh, 48px); }
-body[data-stage]:is([data-panel="search"], [data-panel="library"]) .player-footer {
+body[data-stage]:is([data-panel="search"], [data-panel="library"], [data-panel="artist"]) .player-footer {
     --stage-play: clamp(40px, 4.8vh, 72px);
     width: min(100%, 110vh);
     grid-template: auto / 3fr 5fr 2fr;
     gap: 2vw;
 }
-body[data-stage]:is([data-panel="search"], [data-panel="library"]) :is(.control-buttons, #mini-thumbs) {
+body[data-stage]:is([data-panel="search"], [data-panel="library"], [data-panel="artist"]) :is(.control-buttons, #mini-thumbs) {
     grid-area: 1 / 1;
     gap: .6vh;
 }
-body[data-stage]:is([data-panel="search"], [data-panel="library"]) .progress-container { grid-area: 1 / 2; }
-body[data-stage]:is([data-panel="search"], [data-panel="library"]) .volume-controls { grid-area: 1 / 3; width: 100%; }
+body[data-stage]:is([data-panel="search"], [data-panel="library"], [data-panel="artist"]) .progress-container { grid-area: 1 / 2; }
+body[data-stage]:is([data-panel="search"], [data-panel="library"], [data-panel="artist"]) .volume-controls { grid-area: 1 / 3; width: 100%; }
 
 #stage-nav {
     position: fixed;
@@ -4299,7 +4346,7 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
     body[data-stage] .np-right { overflow: auto; }
     body[data-stage] .control-buttons { gap: 1vw; }
     body[data-stage] .player-footer #mini-thumbs { width: 100%; }
-    body[data-stage]:is([data-panel="search"], [data-panel="library"]) .player-footer {
+    body[data-stage]:is([data-panel="search"], [data-panel="library"], [data-panel="artist"]) .player-footer {
         --stage-play: 5vw;
         grid-template-columns: 4fr 4fr 2fr;
     }
@@ -4342,7 +4389,7 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 #mix-editor::backdrop { background: #0009; backdrop-filter: blur(8px); }
 #mix-editor h2 { margin: 0 0 14px; }
 #mix-editor p { color: var(--text-2); margin: 10px 0 14px; }
-#mix-editor :is(select, button, input[type="text"]) {
+#mix-editor :is(select, button:not(select > button), input[type="text"]) {
     box-sizing: border-box;
     min-height: 38px;
     border: 1px solid var(--glass-border);
@@ -4354,85 +4401,95 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 }
 #mix-editor :is(select, input[type="text"]) { width: 100%; min-width: 0; }
 #mix-editor select { background: #20202a; }
-/* Use the station picker's theme while retaining native select input and
-   top-layer placement, even when the Pandora-only dialog is short. */
+/* Keep the native keyboard, type-ahead and top-layer behavior. Share one
+   theme for the open menus without changing the shape of every trigger. */
 @supports (appearance: base-select) {
-    #mix-editor select,
-    #mix-editor select::picker(select) {
-        appearance: base-select;
-        border-color: var(--glass-border-hover);
-        border-radius: var(--r-sm);
-    }
     #mix-editor select {
         background: var(--glass-hover);
-        align-items: center;
-        cursor: pointer;
+        border-color: var(--glass-border-hover);
+        border-radius: var(--r-sm);
         transition: background 150ms var(--ease), border-color 150ms var(--ease);
     }
-    #mix-editor select:is(:hover, :open) {
-        background: var(--accent-soft);
-        border-color: var(--accent);
-    }
-    #mix-editor select::picker-icon,
-    #mix-editor option::checkmark {
-        content: "";
-        width: 16px;
-        height: 16px;
-        flex: none;
-    }
-    #mix-editor select::picker-icon {
-        background: var(--text-2);
-        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain;
-        transition: transform 150ms var(--ease);
-    }
-    #mix-editor select:open::picker-icon { transform: rotate(180deg); }
-    #mix-editor select::picker(select) {
-        margin-block: 6px;
-        padding: 4px;
-        width: anchor-size(width);
-        max-height: min(282px, 45vh);
-        overflow-y: auto;
-        overscroll-behavior: contain;
-        scrollbar-width: thin;
-        background: linear-gradient(var(--glass), var(--glass)), var(--bg-base);
-        box-shadow: 0 12px 30px rgba(0, 0, 0, .22);
-    }
-    /* Truncate long names in the closed field only. Keep the full menu readable. */
-    #mix-editor .mix-presets select > button {
-        all: unset;
-        min-width: 0;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-    }
-    #mix-editor .mix-presets select::picker(select) { min-width: min(256px, 76vw); }
-    #mix-editor option {
-        min-height: 32px;
-        padding: 6px 10px;
-        border-radius: 8px;
-        white-space: normal;
-        overflow-wrap: anywhere;
-        color: var(--text-2);
-        font-size: 13px;
-        font-weight: 500;
-        line-height: 1.4;
+    #mix-editor select, #stage-nav select, select.colorblind-select, select.lv-picker {
+        appearance: base-select;
+        align-items: center;
         cursor: pointer;
+        &::picker(select) {
+            appearance: base-select;
+            border-color: var(--glass-border-hover);
+            border-radius: var(--r-sm);
+            margin-block: 6px;
+            padding: 4px;
+            width: anchor-size(width);
+            max-height: min(282px, 45vh);
+            max-width: calc(100vw - 16px);
+            overflow-y: auto;
+            overscroll-behavior: contain;
+            scrollbar-width: thin;
+            background: linear-gradient(var(--glass), var(--glass)), var(--bg-base);
+            box-shadow: 0 12px 30px rgba(0, 0, 0, .22);
+        }
+        &:is(.lv-picker, .colorblind-select, #stage-nav select)::picker(select) {
+            width: max-content;
+            min-width: min(212px, 76vw);
+            max-width: min(340px, calc(100vw - 16px));
+        }
+        &:is(:hover, :open) {
+            background: var(--accent-soft);
+            border-color: var(--accent);
+        }
+        &::picker-icon,
+        & option::checkmark {
+            content: "";
+            width: 16px;
+            height: 16px;
+            flex: none;
+        }
+        &::picker-icon {
+            background: var(--text-2);
+            mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain;
+            transition: transform 150ms var(--ease);
+        }
+        &:open::picker-icon { transform: rotate(180deg); }
+        /* Truncate long names in the closed field only. Keep the full menu readable. */
+        & > button {
+            all: unset;
+            min-width: 0;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        & option {
+            min-height: 32px;
+            padding: 6px 10px;
+            border-radius: 8px;
+            white-space: normal;
+            overflow-wrap: anywhere;
+            background: transparent;
+            color: var(--text-2);
+            font-size: 13px;
+            font-weight: 500;
+            line-height: 1.4;
+            cursor: pointer;
+        }
+        & option + option { margin-top: 2px; }
+        & option:is(:hover, :focus-visible) { background: var(--glass-hover); color: var(--text-1); }
+        & option:checked { background: var(--accent-soft); color: var(--text-1); }
+        & option:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+        & option::checkmark {
+            order: 1;
+            margin-left: auto;
+            background: var(--accent);
+            mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center/contain;
+        }
     }
-    #mix-editor option + option { margin-top: 2px; }
-    #mix-editor option:is(:hover, :focus-visible) { background: var(--glass-hover); color: var(--text-1); }
-    #mix-editor option:checked { background: var(--accent-soft); color: var(--text-1); }
-    #mix-editor option:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
-    #mix-editor option::checkmark {
-        order: 1;
-        margin-left: auto;
-        background: var(--accent);
-        mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center/contain;
-    }
+    #mix-editor select[aria-label="Shuffle source"]::picker(select) { min-width: min(200px, 76vw); }
+    #mix-editor .mix-presets select::picker(select) { min-width: min(256px, 76vw); }
 }
 #mix-editor input::placeholder { color: var(--text-2); }
 #mix-editor button { width: auto; }
 #mix-editor button:disabled { opacity: .45; cursor: default; }
-#mix-editor button:not(:disabled):hover,
+#mix-editor button:not(:disabled, select > button):hover,
 #mix-editor #mix-play { background: var(--accent-soft); border-color: var(--accent); }
 .mix-edit:focus-visible,
 #mix-editor :is(select, button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }

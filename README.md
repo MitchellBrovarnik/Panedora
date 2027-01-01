@@ -88,7 +88,22 @@ On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available
 
 With Plus or Premium, you can also replay eligible songs and rate them in **Recently played** in Now Playing or the classic mini player. **History** is a separate listening log.
 
+### Library and station ratings
+
+Panedora imports your library in the background the first time you sign in on this computer. Later launches use the saved copy for your account. To pick up changes made in Pandora, choose **Settings → General → Pandora library → Sync from Pandora**. You can keep listening or cancel the sync.
+
+- **Liked** includes both likes and dislikes. Select **Remove like** or **Remove dislike** beside a song, check the station and confirm. Panedora verifies that rating with Pandora before removing it. Other stations keep their ratings. Selecting a song title on Premium plays it on demand, where station thumbs are unavailable.
+- **Mixes** contains your local Custom Shuffle presets. **Playlists** shows your Pandora playlists.
+- In **Albums**, click a cover or use the up and down arrow keys. Collected songs follow Pandora’s release order and keep their original track numbers, even if you only saved part of the album. Panedora caches the order on this device for your account. If it’s unavailable, you can still browse the saved songs. **Play album** starts the full album.
+- On Premium, use the **bookmark** in Search, Browse artist, Now Playing or Library to collect a song or album on Pandora. A filled bookmark means it's saved. Click it and confirm to remove the item. The **+** button still queues a song, and station ratings stay separate.
+- A partially filled bookmark means Pandora reports that only some songs on the album are collected. Choose **Collect full album** or **Remove collected songs**. Removing an album can also remove its songs from your collection.
+- Panedora refreshes **Songs**, **Albums** and **Artists** after a collection edit without scanning station ratings. Artists come from the songs and albums you've collected. **Browse artist** shows the wider catalog.
+- Songs collected through an album share the same bookmark in Songs, Albums, artist pages and the player. A single or another edition with a different Pandora track ID has its own bookmark.
+- If Pandora takes a few seconds to show a song change, Panedora checks again automatically without resending the edit. If you sign out or quit during an edit, Panedora checks these three lists the next time you sign in.
+
 ### Search and the Premium queue
+
+On Premium, click the artist in the playback bar or under the cover in **Now Playing** to browse top songs, albums and singles or start artist radio. When Pandora supplies several artist credits, choose the one you want. If the credit is unclear, search by artist name. **Back** returns to your previous view without interrupting playback.
 
 With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
 
@@ -202,6 +217,8 @@ To package the app locally, run `npm run build`. If the desktop interface change
 ## Support
 
 After an interrupted session, Panedora may offer **Review log** on the next launch. You can also open **Settings → Support → Submit diagnostic log**. Review the local report and choose **Copy log** to share it manually. Opening the report does not send it anywhere.
+
+If a collection edit fails, the log can show which step failed, the reason and the number of requests. It omits song titles, account IDs and raw Pandora replies.
 
 ### Measure station preloading
 

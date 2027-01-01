@@ -32,6 +32,18 @@ contextBridge.exposeInMainWorld('api', {
     // App Lifecycle
     // ========================================
     init: () => ipcRenderer.invoke('APP:INIT'),
+    library: {
+        sync: session => ipcRenderer.invoke('LIBRARY:SYNC', session),
+        cancel: session => ipcRenderer.invoke('LIBRARY:CANCEL', session),
+        loadAlbumOrder: (session, id) => ipcRenderer.invoke('LIBRARY:ALBUM_ORDER', session, id),
+        removeRating: (session, rating) => ipcRenderer.invoke('LIBRARY:REMOVE_RATING', session, rating),
+        setCollected: (session, item) => ipcRenderer.invoke('LIBRARY:SET_COLLECTED', session, item),
+        onUpdate: callback => {
+            const handler = (_event, update) => callback(update);
+            ipcRenderer.on('UI:LIBRARY', handler);
+            return () => ipcRenderer.removeListener('UI:LIBRARY', handler);
+        }
+    },
     diagnostics: {
         report: () => ipcRenderer.invoke('DIAGNOSTICS:REPORT'),
         takeStartupNotice: () => ipcRenderer.invoke('DIAGNOSTICS:STARTUP_NOTICE'),
@@ -146,6 +158,8 @@ contextBridge.exposeInMainWorld('api', {
         saveMix: options => ipcRenderer.invoke('MIX:SAVE', options),
         playShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE'),
         playLastShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_LAST_SHUFFLE'),
+        playingArtists: trackToken => ipcRenderer.invoke('CONTENT:PLAYING_ARTISTS', trackToken),
+        findArtists: query => ipcRenderer.invoke('CONTENT:FIND_ARTISTS', query),
         artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),
         removeStation: (id) => ipcRenderer.invoke('CONTENT:REMOVE_STATION', id),

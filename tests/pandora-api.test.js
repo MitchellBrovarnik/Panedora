@@ -21,7 +21,8 @@ function setup(responses) {
             const next = typeof fixture === 'function' ? await fixture() : fixture;
             assert.ok(next, 'Unexpected extra request');
             if (next instanceof Error) throw next;
-            return { ok: next.status === 200, status: next.status, text: async () => JSON.stringify(next.body) };
+            return { ok: next.status === 200, status: next.status, headers: new Headers(next.headers),
+                text: async () => next.raw ?? JSON.stringify(next.body) };
         } }
     };
     const config = {
@@ -701,6 +702,49 @@ test('HTTP 429 stream violations are distinguished from ordinary rate limits', a
     assert.equal(calls.length, 2);
 });
 
+test('a malformed tracks field on a throttle does not break stream conflict detection', () => {
+    const { api } = setup([]);
+    const API = api.constructor;
+    assert.equal(API.isStreamConflict({ tracks: {}, errorString: 'RATE_LIMITED' }), false);
+    assert.equal(API.isStreamConflict({ tracks: [{ trackType: 'SimStreamViolationItem' }] }), true);
+});
+
+test('HTTP 429 exposes only the header delay for JSON and plain text without retrying', async () => {
+    const body = { errorString: 'RATE_LIMITED', retryAfterMs: 1 };
+    for (const [value, expected] of [['120', 120000], ['0', 0], ['9'.repeat(25), Infinity],
+        ['-2', undefined], ['1.5', undefined], ['invalid', undefined], [null, undefined]]) {
+        const headers = value === null ? {} : { 'Retry-After': value };
+        for (const fixture of [{ body }, { raw: 'Please wait' }]) {
+            const { api, calls } = setup([{ status: 429, headers, ...fixture }]);
+            await assert.rejects(api.request('/v1/station/getStationFeedback', {}, { background: true }), error => {
+                assert.equal(error.status, 429);
+                assert.equal(error.retryAfterMs, expected);
+                assert.equal(error.headers, undefined);
+                if (fixture.body) assert.equal(error.errorString, 'RATE_LIMITED');
+                return true;
+            });
+            assert.equal(calls.length, 1);
+        }
+    }
+});
+
+test('HTTP 429 accepts an HTTP-date and respects the server clock if the local clock is ahead', async () => {
+    const target = Math.floor(Date.now() / 1000) * 1000 + 120000;
+    const { api } = setup([
+        { status: 429, headers: { 'retry-after': new Date(target).toUTCString() }, body: {} },
+        { status: 429, headers: { 'retry-after': 'Mon, 01 Jan 2024 00:01:15 GMT', date: 'Mon, 01 Jan 2024 00:00:00 GMT' }, raw: '' },
+        { status: 429, headers: { 'retry-after': 'Mon, 01 Jan 2024 00:00:00 GMT' }, body: {} },
+        { status: 503, headers: { 'retry-after': '120' }, body: {} }
+    ]);
+    const start = Date.now();
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), error =>
+        error.retryAfterMs >= target - Date.now() && error.retryAfterMs <= target - start);
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), { status: 429, retryAfterMs: 75000 });
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), { status: 429, retryAfterMs: 0 });
+    await assert.rejects(api.request('/v1/station/getStationFeedback'), error =>
+        error.status === 503 && !Object.hasOwn(error, 'retryAfterMs'));
+});
+
 test('normal resumption does not request takeover; explicit takeover uses the resume endpoint', async () => {
     const { api, calls } = setup([{ status: 200, body: {} }, { status: 200, body: {} }]);
     assert.equal((await api.playbackResumed()).success, true);
@@ -768,6 +812,93 @@ test('catalog artwork resolves relative CDN paths before searching or browsing a
     assert.equal(artist.songs[0].image, expectedCover);
     assert.equal(artist.albums[0].image, expectedCover);
     assert.equal(calls.some(call => /playback|createStation/.test(call.url)), false);
+});
+
+test('Now Playing resolves station and album credits by ID without another playback or search request', async () => {
+    const artists = [{ pandoraId: 'AR:1', name: 'First & Last' }, { artistId: 'AR:2', artistName: 'Guest' }];
+    const playback = catalogReply({ artistName: 'First & Last feat. Guest', artistId: 'AR:1' });
+    playback.annotations = { 'TR:22': { artistIds: ['AR:1', 'AR:2'] },
+        'AR:1': { name: 'First & Last' }, 'AR:2': { name: 'Guest' }, 'AR:3': { name: 'Other' } };
+    const { api, calls } = setup([premium(), catalogOK(playback)]);
+    await api.login('test', 'test');
+    const solo = await api.catalog.playingArtists({ artistName: 'Sol', artistPandoraId: 'AR:8' }, 'TR:1');
+    assert.deepEqual(solo.artists.map(a => a.id), ['AR:8']);
+    const album = await api.catalog.start({ albumId: 'AL:42', ids: ['TR:22'] }, 0);
+    const station = { artistName: album.artistName, artists: [...artists, artists[0], { id: 'AL:2', name: 'Other' }] };
+    for (const track of [station, album]) {
+        const result = await api.catalog.playingArtists(track, 'TR:22');
+        assert.deepEqual(result.artists.map(a => [a.type, a.id, a.name]),
+            [['artist', 'AR:1', 'First & Last'], ['artist', 'AR:2', 'Guest']]);
+    }
+    assert.equal(calls.length, 2);
+});
+
+test('artist lookup annotates just the current recording and batches its missing collaborators', async () => {
+    const { api, calls } = setup([premium(),
+        catalogOK({ annotations: { 'TR:21': { artistId: 'AR:4', artistIds: ['AR:4', 'AR:6', 'AR:7'] },
+            'AR:4': { name: 'Solo' }, 'AR:3': { name: 'Other' } } }),
+        catalogOK({ 'AR:6': { name: 'A & B' }, 'AR:7': { name: 'C' } })]);
+    await api.login('test', 'test');
+    const result = await api.catalog.playingArtists({ artistName: 'Solo feat. A & B, C' }, 'TR:21');
+    assert.deepEqual(result.artists.map(a => a.name), ['Solo', 'A & B', 'C']);
+    assert.deepEqual(calls.slice(1).map(call => JSON.parse(call.body).pandoraIds), [['TR:21'], ['AR:6', 'AR:7']]);
+    assert.ok(calls.slice(1).every(call => call.url.endsWith('/catalog/annotateObjects')));
+});
+
+test('missing annotations never interrupt playback, and a stale lookup cannot request the next batch', async () => {
+    const playback = catalogReply({ artistName: 'Solo', artistId: 'AR:4' });
+    playback.annotations = null;
+    const delayed = Promise.withResolvers();
+    const { api, calls } = setup([premium(), catalogOK(playback), () => delayed.promise]);
+    await api.login('test', 'test');
+    const track = await api.catalog.start({ albumId: 'AL:42', ids: ['TR:22'] }, 0);
+    assert.equal(track.trackToken, 'recording-token');
+    assert.equal((await api.catalog.playingArtists(track, 'TR:22')).artists[0].id, 'AR:4');
+    let current = true;
+    const lookup = api.catalog.playingArtists({ artistName: 'A & B' }, 'TR:23', () => current);
+    await new Promise(resolve => setImmediate(resolve));
+    current = false;
+    delayed.resolve(catalogOK({ 'TR:23': { artistIds: ['AR:3', 'AR:4'] } }));
+    await assert.rejects(lookup, { cancelled: true });
+    assert.equal(calls.length, 3);
+});
+
+test('a band name is never split or mistaken for the one known artist on an incomplete collaboration', async () => {
+    const artist = { artistId: 'AR:1', artistName: 'First & Last' };
+    const annotation = catalogOK({ 'AR:1': { name: artist.artistName } });
+    const { api, calls } = setup([premium(), annotation, annotation,
+        catalogOK({ results: ['TR:3', 'AR:3', 'AR:1'], annotations: { 'TR:3': { name: 'Song' },
+            'AR:3': { name: 'Guest' }, 'AR:1': { name: artist.artistName } } })]);
+    await api.login('test', 'test');
+    const solo = await api.catalog.playingArtists(artist, 'TR:1');
+    assert.deepEqual(solo.artists.map(a => a.name), ['First & Last']);
+    const credit = 'First & Last feat. Guest';
+    const result = await api.catalog.playingArtists({ ...artist, artistName: credit }, 'TR:2');
+    assert.deepEqual(result.artists, []);
+    assert.equal(result.query, credit);
+    assert.deepEqual(result.matches.map(a => a.name), [artist.artistName, 'Guest']);
+    assert.equal(JSON.parse(calls.at(-1).body).query, credit);
+});
+
+test('artist name fallback requires one exact match and leaves namesakes for explicit selection', async () => {
+    const annotations = { 'AR:1': { name: 'Soleil' }, 'AR:2': { name: 'Soleil' },
+        'AR:3': { name: 'Soleil Radio', artUrl: 'images/other.jpg' }, 'AL:1': { name: 'Soleil' } };
+    const { api, calls } = setup([premium(),
+        ...[['AR:3', 'AR:1', 'AR:1'], ['AR:3', 'AL:1', 'AR:1', 'AR:2'], ['AR:3'], []]
+            .map(results => catalogOK({ results, annotations }))]);
+    await api.login('test', 'test');
+    const track = { artistName: ' SOLEIL ', artistId: 'AL:1' };
+    const unique = await api.catalog.playingArtists(track);
+    assert.deepEqual(unique.artists.map(a => a.id), ['AR:1']);
+    for (const names of [['AR:3', 'AR:1', 'AR:2'], ['AR:3'], []]) {
+        const result = await api.catalog.playingArtists(track);
+        assert.deepEqual(result.artists, []);
+        assert.equal(result.query, 'SOLEIL');
+        assert.deepEqual(result.matches.map(a => a.id), names);
+        if (names.length) assert.match(result.matches[0].image, /other.jpg$/);
+    }
+    assert.equal(calls.length, 5);
+    assert.ok(calls.slice(1).every(call => call.url.endsWith('/sod/search')));
 });
 
 test('catalog playback also resolves relative artwork and preserves supplied absolute URLs', async () => {
@@ -1005,4 +1136,19 @@ test('the advance write deadline releases the handoff without retrying an uncert
     assert.equal(result.success, false);
     assert.equal(result.modeRequestSent, true);
     assert.equal(calls.length, 2);
+});
+
+test('a targeted rating removal sends just the feedback ID and respects cancellation and failed replies', async () => {
+    const { api, calls } = setup([{ status: 200, body: {} }, { status: 200, body: { success: false } },
+        { status: 200, body: { errorString: 'failed' } }, { status: 200, body: { stat: 'fail' } },
+        { status: 200, body: { errorCode: 404 } }, { status: 429, body: {} }]);
+    const options = { background: true, isCurrent: () => false };
+    assert.equal((await api.deleteFeedback('stale', options)).success, false);
+    assert.equal(calls.length, 0);
+    options.isCurrent = () => true;
+    assert.equal((await api.deleteFeedback('9007199254740997', options)).success, true);
+    assert.equal(calls[0].url, 'https://www.pandora.com/api/v1/station/deleteFeedback');
+    assert.deepEqual(JSON.parse(calls[0].body), { feedbackId: '9007199254740997' });
+    for (let i = 0; i < 5; i++) assert.equal((await api.deleteFeedback('id', options)).success, false);
+    assert.equal(calls.length, 6);
 });

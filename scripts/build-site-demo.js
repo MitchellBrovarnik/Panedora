@@ -22,6 +22,10 @@ const css = clean(banner + read('styles.css').replace("url('assets/InterVariable
 const revision = crypto.createHash('sha256').update(app + css + read('docs/demo/demo.js') + read('docs/demo/demo.css')).digest('hex').slice(0, 10);
 // The silent demo uses its own in-memory preferences and sample playback.
 let html = read('index.html')
+    // The sample-only website has no Pandora login or account library.
+    .replace('    <link rel="stylesheet" href="library-view.css">\n', '')
+    .replace('    <script src="library-view.js"></script>\n', '')
+    .replace('    <script src="library-desktop.js"></script>\n', '')
     .replace('    <link rel="stylesheet" href="radio-home.css">\n', '')
     .replace('    <script src="radio-home.js"></script>\n', '')
     .replace(/<meta http-equiv="Content-Security-Policy"\s+content="[^"]*">/, `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">`)
