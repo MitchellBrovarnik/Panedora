@@ -457,6 +457,11 @@ test('the sample editor separates Save from play and keeps draft changes local',
     d.getElementById('mix-cancel').click();
     assert.equal((await content.getMix()).presets.length, 1);
     await open();
+    assert.equal(d.getElementById('mix-save').disabled, true);
+    assert.equal(d.getElementById('mix-play').disabled, true);
+    const tune = d.getElementById('mix-tune');
+    tune.value = '';
+    tune.dispatchEvent(new s.w.Event('change'));
     d.getElementById('mix-play').click();
     await tick();
     assert.equal(s.state.isShuffle, true);

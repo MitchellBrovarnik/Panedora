@@ -565,7 +565,7 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
     const s = setup(t, { updates: { whatsNewShown: async () => shown++, releaseNotes: async () => false } });
     const dialog = s.node('whats-new');
     s.events.MiniMode({ isMini: true });
-    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.1.0', pending: true } });
     assert.equal(dialog.open, false);
     s.ui.update({ streamPrompt: { id: 1, pending: false } });
     s.events.MiniMode({ isMini: false });
@@ -574,14 +574,20 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
     s.ui.update({ streamPrompt: null });
     s.node('stream-conflict-dialog').dispatchEvent(new s.window.Event('close'));
     assert.equal(dialog.open, true);
-    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.0.0');
+    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.1.0');
+    const highlights = dialog.querySelector('.release-body');
+    assert.match(highlights.querySelector('li').textContent, /Preload next station/);
+    for (const text of ['Edit mix', 'Weighted', '1×', '2×', '3×', 'Snooze', 'Remember progress', 'AppImage']) {
+        assert.ok(highlights.textContent.includes(text), text);
+    }
+    assert.equal(highlights.querySelector('details').open, false);
     assert.equal(shown, 0);
     dialog.querySelector('.release-notes').click();
     await tick();
     assert.equal(dialog.querySelector('.release-error').hidden, false);
     dialog.querySelector('.release-done').click();
     assert.equal(dialog.open, false);
-    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', whatsNew: { version: '2.0.0', pending: false } });
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.1.0', whatsNew: { version: '2.1.0', pending: false } });
     s.ui.render('settings');
     assert.equal(s.node('show-whats-new'), null);
     assert.equal(dialog.open, false);
@@ -593,8 +599,8 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
 function upgradeHome(t, savedLayout) {
     const s = setup(t, { updates: { whatsNewShown: async () => {} } });
     if (savedLayout) s.window.localStorage.setItem('panedora-home-layout', savedLayout);
-    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', historyKey: 'listener',
-        whatsNew: { version: '2.0.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.1.0', historyKey: 'listener',
+        whatsNew: { version: '2.1.0', pending: true } });
     assert.ok(s.node('whats-new').open);
     return s;
 }
@@ -654,7 +660,7 @@ test('Use New Home saves the preview in place and acknowledges the update once',
     let shown = 0;
     const { node, events, window, ui } = setup(t, { updates: { whatsNewShown: async () => shown++ } });
     const login = () => events.LoginStatus({ isLoggedIn: true, defaultHomeLayout: 'classic',
-        whatsNew: { version: '2.0.0', pending: !shown } });
+        whatsNew: { version: '2.1.0', pending: !shown } });
     login();
     node('try-new-home').click();
     const home = node('radio-home');
@@ -677,7 +683,7 @@ test('Got it acknowledges the update after repeated previews and mini mode', t =
     let acknowledgements = 0;
     const { node, events, window } = setup(t, { updates: { whatsNewShown: async () => acknowledgements++ } });
     const dialog = node('whats-new');
-    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: !acknowledgements } });
+    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.1.0', pending: !acknowledgements } });
     login();
     dialog.querySelector('.release-body').scrollTop = 12;
     for (let i = 0; i < 2; i++) {
@@ -1430,7 +1436,7 @@ test('new custom mixes need a name and stations, and removing the last mix never
         assert.equal(node('mix-save').disabled, disabled);
         assert.equal(node('mix-play').disabled, disabled);
     };
-    actions(false);
+    actions(true);
     source.value = 'custom';
     source.dispatchEvent(new window.Event('change'));
     assert.equal(name.required, true);
@@ -1596,6 +1602,7 @@ test('a rename saved while switching to mini mode updates the active mix and its
     choose('.radio-edit').click();
     await tick();
     choose('.mix-presets input').value = 'Renamed';
+    choose('.mix-presets input').dispatchEvent(new window.Event('input'));
     node('mix-play').click();
     events.MiniMode({ isMini: true });
     assert.equal(node('mix-editor').open, false);
@@ -1621,6 +1628,7 @@ test('a late save cannot rename a different account’s active mix or shortcuts'
     choose('.radio-edit').click();
     await tick();
     choose('.mix-presets input').value = 'Renamed';
+    choose('.mix-presets input').dispatchEvent(new window.Event('input'));
     node('mix-save').click();
     events.LoginStatus({ isLoggedIn: false });
     events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
@@ -1637,6 +1645,12 @@ test('failed mix saves restore the option to cancel or retry', async t => {
     window.api.content.saveMix = async () => false;
     choose('.radio-edit').click();
     await tick();
+    const source = choose('#mix-editor select');
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    const picker = choose('.mix-presets select');
+    picker.value = 'Focus';
+    picker.dispatchEvent(new window.Event('change'));
     node('mix-save').click();
     await tick();
     assert.match(choose('#mix-editor [role=status]').textContent, /Could not save/);
@@ -1721,7 +1735,9 @@ test('the mix limit blocks only new entries and a removed name can be reused in 
     const pick = choose('.mix-presets select');
     const title = choose('.mix-presets input');
     const select = value => { pick.value = value; pick.dispatchEvent(new window.Event('change')); };
-    assert.equal(node('mix-save').disabled, false);
+    assert.equal(node('mix-save').disabled, true);
+    node('mix-preload').click();
+    assert.equal(node('mix-save').disabled, false, 'an existing mix can still be edited at the limit');
     select('');
     title.value = 'One too many';
     node('mix-all').click();
@@ -1742,6 +1758,48 @@ test('the mix limit blocks only new entries and a removed name can be reused in 
     assert.deepEqual(saved.ids, ['station-0']);
     assert.equal(ui.state.playerState.shuffleMix.name, null);
     assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-mix-shortcuts-first')), ['Mix 1', 'Mix 2']);
+});
+
+test('an open editor follows weighted turns without replacing the draft or accepting a late count', async t => {
+    const { window, choose, node, events } = radioHome(t);
+    const day = { name: 'Day', ids: ['station-1', 'station-2'], weights: { 'station-1': 2 } };
+    const night = { name: 'Night', ids: ['station-3'] };
+    const snapshot = (completed, stationId) => ({
+        mode: 'custom', ids: day.ids, activePreset: day.name,
+        presets: [{ ...day, progress: { completed, total: 3, stationId } }, night]
+    });
+    const play = (trackToken, stationId) => events.State({ trackToken, stationId, isShuffle: true, shuffleMix: day });
+    play('one', 'station-1');
+    window.api.content.getMix = async () => snapshot(0, 'station-1');
+    choose('.radio-edit').click();
+    await tick();
+    const name = choose('.mix-presets input');
+    name.value = 'Commute';
+    name.dispatchEvent(new window.Event('input'));
+    window.api.content.getMix = async () => snapshot(1, 'station-2');
+    play('two', 'station-2');
+    await tick();
+    assert.equal(node('mix-round-count').textContent, '1 of 3 turns completed');
+    assert.match(node('mix-round-help').textContent, /Station 2/);
+    assert.equal(name.value, 'Commute');
+    assert.equal(node('mix-save').disabled, false);
+
+    const picker = choose('.mix-presets select');
+    const pick = value => { picker.value = value; picker.dispatchEvent(new window.Event('change')); };
+    pick('Night');
+    const pending = Promise.withResolvers();
+    window.api.content.getMix = () => pending.promise;
+    play('three', 'station-1');
+    window.api.content.getMix = async () => snapshot(0, 'station-1');
+    play('four', 'station-1');
+    await tick();
+    pending.resolve(snapshot(2, 'station-1'));
+    await tick();
+    assert.equal(node('mix-round-count').textContent, 'New round');
+    pick('Day');
+    assert.equal(node('mix-round-count').textContent, '0 of 3 turns completed');
+    assert.equal(node('mix-play').disabled, true);
+    assert.equal(node('mix-save').disabled, true);
 });
 
 test('Edit mix keeps round progress per preset and sends only a confirmed reset for the renamed mix', async t => {
@@ -1773,15 +1831,10 @@ test('Edit mix keeps round progress per preset and sends only a confirmed reset 
     assert.match(node('mix-round-help').textContent, /Station 2/);
     node('mix-restart').click();
     assert.equal(node('mix-restart').textContent, 'Confirm restart');
+    assert.match(node('mix-round-help').textContent, /saves your edits.*immediately/);
+    assert.equal(choose('.mix-round progress').hidden, false);
     node('mix-keep').click();
     assert.equal(node('mix-restart').textContent, 'Restart round');
-    node('mix-restart').click();
-    node('mix-restart').click();
-    assert.match(node('mix-round-help').textContent, /Save and play/);
-    assert.equal(node('mix-restart').textContent, 'Undo restart');
-    node('mix-restart').click();
-    assert.equal(choose('.mix-round progress').hidden, false);
-    node('mix-restart').click();
     node('mix-restart').click();
     node('mix-cancel').click();
     node('mix-editor').dispatchEvent(new window.Event('close'));
@@ -1801,16 +1854,20 @@ test('Edit mix keeps round progress per preset and sends only a confirmed reset 
     choose('.mix-presets input').value = 'Sunrise';
     node('mix-restart').click();
     node('mix-restart').click();
-    node('mix-play').click();
     assert.equal(node('mix-restart').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    assert.equal(node('mix-save').disabled, true);
     await tick();
     assert.equal(drafts.length, 1);
     assert.equal(starts, 0);
     assert.equal(node('mix-restart').disabled, false);
-    assert.equal(node('mix-restart').textContent, 'Undo restart');
-    node('mix-play').click();
+    assert.equal(node('mix-restart').textContent, 'Confirm restart');
+    assert.equal(choose('.mix-round progress').position, 0.5);
+    assert.match(node('mix-editor').textContent, /Could not save/);
+    node('mix-restart').click();
     await tick();
-    assert.equal(starts, 1);
+    assert.equal(starts, 0, 'the confirmed save starts playback without a separate play request');
+    assert.equal(drafts.length, 2);
     assert.deepEqual(drafts[1], drafts[0]);
     assert.equal(drafts[0].renamedFrom, 'Morning');
     assert.equal(drafts[0].presets.some(preset => 'progress' in preset), false);
@@ -1830,6 +1887,9 @@ test('an unconfirmed restart cannot clear a round and Remember progress is opt-o
     await tick();
     choose('.mix-round summary').click();
     node('mix-restart').click();
+    assert.equal(node('mix-save').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    node('mix-preload').click();
     node('mix-save').click();
     await tick();
     assert.equal(draft.presets[0].resetRound, undefined);
@@ -2110,6 +2170,8 @@ test('the shuffle editor reopens on the active named preset, including older sav
     assert.equal(dialog.querySelector('[aria-label="Saved mixes"]').value, 'Test 1');
     assert.equal(dialog.querySelector('[aria-label="Mix name"]').value, 'Test 1');
     assert.equal(dialog.querySelector('input[type="checkbox"]').checked, true);
+    assert.equal(s.node('mix-save').disabled, true);
+    s.node('mix-preload').click();
     s.node('mix-save').click();
     await tick();
     assert.equal(settings.activePreset, 'Test 1');
