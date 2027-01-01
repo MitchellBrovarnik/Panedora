@@ -7460,6 +7460,32 @@ test('only a successful, explicitly approved takeover restores preloading for th
     }
 });
 
+test('failed track-start reports do not block buffered natural endings or force a takeover', async () => {
+    const s = await smartMix();
+    const late = Promise.withResolvers();
+    let reports = 0;
+    // trackStarted resolves false on STREAM_VIOLATION. Let one response
+    // arrive after the following song has already started and buffered.
+    s.api.trackStarted = async () => ++reports === 1 ? late.promise : false;
+    for (let i = 0; i < 4; i++) {
+        const ready = await s.prepare({ remaining: 180 });
+        assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+        if (i === 2) {
+            late.resolve(false);
+            await tick();
+        }
+        await s.invoke('PLAYER:CMD', { action: 'next', value: { ...s.identity(), natural: true } });
+        const state = s.getCurrentState();
+        assert.equal(s.messages.at(-1).data.preparedId, ready.id);
+        assert.equal(state.trackToken, ready.trackToken);
+        assert.equal(state.isPlaying, true);
+        assert.equal(state.shuffleMix.canPreload, true);
+    }
+    assert.equal(reports, 4);
+    assert.equal(s.prompts.length, 0);
+    assert.equal(s.calls.some(([op]) => op === 'resume'), false);
+});
+
 test('one background conflict suspends preloading until a fresh station is actually heard', async () => {
     for (const prompt of [true, false]) for (const natural of [true, false]) for (const stage of ['mode', 'playlist']) {
         const s = await smartMix();

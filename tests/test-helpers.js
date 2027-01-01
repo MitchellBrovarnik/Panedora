@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-function loadModule(filename, mocks) {
+function loadModule(filename, mocks, logger = { log() {}, warn() {}, error() {} }) {
     const sourceRequire = require('node:module').createRequire(filename);
     const module = { exports: {} };
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), {
@@ -10,7 +10,7 @@ function loadModule(filename, mocks) {
         require: name => Object.hasOwn(mocks, name) ? mocks[name] : sourceRequire(name),
         __dirname: path.dirname(filename),
         URL, AbortController, AbortSignal, setTimeout, clearTimeout,
-        console: { log() {}, warn() {}, error() {} }
+        console: logger
     }, { filename });
     return module.exports;
 }

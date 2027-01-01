@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { loadModule, challenge } = require('./test-helpers');
 
-function setup(responses) {
+function setup(responses, logger) {
     const state = { authToken: 'expired-token', credentials: { email: 'test@example.invalid', password: 'test-password' } };
     const cookies = [];
     const calls = [];
@@ -35,7 +35,7 @@ function setup(responses) {
         setListenerId: value => { state.listenerId = value; },
         clearAll: () => { state.authToken = null; state.credentials = null; }
     };
-    const API = loadModule(path.join(__dirname, '..', 'pandora-api.js'), { electron, './config': config });
+    const API = loadModule(path.join(__dirname, '..', 'pandora-api.js'), { electron, './config': config }, logger);
     return { api: new API(), state, cookies, calls, electron, config };
 }
 
@@ -47,6 +47,56 @@ function stationPage(start, count, totalStations) {
     const stations = Array.from({ length: count }, (_, i) => ({ stationId: String(start + i) }));
     return { status: 200, body: { stations, totalStations } };
 }
+
+test('stream warnings log only the operation, status and conflict label for each playback report', async () => {
+    const errors = [];
+    const warning = { status: 429, body: {
+        errorString: 'STREAM_VIOLATION', errorCode: 0, trackType: 'SimStreamViolation',
+        message: 'Private playback data', audioWarningTrack: {
+            trackToken: 'private-token', audioURL: 'https://fixture.invalid/private',
+            adUrls: { nowPlayingStationAdTargeting: 'private targeting'.repeat(500) }
+        }
+    } };
+    const { api, calls } = setup([warning, warning, warning], { error: (...args) => errors.push(args) });
+    assert.equal(await api.trackStarted('station', 'first'), false);
+    assert.equal(await api.trackStarted('station', 'second'), false);
+    assert.equal(await api.playbackPaused('station', 'second'), false);
+    assert.equal(calls.length, 3, 'logging a conflict never retries or requests a takeover');
+    assert.deepEqual(errors, [
+        ['[API] Failed to report track started (HTTP 429, STREAM_VIOLATION)'],
+        ['[API] Failed to report track started (HTTP 429, STREAM_VIOLATION)'],
+        ['[API] Failed to report pause (HTTP 429, STREAM_VIOLATION)']
+    ]);
+});
+
+test('untrusted error fields never enter API logs and an ordinary 429 is distinct from a stream conflict', async () => {
+    const output = [];
+    const record = (...args) => output.push(args);
+    const sensitive = 'private data\nhttps://fixture.invalid/station';
+    const bad = { status: 429, body: { message: sensitive, errorString: sensitive,
+        errorCode: sensitive, tracks: {}, audioWarningTrack: { trackToken: sensitive } } };
+    const { api } = setup([...Array(9).fill(bad),
+        new Error(sensitive), { status: 403, body: { ...challenge, message: sensitive } }],
+        { log: record, error: record, warn: record });
+    await api.getStations();
+    await api.getShuffleStation();
+    await api.createStation('seed');
+    await api.removeStation('station');
+    await api.search('test');
+    await api.addFeedback('first', true);
+    await api.deleteFeedback('feedback');
+    await api.trackStarted('station', 'first');
+    await api.playbackPaused('station', 'first');
+    await api.getPlaylist('station');
+    await api.login('test@example.invalid', 'test-password');
+    for (const args of output) {
+        assert.equal(args.length, 1);
+        assert.equal(typeof args[0], 'string');
+        assert.doesNotMatch(args[0], /private|fixture|STREAM_VIOLATION|[\r\n]/);
+    }
+    assert.ok(output.some(([line]) => line === '[API] Failed to report track started (HTTP 429)'));
+    assert.match(output.at(-1)[0], /HTTP 403.*1215/);
+});
 
 test('cancelling one outgoing pause report also cancels its fetch and ignores late success', async () => {
     const delayed = Promise.withResolvers();

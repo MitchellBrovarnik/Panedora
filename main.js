@@ -970,14 +970,14 @@ async function restoreSavedSession({ refreshSession = false, isCurrent = () => t
         return { success: false };
     }
 
-    console.log('[Main] Attempting sign-in with saved credentials...');
+    if (!refreshSession) console.log('[Main] Signing in with saved credentials...');
     if (refreshSession) {
         // Keep the player mounted during a silent session renewal.
         return api.login(creds.email, creds.password, { refreshSession, isCurrent });
     }
     const result = await login(creds.email, creds.password);
     if (!result.success) {
-        console.error('[Main] Saved-credential sign-in failed:', result.error || 'Unknown error');
+        console.error('[Main] Saved-credential sign-in failed.');
     }
     return result;
 }
@@ -2891,8 +2891,8 @@ ipcMain.handle('APP:INIT', async () => {
             sendToUI('UI:ERROR', { message: restoreResult.error });
         }
         return { status: 'needsLogin' };
-    } catch (err) {
-        console.error('[Main] APP:INIT error:', err);
+    } catch {
+        console.error('[Main] App initialization failed.');
         sendLoginStatus(false);
         return { status: 'needsLogin' };
     }
@@ -2903,8 +2903,8 @@ ipcMain.handle('AUTH:LOGIN', async (event, { username, password }) => {
     try {
         if (pendingLogout) await pendingLogout;
         return await login(username, password);
-    } catch (err) {
-        console.error('[Main] AUTH:LOGIN error:', err);
+    } catch {
+        console.error('[Main] Sign-in failed.');
         return { error: 'Login failed. Please try again.' };
     }
 });
@@ -3700,7 +3700,7 @@ async function playPandoraShuffle(expectedPause = pauseRevision, continuation) {
         return { error: 'Failed to fetch shuffle station.' };
     } catch (e) {
         if (!current()) return { success: false };
-        console.error('[Main] Play shuffle error:', e);
+        console.error('[Main] Could not start Pandora Shuffle.');
         return { error: e.message || 'Error fetching shuffle station' };
     } finally {
         if (selection === selectionRevision) sendToUI('UI:LOADING', { isLoading: false });
@@ -3961,8 +3961,8 @@ app.whenReady().then(() => {
                     return true; // Relogin successful, return true for retry
                 }
                 if (result.error) sendToUI('UI:ERROR', { message: result.error });
-            } catch (err) {
-                console.error('[Main] Auto-relogin failed:', err);
+            } catch {
+                // Report the failure below without including the server response.
             }
 
             // Relogin failed — clear tokens but KEEP saved credentials so the

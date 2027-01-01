@@ -6,6 +6,22 @@
 const config = require('./config');
 const { PandoraCatalog } = require('./pandora-catalog');
 
+// A Pandora error can include a warning track, playback URLs, tokens and ad
+// targeting. Log only fixed descriptions and bounded, known diagnostic fields.
+function logApiError(description, error) {
+    const details = [];
+    const { status, errorCode, errorString, trackType } = error ?? {};
+    if (Number.isInteger(status) && status >= 100 && status <= 599) details.push(`HTTP ${status}`);
+    if (errorString === 'STREAM_VIOLATION' || trackType === 'SimStreamViolation' || trackType === 'SimStreamViolationItem') {
+        details.push('STREAM_VIOLATION');
+    } else if (Number.isInteger(errorCode) && errorCode > 0 && errorCode <= 9999) {
+        details.push(`Pandora code ${errorCode}`);
+    } else if (error?.error === 'Request timed out') {
+        details.push('timeout');
+    }
+    console.error(`[API] ${description}${details.length ? ' (' + details.join(', ') + ')' : ''}`);
+}
+
 class PandoraAPI {
     constructor() {
         this.baseUrl = 'www.pandora.com';
@@ -100,7 +116,7 @@ class PandoraAPI {
                     try {
                         verified = await this.onVerificationRequired(error, url);
                     } catch (verificationError) {
-                        console.error('[API] Could not open verification:', verificationError.message);
+                        logApiError('Could not open verification', verificationError);
                         throw { ...error, message: 'Could not open Pandora verification. Please try signing in again.' };
                     }
                     if (!verified) {
@@ -246,12 +262,7 @@ class PandoraAPI {
         } catch (error) {
             if (error.cancelled || !isCurrent()) return { success: false, cancelled: true, error: error.message };
             this.premiumAuthToken = null;
-            console.error('[API] Login failed:', {
-                status: error.status,
-                message: error.message,
-                errorCode: error.errorCode,
-                errorString: error.errorString
-            });
+            logApiError('Login failed', error);
             const message = PandoraAPI.needsVerification(error) && error.message === 'Invalid request'
                 ? 'Pandora is still requiring browser verification. Sign in again to retry the check.'
                 : error.message || 'Login failed';
@@ -377,7 +388,7 @@ class PandoraAPI {
             }
             return null;
         } catch (error) {
-            if (!error?.cancelled) console.error('[API] Failed to get stations:', error?.message || error?.status);
+            if (!error?.cancelled) logApiError('Failed to get stations', error);
             return null;
         }
     }
@@ -389,7 +400,7 @@ class PandoraAPI {
         try {
             return await this.request('/v1/station/shuffle', {});
         } catch (error) {
-            console.error('[API] Failed to get shuffle station:', error);
+            logApiError('Failed to get shuffle station', error);
             return null;
         }
     }
@@ -406,7 +417,7 @@ class PandoraAPI {
 
             return response;
         } catch (error) {
-            console.error('[API] Failed to create station:', error);
+            logApiError('Failed to create station', error);
             return null;
         }
     }
@@ -562,7 +573,7 @@ class PandoraAPI {
             if (PandoraAPI.isStreamConflict(error)) {
                 return { tracks: [], streamConflict: true, error: 'Another device is streaming.' };
             }
-            if (!options.background) console.error('[API] Failed to get playlist:', error.message || error.errorString || error.status);
+            if (!options.background) logApiError('Failed to get playlist', error);
             return { tracks: [], error: 'Failed to load playlist. Please try again.' };
         }
     }
@@ -598,7 +609,7 @@ class PandoraAPI {
 
             return { success: true, feedbackId: response?.feedbackId, ...response };
         } catch (error) {
-            console.error('[API] Failed to add feedback:', error);
+            logApiError('Failed to add feedback', error);
             return { success: false, error };
         }
     }
@@ -614,7 +625,7 @@ class PandoraAPI {
 
             return { success: true, ...response };
         } catch (error) {
-            console.error('[API] Failed to delete feedback:', error);
+            logApiError('Failed to delete feedback', error);
             return { success: false, error };
         }
     }
@@ -630,7 +641,7 @@ class PandoraAPI {
             });
             return true;
         } catch (error) {
-            console.error('[API] Failed to report track started:', error);
+            logApiError('Failed to report track started', error);
             return false;
         }
     }
@@ -647,7 +658,7 @@ class PandoraAPI {
             return true;
         } catch (error) {
             if (signal?.aborted) return false;
-            console.error('[API] Failed to report pause:', error);
+            logApiError('Failed to report pause', error);
             return false;
         }
     }
@@ -711,7 +722,7 @@ class PandoraAPI {
             return this._checkLoginSubscription(response);
         } catch (e) {
             if (e.cancelled || !isCurrent()) return false;
-            console.error('[API] Subscription re-check failed:', e?.message || '');
+            logApiError('Subscription re-check failed', e);
             // If we can't verify, allow — better than locking out paying users
             return true;
         }
@@ -739,7 +750,7 @@ class PandoraAPI {
             });
             return true;
         } catch (error) {
-            console.error('[API] Failed to remove station:', error);
+            logApiError('Failed to remove station', error);
             return false;
         }
     }
@@ -820,7 +831,7 @@ class PandoraAPI {
 
             return results;
         } catch (error) {
-            console.error('[API] Search failed:', error);
+            logApiError('Search failed', error);
             return { songs: [], artists: [], stations: [] };
         }
     }

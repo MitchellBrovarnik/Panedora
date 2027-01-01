@@ -492,8 +492,8 @@ function renderHomePage() {
                         submitBtn.disabled = false;
                         document.getElementById('login-password').value = '';
                     }
-                } catch (err) {
-                    console.error('[UI] Login error:', err);
+                } catch {
+                    console.error('[UI] Sign-in failed.');
                     errorEl.textContent = 'Connection error. Please try again.';
                     errorEl.style.display = 'block';
                     submitBtn.textContent = 'Sign In';
@@ -5322,7 +5322,7 @@ function initAPIListeners() {
             }
         } catch (error) {
             if (revision !== audioRevision || error.name === 'AbortError') return;
-            console.error('[UI] Play error:', error);
+            console.error('[UI] Playback failed.');
             // play() can reject without a media error or pause event. Leave
             // actual source failures to the normal audio recovery handler.
             const state = AppState.playerState;
@@ -5365,7 +5365,7 @@ function initAPIListeners() {
             failedAudioRevision === audioRevision || state.streamBlocked || !AppState.isLoggedIn ||
             !state.isPlaying || state.stationLoading) return;
 
-        console.error('[UI] Audio element error:', currentAudio.error);
+        console.error('[UI] Audio element error code:', currentAudio.error.code);
         cancelRecovery();
         failedAudioRevision = audioRevision;
         consecutiveErrors++;
@@ -5687,7 +5687,6 @@ function initAPIListeners() {
 
     // Collection/stations data
     window.api.onCollection((data) => {
-        console.log('[UI] Received collection data:', data);
         // Pandora's collection can lag behind a station just selected locally.
         const previousDates = new Map(AppState.stations.map(station => [station.id, station.lastUpdated]));
         AppState.stations = (data || []).map(station => {
@@ -5830,7 +5829,6 @@ function initAPIListeners() {
     });
 
     window.api.onError((data) => {
-        console.error('[UI] Error from main:', data.message);
         if (data.preferenceUnsaved && AppState.isLoggedIn && warning?.hidden && profileMessage) {
             profileMessage.textContent = 'Panedora couldn’t save your settings. Restarting may restore the previous settings.';
             warning.hidden = false;
