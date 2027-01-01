@@ -2808,6 +2808,54 @@ test('clearing Search removes queue buttons and ignores delayed results', t => {
     assert.equal(node('search-songs'), null);
 });
 
+test('returning to Search keeps results and reselecting Search clears them and focuses the field', async t => {
+    const { ui, window, events, node, choose } = radioHome(t);
+    const search = choose('.nav-item[data-page="search"]');
+    const field = node('search-input');
+    const results = { query: 'rain', onDemand: true, songs: [{ id: 'TR:4', title: 'Rain', artist: 'Test' }] };
+    const queries = [];
+    window.api.content.search = async query => queries.push(query);
+    search.click();
+    field.value = 'rain';
+    field.dispatchEvent(new window.Event('input'));
+    choose('.nav-item[data-page="home"]').click();
+    events.SearchResults(results);
+    assert.equal(ui.state.currentPage, 'home');
+    search.click();
+    assert.equal(field.value, 'rain');
+    assert.ok(choose('#search-songs .queue-add'));
+    search.click();
+    assert.equal(field.value, '');
+    assert.equal(window.document.activeElement, field);
+    assert.equal(ui.state.searchQuery, '');
+    assert.equal(ui.state.searchResults, null);
+    events.SearchResults(results);
+    assert.equal(node('search-songs'), null);
+    assert.match(choose('.empty-state').textContent, /Search Pandora/);
+    await new Promise(resolve => window.setTimeout(resolve, 350));
+    assert.deepEqual(queries, [], 'cleared text cannot trigger a pending lookup');
+});
+
+test('reselecting Search leaves an artist page and ignores its late response', async t => {
+    const { ui, window, events, node, choose } = radioHome(t);
+    const pending = Promise.withResolvers();
+    window.api.content.artist = () => pending.promise;
+    ui.state.searchQuery = node('search-input').value = 'guest';
+    const search = choose('.nav-item[data-page="search"]');
+    search.click();
+    events.SearchResults({ query: 'guest', onDemand: true, artists: [{ id: 'AR:1', name: 'Guest', type: 'artist' }] });
+    choose('#search-artists .card').click();
+    assert.ok(node('catalog-back'));
+    search.click();
+    pending.resolve({ songs: [{ id: 'TR:4', title: 'Rain' }] });
+    await tick();
+    assert.equal(ui.state.catalogArtist, null);
+    assert.equal(node('catalog-back'), null);
+    assert.equal(node('search-songs'), null);
+    assert.equal(node('search-input').value, '');
+    assert.match(choose('.empty-state').textContent, /Search Pandora/);
+});
+
 test('a rejected search leaves a usable input and an error instead of an endless spinner', async t => {
     const { ui, window, node, choose } = radioHome(t);
     window.api.content.search = async () => { throw new Error('Unavailable'); };

@@ -4561,6 +4561,12 @@ function playStation(station) {
     returnAfterSelection(window.api.content.playItem(station));
 }
 
+function clearSearch() {
+    AppState.catalogArtist = null;
+    AppState.searchResults = null;
+    AppState.searchQuery = DOM.searchInput.value = '';
+}
+
 // Search with debounce
 const debouncedSearch = debounce(async (query) => {
     if (!AppState.isLoggedIn || query !== AppState.searchQuery || query.length < 2) return;
@@ -4670,7 +4676,12 @@ function initEventListeners() {
     DOM.navItems.forEach(item => {
         item.addEventListener('click', (e) => {
             e.preventDefault();
+            // Only an explicit second click starts a new search. Back and
+            // navigation from another page keep the last query and results.
+            const resetSearch = item.dataset.page === 'search' && AppState.currentPage === 'search';
+            if (resetSearch) clearSearch();
             renderPage(item.dataset.page);
+            if (resetSearch) DOM.searchInput.focus({ preventScroll: true });
         });
     });
 
@@ -5620,9 +5631,7 @@ function initAPIListeners() {
             currentAudioToken = null;
             cancelRecovery();
 
-            AppState.catalogArtist = null;
-            AppState.searchResults = null;
-            AppState.searchQuery = DOM.searchInput.value = '';
+            clearSearch();
             // Clear physical UI text and artwork
             if (DOM.nowPlayingTitle) DOM.nowPlayingTitle.textContent = 'Not Playing';
             if (DOM.nowPlayingArtist) {
