@@ -34,6 +34,7 @@ const { DiscordPresence } = require('./discord-presence');
 const { SongNotifications, canShowSongNotification } = require('./song-notifications');
 const { Diagnostics, ShuffleModeTrace } = require('./diagnostics');
 const { LibrarySync } = require('./library-sync');
+const { addedTime } = require('./library-reader');
 const discordConfig = require('./discord-config.json');
 
 let uiWindow = null;
@@ -478,6 +479,8 @@ function sendStations(stations) {
         canShuffleStation: s.canShuffleStation !== false,
         type: 'station',
         image: PandoraAPI.getHighResArt(s.art),
+        // Playback changes recency on Home but must never move a collected station.
+        addedTime: addedTime(s.addedTime) ?? addedTime(s.dateCreated?.time ?? s.dateCreated),
         lastUpdated: s.lastPlayed || s.lastUpdated || s.dateCreated
     }));
     sendToUI('UI:COLLECTION_DATA', formatted);

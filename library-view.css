@@ -37,6 +37,8 @@
 .lv-nav { border-bottom: var(--lv-edge); justify-content: space-between; margin-bottom: 18px; gap: 4px 14px; }
 .lv-status { font-size: .88em; color: var(--lv-secondary); padding: 6px 0; }
 .lv-status:empty { display: none; }
+.lv-nav .lv-status, .lv-status:empty + #library-station-sort { margin-left: auto; }
+#library-station-sort { font-size: .94em; margin-block: 4px; }
 .lv-tabs { display: flex; gap: clamp(4px, 2cqw, 32px); overflow-x: auto; scrollbar-width: thin; }
 .lv-tabs .lv-tab {
     padding: .7em .42em .82em; color: var(--lv-secondary); position: relative;

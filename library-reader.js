@@ -529,4 +529,4 @@ async function readLibrary(api, { premium, listenerId, musicOnly = false,
     }
 }
 
-module.exports = { readLibrary, readAlbumOrder, lookupFeedback, changeCollection };
+module.exports = { readLibrary, readAlbumOrder, lookupFeedback, changeCollection, addedTime };

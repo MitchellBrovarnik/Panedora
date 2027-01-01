@@ -78,6 +78,63 @@ test('a rating search survives sync but never hides station cards on a return to
     assert.equal(find('#library-cards').querySelectorAll('.card').length, 1);
 });
 
+test('clicking a Library tab again clears the query and scroll even before the debounced filter renders', async t => {
+    const { AppState, find, change, publish } = setup(t);
+    AppState.premium = true;
+    publish({});
+    for (const tab of ['stations', 'mixes', 'liked', 'songs', 'artists', 'albums', 'playlists']) {
+        const button = find('#library-tab-' + tab);
+        button.click();
+        change('#library-filter', 'draft', 'input');
+        find('#main-scroll').scrollTop = 180;
+        button.click();
+        assert.equal(find('#main-scroll').scrollTop, 0, tab);
+        assert.equal(find('#library-filter').value, '', tab);
+        assert.equal(AppState.libraryFilter, '', tab);
+        assert.equal(button.getAttribute('aria-selected'), 'true', tab);
+    }
+    await tick();
+    assert.equal(find('#library-tab-playlists').getAttribute('aria-selected'), 'true');
+});
+
+test('date sorting survives filtering and sidebar returns, keeps unknown dates last and never changes Home pins or station data', t => {
+    const { window, AppState, find, filter, renderPage, renderLibraryPage, change } = setup(t);
+    Object.defineProperty(window, 'localStorage', { value: { getItem: () => null, setItem() {} } });
+    window.RadioHome.login({ isLoggedIn: true, historyKey: 'test', defaultHomeLayout: 'radio' });
+    const stations = AppState.stations = [
+        { id: '1', name: 'Bravo', addedTime: 1700000000000, lastUpdated: 1800000000000 },
+        { id: '2', name: 'Charlie', addedTime: 1750000000000 },
+        { id: '3', name: 'Alpha', addedTime: 1700000000000 },
+        { id: '4', name: 'Air', lastUpdated: 1900000000000 },
+        { id: '5', name: 'Shuffle', isShuffle: true }
+    ];
+    const original = structuredClone(stations);
+    const cards = () => [...find('#library-cards').children].map(el => el.dataset.id ?? 'shuffle');
+    const sort = '#library-station-sort';
+    renderLibraryPage();
+    assert.deepEqual(cards(), ['shuffle', '4', '3', '1', '2']);
+    change(sort, 'recent');
+    assert.deepEqual(cards(), ['shuffle', '2', '3', '1', '4']);
+    assert.match(find('[data-id="2"] .card-subtitle').textContent, /2025/);
+    find('[data-id="4"] .radio-pin').click();
+    assert.deepEqual(cards(), ['shuffle', '2', '3', '1', '4']);
+    change(sort, 'oldest');
+    assert.deepEqual(cards(), ['shuffle', '3', '1', '2', '4']);
+    filter('r');
+    assert.deepEqual(cards(), ['1', '2', '4']);
+    renderPage('search');
+    renderPage('library');
+    assert.equal(find(sort).value, 'oldest');
+    assert.deepEqual(cards(), ['1', '2', '4']);
+    find('[data-id="1"] .radio-pin').click();
+    find('#library-tab-stations').click();
+    assert.equal(find(sort).value, 'name');
+    assert.deepEqual(cards(), ['shuffle', '1', '4', '3', '2']);
+    assert.deepEqual(AppState.stations, original);
+    find('#library-tab-liked').click();
+    assert.ok(find(sort).hidden);
+});
+
 test('a slow shuffle start allows a different mix while ignoring duplicate clicks', async t => {
     const { content, starts, find, change } = setup(t);
     find('#library-tab-mixes').click();

@@ -90,6 +90,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             if (name === './song-notifications') return require('../song-notifications');
             if (name === './diagnostics') return require('../diagnostics');
             if (name === './library-sync') return require('../library-sync');
+            if (name === './library-reader') return require('../library-reader');
             if (name === './discord-config.json') return require('../discord-config.json');
             if (name === './config') return config;
             if (name === './pandora-verification') return { PandoraVerification: class { cancel() {} } };
@@ -748,6 +749,24 @@ test('Shuffle survives a new app session and collection refreshes when Pandora o
     }
     assert.equal(restarted.getCurrentState().isPlaying, false, 'Restoring Home must not start playback');
     assert.equal(restarted.started.length, 0);
+});
+
+test('station collection dates stay independent of server and local playback recency', async () => {
+    const played = '2026-10-01T00:00:00Z';
+    const created = '2023-02-01T12:30:00.000-07:00';
+    const s = setup({ getRememberedShuffle: () => null, getStationRecency: () => ({ first: played }) });
+    s.api.getStations = async () => [
+        { stationId: 'first', dateCreated: created },
+        { stationId: 'second', addedTime: '1720000000', dateCreated: created, lastPlayed: played },
+        { stationId: 'third', dateCreated: { time: 1700000000000 }, lastUpdated: played },
+        { stationId: 'fourth', dateCreated: 'unknown', lastPlayed: played },
+        { stationId: 'fifth', lastUpdated: played }
+    ];
+    await s.loadStations();
+    const rows = s.messages.findLast(m => m.name === 'UI:COLLECTION_DATA').data;
+    assert.deepEqual(Array.from(rows, row => row.addedTime),
+        [Date.parse(created), 1720000000000, 1700000000000, undefined, undefined]);
+    assert.ok(rows.every(row => row.lastUpdated === played));
 });
 
 test('selecting a station persists recency before network work and restores it over stale server dates', async () => {

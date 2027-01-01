@@ -222,10 +222,11 @@ window.DesktopLibrary = (() => {
     }
 
     function selectTab(next) {
-        if (tab === next) return;
         tab = next;
         AppState.libraryFilter = '';
         renderLibraryPage();
+        const scroll = document.getElementById('main-scroll');
+        if (scroll) scroll.scrollTop = 0;
         if (tab === 'mixes') void refreshMixes();
     }
 
@@ -326,7 +327,7 @@ window.DesktopLibrary = (() => {
         if (tab !== 'stations') AppState.libraryFilter = '';
         tab = 'stations';
         view = window.PanedoraLibrary.mount(root, {
-            selectTab, playMix, collectionButton,
+            selectTab, playMix, collectionButton, sortStations: () => renderLibraryPage(),
             loadAlbumOrder: id => window.api.library?.loadAlbumOrder?.(session, id)?.catch(() => {}),
             shuffleAlbum: window.api.content.playAlbum && (album => play(album, 'album', true)),
             removeRating: rating => window.api.library.removeRating(session, rating),

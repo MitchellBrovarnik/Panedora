@@ -59,6 +59,39 @@ function setup(t, initial = {}) {
     return { window, document, one, all, control, update, choose, calls, library: state.library, handlers, view };
 }
 
+test('activating Library tabs resets local filters, selections and sorting even without a query change', t => {
+    const { one, choose, control, update, library } = setup(t);
+    const tab = name => one('#library-tab-' + name).click();
+    tab('liked');
+    control('Rated both ways · 1').click();
+    control('Disliked 1').click();
+    choose('Filter ratings by station', '3');
+    tab('liked');
+    assert.equal(control('Filter ratings by station').value, '');
+    assert.equal(control('Rated both ways · 1').getAttribute('aria-pressed'), 'false');
+    assert.equal(one('[data-choice=liked]').getAttribute('aria-pressed'), 'true');
+    tab('artists');
+    control('Storm').click();
+    one('.lv-artists').scrollTop = 91;
+    tab('artists');
+    assert.equal(one('.lv-banner h2').textContent, 'Echo');
+    assert.equal(one('.lv-artists').scrollTop, 0);
+    tab('albums');
+    one('.lv-albums [data-id="AL:2"]').click();
+    one('.lv-album-detail').scrollTop = 72;
+    update({ library: { ...library } });
+    assert.equal(one('.lv-hero').dataset.id, 'AL:2');
+    assert.equal(one('.lv-album-detail').scrollTop, 72);
+    tab('albums');
+    assert.equal(one('.lv-hero').dataset.id, 'AL:1');
+    assert.equal(one('.lv-album-detail').scrollTop, 0);
+    tab('songs');
+    choose('Sort songs', 'artist');
+    tab('liked');
+    tab('songs');
+    assert.equal(control('Sort songs').value, 'recent');
+});
+
 test('Library tab navigation wraps, ignores modified keys and preserves the shared filter', t => {
     const { one, all, document, window, update } = setup(t);
     const input = one('input');

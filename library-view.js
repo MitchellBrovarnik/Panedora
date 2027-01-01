@@ -153,11 +153,14 @@
         tabs.setAttribute('aria-label', 'Library');
         const statusLine = element('span', 'lv-status');
         statusLine.setAttribute('role', 'status');
+        const stationSort = picker('Sort stations', [['name', 'Name A–Z'], ['recent', 'Collected · Newest first'],
+            ['oldest', 'Collected · Oldest first']], 'name', () => handlers.sortStations());
+        stationSort.id = 'library-station-sort';
         const panel = element('div', 'lv-panel');
         panel.id = 'library-section';
         panel.setAttribute('role', 'tabpanel');
         root.classList.add('library-view');
-        root.replaceChildren(element('div', 'lv-nav', tabs, statusLine), panel);
+        root.replaceChildren(element('div', 'lv-nav', tabs, statusLine, stationSort), panel);
         const grid = document.getElementById('library-cards');
         grid?.setAttribute('role', 'tabpanel');
         grid?.setAttribute('aria-labelledby', 'library-tab-stations');
@@ -168,12 +171,29 @@
         let pages;
         const selected = {};
         const sort = { songs: 'recent', playlists: 'recent' };
+        let resetPending = false;
+
+        // Explicit tab navigation starts at the root. Back, sidebar returns and
+        // background syncs use update() directly and preserve the current view.
+        function activate(id) {
+            delete selected[id];
+            if (id === 'liked') {
+                rating = 'liked';
+                station = '';
+                bothOnly = false;
+            }
+            if (id === 'stations') stationSort.value = 'name';
+            if (id === 'playlists') layout = 'grid';
+            if (Object.hasOwn(sort, id)) sort[id] = 'recent';
+            resetPending = true;
+            handlers.selectTab(id);
+        }
 
         function buildTabs(premium) {
             tabs.replaceChildren();
             for (const id of Object.keys(titles)) {
                 if (!premium && !['stations', 'mixes', 'liked'].includes(id)) continue;
-                const tab = button(titles[id], () => handlers.selectTab(id), 'lv-tab', titles[id]);
+                const tab = button(titles[id], () => activate(id), 'lv-tab', titles[id]);
                 tab.dataset.tab = id;
                 tab.id = 'library-tab-' + id;
                 tab.setAttribute('role', 'tab');
@@ -673,7 +693,8 @@
             const focus = document.activeElement;
             const control = node => node.dataset.choice || node.getAttribute('aria-label');
             const restore = panel.contains(focus) && control(focus);
-            const listScroll = panel.querySelector('.lv-artists')?.scrollTop;
+            const listScroll = !resetPending && panel.querySelector('.lv-artists')?.scrollTop;
+            resetPending = false;
             const albumScroll = refresh && panel.querySelector('.lv-albums')?.scrollTop;
             const trackScroll = refresh && panel.querySelector('.lv-album-detail')?.scrollTop;
             // A sync can insert a new first item before the displayed item.
@@ -743,9 +764,10 @@
             if (statusLine.textContent !== message) statusLine.textContent = message;
             // Status ticks during a long import must not churn list DOM, focus or artwork.
             const tab = active.dataset.tab;
+            stationSort.hidden = tab !== 'stations';
             if (tab !== 'albums' || !next.library?.albums?.some(row => row.id === requestedAlbum)) requestedAlbum = null;
             if (tab !== 'liked') closeRemoval();
-            const refresh = previous?.tab === tab && previous.premium === premium && previous.query === next.query;
+            const refresh = !resetPending && previous?.tab === tab && previous.premium === premium && previous.query === next.query;
             if (refresh && previous.library === next.library && previous.stations === next.stations &&
                 previous.mixes === next.mixes && previous.status.running === status.running &&
                 previous.status.loading === status.loading && previous.status.error === status.error) return;

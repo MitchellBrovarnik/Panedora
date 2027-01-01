@@ -1523,8 +1523,18 @@ function renderLibraryPage() {
     const query = filterQuery.trim().toLowerCase();
     // The Shuffle shortcut exists with or without a saved Pandora Shuffle row.
     const stations = AppState.stations.filter(station => !isShuffleCollectionStation(station));
+    const sort = document.getElementById('library-station-sort')?.value;
+    const byDate = sort === 'recent' || sort === 'oldest';
+    const dateFormat = byDate && new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' });
     const regular = stations.filter(station => (station.name || '').toLowerCase().includes(query))
-        .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        .sort((a, b) => {
+            if (byDate && a.addedTime !== b.addedTime) {
+                if (!a.addedTime) return 1;
+                if (!b.addedTime) return -1;
+                return sort === 'recent' ? b.addedTime - a.addedTime : a.addedTime - b.addedTime;
+            }
+            return (a.name || '').localeCompare(b.name || '');
+        });
     const showShuffle = 'shuffle stations'.includes(query);
 
     let cardsHtml = '';
@@ -1548,12 +1558,13 @@ function renderLibraryPage() {
     }
 
     const pinsEnabled = window.RadioHome?.enabled();
-    const ordered = pinsEnabled ? window.RadioHome.pinnedFirst(regular) : regular;
+    const ordered = pinsEnabled && !byDate ? window.RadioHome.pinnedFirst(regular) : regular;
     ordered.forEach(station => {
+        const subtitle = station.type === 'playlist' ? 'Playlist' : 'Station';
         cardsHtml += createCard(
             station.image,
             station.name,
-            station.type === 'playlist' ? 'Playlist' : 'Station',
+            byDate && station.addedTime ? dateFormat.format(station.addedTime) : subtitle,
             station.id,
             { removable: true }
         );
@@ -1590,6 +1601,7 @@ function renderLibraryPage() {
             const station = ordered[index];
             cards.set(station, card);
             window.RadioHome.addPin(card, station, event => {
+                if (byDate) return;
                 // Move only this card so the filter, scroll position and other cards stay intact.
                 const order = window.RadioHome.pinnedFirst(regular);
                 const next = cards.get(order[order.indexOf(station) + 1]) ?? null;

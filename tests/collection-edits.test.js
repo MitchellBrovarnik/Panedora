@@ -141,6 +141,29 @@ test('saving a song already in a collected album refreshes the bookmark without 
     assert.equal(writes, 0);
 });
 
+test('saving a single alongside an album follows the refreshed Songs list, including when it replaces a release', async t => {
+    const single = { ...track, pandoraId: 'TR:20', albumPandoraId: 'AL:2', name: 'One (from the soundtrack)' };
+    for (const rows of [[single], [single, track]]) {
+        const { sync, api, snapshot } = await setup(t, async (_, c) => {
+            c.onCollection('albums', [{ id: 'AL:1', partial: false }]);
+            c.onCollection('songs', [{ id: 'TR:10', albumId: 'AL:1', name: 'One' }]);
+            return { complete: true };
+        });
+        await sync.pending;
+        const writes = [];
+        api.request = async (route, body) => {
+            if (route.endsWith('Item')) {
+                writes.push(body.request.pandoraId);
+                return { added: [single], version: 100 };
+            }
+            return page(body, { TR: rows, AL: [album] });
+        };
+        assert.deepEqual(await sync.setCollected('TR:20', true), { success: true });
+        assert.deepEqual(writes, ['TR:20']);
+        assert.deepEqual(snapshot().songs.map(row => row.id).sort(), rows.map(row => row.pandoraId).sort());
+    }
+});
+
 test('an album-only acknowledgement rechecks lagging song membership without repeating the write', async () => {
     for (const adding of [true, false]) {
         for (const stalePages of [0, 1, 2, 10]) {
