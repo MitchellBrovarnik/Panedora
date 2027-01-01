@@ -52,6 +52,8 @@ With **New Home** enabled, **Your Library** shows pinned stations just below **S
 
 On New Home, **Jump back in** shows up to eight of your newest pins (six in smaller windows). It skips the featured station and fills any open spots with recent stations.
 
+Both layouts remember the stations you choose in Panedora for each account. On first use, your saved choices come first and Pandora’s recent stations fill the remaining spots. After that, only choosing a station or starting radio yourself moves it to the front. Custom Shuffle, automatic returns after an album, and newer play dates from Pandora leave the order alone, even after a restart.
+
 To switch layouts, open **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes.
 
 ## Listening features

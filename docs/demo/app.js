@@ -1423,6 +1423,12 @@ function stationsByRecency() {
     return [...AppState.stations].sort((a, b) => time(b) - time(a));
 }
 
+function stationsForHome() {
+    // The website demo has no desktop profile and uses its local play dates.
+    if (AppState.stations[0]?.homeIndex == null) return stationsByRecency();
+    return [...AppState.stations].sort((a, b) => a.homeIndex - b.homeIndex);
+}
+
 function isShuffleCollectionStation(station) {
     return station?.isShuffle === true || station?.isQuickMix === true || station?.stationType === 'QUICKMIX' ||
         ['Shuffle', 'QuickMix', 'Shuffle Stations'].includes(station?.name);
@@ -1435,7 +1441,7 @@ function updateHomeGrids() {
     const moreSection = document.getElementById('home-more-section');
     if (!recentContainer) return;
 
-    const sortedStations = stationsByRecency();
+    const sortedStations = stationsForHome();
     const recentStations = sortedStations.slice(0, 6);
     const moreStations = sortedStations.slice(6, 12);
     const cardMap = new Map(Array.from(
@@ -5588,8 +5594,14 @@ function playStation(station) {
     // Reflect the selection immediately without rebuilding Home or resetting scroll.
     const id = station.id || station.stationId;
     const match = AppState.stations.find(s => (s.id || s.stationId) === id);
-    if (match) {
+    if (match && !isShuffleCollectionStation(match)) {
         match.lastUpdated = new Date().toISOString();
+        if (match.homeIndex > 0) {
+            for (const other of AppState.stations) {
+                if (other.homeIndex < match.homeIndex) other.homeIndex++;
+            }
+            match.homeIndex = 0;
+        }
         renderStationsList();
         if (AppState.currentPage === 'home') updateHomeGrids();
     }
@@ -7404,7 +7416,7 @@ window.RadioHome = (() => {
         const home = document.getElementById('radio-home');
         if (!home) return;
         const state = AppState.playerState;
-        const stations = stationsByRecency();
+        const stations = stationsForHome();
         // Login can mount Home before the station list arrives. Only then
         // can the player reconcile the saved order against eligible stations.
         if (stations.length && !home.mixRequest) void refreshMix();

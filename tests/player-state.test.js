@@ -20,6 +20,7 @@ function modes(currentModeId = 0) {
 function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {} }, timers = { setTimeout, clearTimeout }) {
     const shuffleReturnModes = new Map();
     config = { getDefaultHomeLayout: () => 'classic', getStationRecency: () => ({}), rememberStationPlayed() {}, forgetStationRecency() {},
+        homeStationOrder: stations => stations.map(station => station.id),
         getClassicMiniBounds: () => null, setClassicMiniBounds() {},
         getWideMiniBounds: () => null, setWideMiniBounds() {},
         getShuffleReturnMode: id => shuffleReturnModes.get(id) ?? null,
@@ -785,7 +786,7 @@ test('selecting a station persists recency before network work and restores it o
     await first.loadStations();
     let finish;
     first.api.getPlaylist = () => new Promise(resolve => { finish = resolve; });
-    const playing = first.playStation('station-2');
+    const playing = first.handlers.get('NAV:PLAY_URI')({}, 'station:station-2');
     assert.ok(recent['station-2'], 'Save as soon as the selection reaches main');
     const currentCollection = first.messages.filter(m => m.name === 'UI:COLLECTION_DATA').at(-1).data;
     assert.equal(currentCollection.find(s => s.id === 'station-2').lastUpdated, recent['station-2']);
@@ -3036,6 +3037,27 @@ test('refreshing expired catalog audio reloads the same track and honors a pause
     assert.equal(s.getCurrentState().isPlaying, false);
     assert.equal(s.getCurrentState().trackToken, 'renewed');
     assert.equal(s.messages.at(-1).data.resumeAt, 12);
+});
+
+test('only direct radio choices update Home, including after a retry or automatic album return', async () => {
+    for (const mode of ['return', 'radio']) {
+        const picks = [];
+        const s = catalogPlayer({ getAfterPlayback: () => mode, getRememberedShuffle: () => null,
+            rememberStationPlayed: id => picks.push(id) });
+        s.api.getStations = async () => ['station-1', 'station-2', 'radio'].map(stationId => ({ stationId }));
+        s.api.createStation = async () => ({ stationId: 'radio' });
+        s.playlists.push({ tracks: [] });
+        await s.select('station:station-2');
+        await s.command('play');
+        assert.equal(s.getCurrentState().isPlaying, true);
+        assert.deepEqual(picks, ['station-2']);
+        await s.select('album:AL:1');
+        for (let i = 0; i < 2; i++) await s.command('next', { ...s.position(180), natural: true });
+        assert.equal(s.getCurrentState().stationId, mode === 'radio' ? 'radio' : 'station-2');
+        assert.deepEqual(picks, ['station-2']);
+        await s.select('artist:AR:1');
+        assert.deepEqual(picks, ['station-2', 'radio']);
+    }
 });
 
 test('return to the selected station only at natural end of the last album song', async () => {

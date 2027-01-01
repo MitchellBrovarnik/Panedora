@@ -2489,6 +2489,28 @@ function radioHome(t) {
     return { ...s, choose, stations };
 }
 
+test('Jump back in follows manual order across refreshed shuffle dates on both layouts', t => {
+    const { window, ui, events, stations, choose } = radioHome(t);
+    const rows = stations.map((s, i) => ({ ...s, homeIndex: i,
+        lastUpdated: new Date(Date.UTC(2026, 0, i + 1)).toISOString() })).reverse();
+    const tiles = () => Array.from(window.document.querySelectorAll('.radio-grid .radio-tile'), node => node.dataset.id);
+    ui.update({ isShuffle: true, stationId: 'station-10', isPlaying: true });
+    events.Collection(rows);
+    assert.deepEqual(tiles(), stations.slice(0, 8).map(s => s.id));
+    choose('.radio-tile[data-id="station-3"] .radio-pin').click();
+    const pinned = tiles();
+    assert.equal(pinned[0], 'station-3');
+    events.Collection(rows.toReversed().map(s => ({ ...s, lastUpdated: '2027-01-01T00:00:00Z' })));
+    assert.deepEqual(tiles(), pinned);
+    ui.render('settings');
+    choose('#home-layout').click();
+    choose('#home-layout-menu [value=classic]').click();
+    ui.render('home');
+    events.Collection(rows);
+    assert.deepEqual(Array.from(window.document.querySelectorAll('#home-recent .card'), node => node.dataset.id),
+        stations.slice(0, 6).map(s => s.id));
+});
+
 test('idle New Home features the last heard mix without starting playback or changing the picker', async t => {
     const { window, ui, choose } = radioHome(t);
     const ids = ['station-1', 'station-2', 'station-3', 'station-4'];

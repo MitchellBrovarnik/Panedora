@@ -598,18 +598,46 @@ module.exports = {
         });
     },
 
+    // Pandora also reports individual station plays for Custom Shuffle. Use
+    // those dates only to fill empty slots on first use. Local choices from
+    // older versions take priority, then only explicit picks move to the front.
+    homeStationOrder: stations => {
+        const stored = getConfig();
+        const { homeOrder, playedAt } = playbackPreferences(stored);
+        const ids = new Set(stations.map(station => station.id));
+        if (!ids.size) return [];
+        const time = date => new Date(date || 0).getTime() || 0;
+        const previous = Array.isArray(homeOrder) ? homeOrder : [];
+        const order = previous.length ? previous.filter(id => ids.delete(id)) :
+            [...stations].sort((a, b) => time(playedAt?.[b.id]) - time(playedAt?.[a.id]) ||
+                time(b.lastUpdated) - time(a.lastUpdated)).map(station => station.id);
+        if (previous.length) order.push(...ids);
+        if (order.length !== previous.length || order.some((id, i) => id !== previous[i])) {
+            savePlaybackPreferences({ homeOrder: order }, stored, { retryOnFailure: true });
+        }
+        return order;
+    },
+
     // Pandora can return old play dates immediately after a station selection.
     // Keep only the last play date per station, isolated by account.
     getStationRecency: () => ({ ...playbackPreferences().playedAt }),
     rememberStationPlayed: (stationId, playedAt) => {
         if (!stationId || typeof playedAt !== 'string' || !Number.isFinite(Date.parse(playedAt))) return;
-        savePlaybackPreferences({ playedAt: { ...playbackPreferences().playedAt, [stationId]: playedAt } });
+        const stored = getConfig();
+        const { homeOrder, playedAt: dates } = playbackPreferences(stored);
+        const changes = { playedAt: { ...dates, [stationId]: playedAt } };
+        if (Array.isArray(homeOrder)) changes.homeOrder = [stationId, ...homeOrder.filter(id => id !== stationId)];
+        savePlaybackPreferences(changes, stored, { retryOnFailure: true });
     },
     forgetStationRecency: stationId => {
-        const playedAt = { ...playbackPreferences().playedAt };
-        if (!Object.hasOwn(playedAt, stationId)) return;
+        const stored = getConfig();
+        const { homeOrder, playedAt: dates } = playbackPreferences(stored);
+        const playedAt = { ...dates };
+        if (!Object.hasOwn(playedAt, stationId) && !(Array.isArray(homeOrder) && homeOrder.includes(stationId))) return;
         delete playedAt[stationId];
-        savePlaybackPreferences({ playedAt });
+        const changes = { playedAt };
+        if (Array.isArray(homeOrder)) changes.homeOrder = homeOrder.filter(id => id !== stationId);
+        savePlaybackPreferences(changes, stored, { retryOnFailure: true });
     },
 
     // Check if logged in

@@ -586,7 +586,7 @@ window.RadioHome = (() => {
         const home = document.getElementById('radio-home');
         if (!home) return;
         const state = AppState.playerState;
-        const stations = stationsByRecency();
+        const stations = stationsForHome();
         // Login can mount Home before the station list arrives. Only then
         // can the player reconcile the saved order against eligible stations.
         if (stations.length && !home.mixRequest) void refreshMix();

@@ -1698,6 +1698,10 @@ app.whenReady().then(async () => {
         const starts = () => calls.filter(c => c.path.endsWith('/trackStarted'));
         const config = require('../config');
         const saved = config.getLocalMix();
+        const picks = config.getStationRecency();
+        const homeIds = () => run('stationsForHome().filter(s => !s.isShuffle).map(s => s.id)');
+        const beforeMix = await homeIds();
+        assert.equal(beforeMix.length, 2);
         await run("archive.configure('30')");
         await run('editLocalMix(true)');
         assert.equal(await run("document.querySelector('#mix-recent').closest('label').querySelector('small').textContent"), 'Uses saved History');
@@ -1767,13 +1771,20 @@ app.whenReady().then(async () => {
         assert.equal(starts().length, started + 2);
         assert.equal(fragments().length, before + 3, 'no foreground playlist needed');
         assert.deepEqual(await progress(), { completed: 2, total: 3, stationId: original });
+        assert.deepEqual(config.getStationRecency(), picks, 'Preloads and natural handoffs leave direct plays alone');
         await run('delete window.agingAudio; delete window.refreshedAudio');
 
         // End the session and discard the in-memory list. A new token and title
         // for the same recording should still match the local IndexedDB entry.
         await run('window.api.auth.logout()');
         await waitFor(() => run('!AppState.isLoggedIn && !archive'), 'History closed on sign-out');
+        // Simulate Pandora reporting the other mix member as most recent.
+        const shuffled = fixtureStations.find(s => s.stationId === beforeMix[1]);
+        shuffled.lastPlayed = new Date(Date.now() + 60000).toISOString();
         assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
+        await waitFor(() => run('AppState.stations.length >= 2'), 'refreshed stations after Shuffle');
+        assert.deepEqual(await homeIds(), beforeMix, 'Newer Pandora dates cannot promote a shuffled station');
+        delete shuffled.lastPlayed;
         stressTracks = [{ ...sample(701, 0, 'returning'), songTitle: 'Renamed song' }, sample(705, 0, 'fresh')];
         await run('window.api.content.playShuffle()');
         await waitFor(() => run("AppState.playerState.trackToken === 'fresh'"), 'saved play avoided after signing back in');

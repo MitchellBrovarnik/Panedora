@@ -477,6 +477,8 @@ function sendStations(stations) {
         image: PandoraAPI.getHighResArt(s.art),
         lastUpdated: s.lastPlayed || s.lastUpdated || s.dateCreated
     }));
+    const ranks = new Map(config.homeStationOrder(formatted).map((id, i) => [id, i]));
+    for (const station of formatted) station.homeIndex = ranks.get(station.id);
     sendToUI('UI:COLLECTION_DATA', formatted);
 }
 
@@ -2112,14 +2114,6 @@ async function playStation(stationId, startingAtTrackId = null, mix = null,
     setActiveMix(mix);
     const generation = ++playbackGeneration;
     const pauseAtStart = pauseRevision;
-    const selected = currentStations.find(station => station.stationId === stationId);
-    if (!mix && selected && !isShuffleStation(selected)) {
-        // Save at selection time, before a slow pause/playlist request can yield
-        // or Ctrl+R can replace the renderer that initiated it.
-        selected.lastPlayed = new Date().toISOString();
-        config.rememberStationPlayed(stationId, selected.lastPlayed);
-        sendStations(currentStations);
-    }
     cancelStreamPrompt();
     stationLoading = true;
     resetStationModes();
@@ -3185,6 +3179,19 @@ async function trackSelection(promise) {
 ipcMain.handle('NAV:PLAY_URI', (event, payload) =>
     playbackBlocked() ? { success: false } : trackSelection(playUri(event, payload)));
 
+// Only a listener's choice goes through here. Automatic returns, retries
+// and every turn of a local mix go straight to playStation instead.
+function selectStation(station, startingAtTrackId = null) {
+    const selected = currentStations.find(item => item.stationId === station.stationId);
+    const playedAt = new Date().toISOString();
+    config.rememberStationPlayed(station.stationId, playedAt);
+    if (selected) {
+        selected.lastPlayed = playedAt;
+        sendStations(currentStations);
+    }
+    return playStation(station.stationId, startingAtTrackId);
+}
+
 async function playUri(event, payload) {
     const uri = typeof payload === 'string' ? payload : payload?.uri;
     if (typeof uri !== 'string') return { error: 'Invalid URI format' };
@@ -3219,17 +3226,18 @@ async function playUri(event, payload) {
     sendToUI('UI:LOADING', { isLoading: true });
     try {
         if (type === 'station') {
+            const directId = id.startsWith('ST:') ? id.split(':').at(-1) : id;
             const existing = currentStations.find(s => s.stationId === id || s.pandoraId === id ||
-                s.stationFactoryPandoraId === id);
+                s.stationFactoryPandoraId === id || s.stationId === directId);
             if (existing) {
                 // Home cards can point to an old Shuffle ID.
                 if (isShuffleStation(existing)) return playShuffle();
-                return await playStation(existing.stationId);
+                return await selectStation(existing);
             }
             // A station factory needs to be added to the collection first.
             if (!id.startsWith('SF:')) {
                 try {
-                    return await playStation(id.startsWith('ST:') ? id.split(':').at(-1) : id);
+                    return await playStation(directId);
                 } catch {
                     if (!current()) return { success: false };
                     // Direct play failed. Try adding the station from its seed.
@@ -3244,7 +3252,7 @@ async function playUri(event, payload) {
         await loadStations(current, station.stationId);
         if (!current()) return { success: false };
         // Station radio can honor a requested song but does not guarantee it.
-        return await playStation(station.stationId, song ? metadata.pandoraId || id : null);
+        return await selectStation(station, song ? metadata.pandoraId || id : null);
     } finally {
         if (selection === selectionRevision) sendToUI('UI:LOADING', { isLoading: false });
     }

@@ -152,6 +152,33 @@ test('remembered Shuffle belongs to its account and is cleared on logout', async
     assert.equal(afterLogout.getRememberedShuffle(), null);
 });
 
+test('Jump back in keeps local picks and stable filler cards across refreshes, restarts and accounts', async t => {
+    const reopen = setup(t);
+    const first = reopen();
+    await first.setCredentials('one@example.invalid', 'fixture');
+    // Upgrade a profile with local choices older than the server's mix plays.
+    first.rememberStationPlayed('b', '2025-01-01T00:00:00Z');
+    first.rememberStationPlayed('c', '2025-01-02T00:00:00Z');
+    const order = (cfg, ids) => Array.from(cfg.homeStationOrder(ids.map((id, i) => ({
+        id, lastUpdated: new Date(Date.UTC(2026, 1, 20 - i)).toISOString()
+    })))).join('');
+    assert.equal(order(first, ['d', 'a', 'c', 'b']), 'cbda');
+    assert.equal(order(reopen(), ['a', 'd', 'c', 'b']), 'cbda');
+    const next = reopen();
+    next.rememberStationPlayed('a', '2026-01-01T00:00:00Z');
+    next.rememberStationPlayed('b', '2026-01-01T00:00:00Z');
+    assert.equal(order(next, ['e', 'd', 'c', 'b', 'a']), 'bacde');
+    next.clearAll();
+    const other = reopen();
+    await other.setCredentials('two@example.invalid', 'fixture');
+    assert.equal(order(other, ['d', 'a', 'b', 'c', 'e']), 'dabce');
+    await other.setCredentials('ONE@example.invalid', 'fixture');
+    assert.equal(order(other, ['e', 'a', 'b', 'c', 'd']), 'bacde');
+    other.forgetStationRecency('b');
+    other.forgetStationRecency('d'); // A filler card with no manual play date.
+    assert.equal(order(reopen(), ['d', 'a', 'e', 'c', 'b']), 'acedb');
+});
+
 test('station recency survives restart, stays account-specific and forgets removed stations', async t => {
     const reopen = setup(t);
     const first = reopen();
