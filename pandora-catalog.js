@@ -1,7 +1,9 @@
 /* Pandora's authenticated web catalog and Premium playback source. */
+const { createHash } = require('node:crypto');
 const TRACK = /^TR:\d+$/;
 const ALBUM = /^AL:\d+$/;
 const ARTIST = /^AR:\d+$/;
+const PLAYLIST = /^PL:\d{1,20}(:\d{1,20})?$/;
 
 function catalogArtwork(item) {
     const artId = item?.icon?.artId || item?.artId;
@@ -38,6 +40,38 @@ function catalogRows(ids, annotations) {
     return results;
 }
 
+const artistKey = name => typeof name === 'string' ? name.trim().normalize().replace(/\s+/g, ' ').toLowerCase() : '';
+const artistId = id => typeof id === 'string' && /^AR:\d{1,20}$/.test(id);
+
+// Only follow IDs attached to this recording. A response can also contain
+// annotations for an album artist, other tracks, or unrelated search hits.
+function artistCredits(sources, annotations = {}) {
+    const credits = new Map();
+    function add(id, entry) {
+        if (!artistId(id)) return;
+        const details = annotations?.[id];
+        const valid = !details?.pandoraId || details.pandoraId === id;
+        const name = [valid && details?.name, entry?.name, entry?.artistName, credits.get(id)?.name]
+            .find(value => artistKey(value));
+        const image = (valid && catalogArtwork(details)) || catalogArtwork(entry) ||
+            catalogArtwork({ artUrl: entry?.image }) || credits.get(id)?.image;
+        credits.set(id, { id, type: 'artist', name: name?.trim(), image });
+    }
+    for (const source of sources) {
+        if (!source) continue;
+        add(source.artistPandoraId);
+        add(source.artistId);
+        for (const references of [source.artists, source.artistIds, source.artistPandoraIds, source.featuredArtists]) {
+            if (!Array.isArray(references)) continue;
+            for (const ref of references) {
+                if (typeof ref === 'string') add(ref);
+                else add([ref?.pandoraId, ref?.artistId, ref?.artistPandoraId, ref?.id].find(artistId), ref);
+            }
+        }
+    }
+    return [...credits.values()];
+}
+
 function streamViolation(item) {
     return item?.type === 'SimStreamViolation' || item?.type === 'SimStreamViolationItem';
 }
@@ -50,20 +84,22 @@ function albumTracks(item) {
     return item.tracks;
 }
 
-// Keep album slots separate from playback positions. A recording can occur
-// in more than one slot, and the album view always stays in release order.
-function albumOrder(album, { startIndex, shuffle, trackId, repeat = false }) {
-    const { tracks } = album;
+// Queue interruptions, repeat and shuffle operate on positions in a pass.
+// Display slots stay in the original order, including repeated recordings.
+function playbackOrder(list, { startIndex, shuffle, trackId, repeat = false }) {
+    const { tracks } = list;
+    const playlist = PLAYLIST.test(list.id);
+    const kind = playlist ? 'playlist' : 'album';
     if (!Number.isInteger(startIndex) || startIndex < 0 || startIndex >= tracks.length ||
         typeof repeat !== 'boolean' || typeof shuffle !== 'boolean' || (shuffle && (startIndex !== 0 || trackId !== undefined)) ||
         (trackId !== undefined && tracks[startIndex].id !== trackId)) {
-        throw new Error('Reopen the album and choose a track again.');
+        throw new Error(`Reopen the ${kind} and choose a track again.`);
     }
     if ((trackId !== undefined || startIndex !== 0) && !tracks[startIndex].playable) {
         throw new Error('This recording is unavailable for on-demand playback.');
     }
     const slots = tracks.map((_, i) => i).filter(i => tracks[i].playable);
-    if (!slots.length) throw new Error('This album is unavailable for on-demand playback.');
+    if (!slots.length) throw new Error(`This ${kind} is unavailable for on-demand playback.`);
     if (shuffle) {
         for (let i = slots.length - 1; i > 0; i--) {
             const j = Math.floor(Math.random() * (i + 1));
@@ -73,7 +109,14 @@ function albumOrder(album, { startIndex, shuffle, trackId, repeat = false }) {
         const offset = slots.findIndex(index => index >= startIndex);
         if (offset > 0) slots.push(...slots.splice(0, offset));
     }
-    return { albumId: album.id, ids: slots.map(i => tracks[i].id), slots, shuffle, repeat };
+    return { albumId: list.id, ids: slots.map(i => tracks[i].id), slots, shuffle, repeat,
+        ...(playlist && { playlistRevision: list.revision, sources: slots.map(i => tracks[i].albumId) }) };
+}
+
+// A playlist is a local order of ordinary Premium selections. A playlist
+// position is never an index in the remote album's playback cursor.
+function sourceAt(selection, position) {
+    return selection.sources ? selection.sources[position] : selection.albumId;
 }
 
 function playbackError(err) {
@@ -85,6 +128,10 @@ function playbackError(err) {
         return Object.assign(new Error('This selection has finished.'), { code: 'SOURCE_ENDED' });
     }
     if (err?.errorCode === 1215) return new Error('Pandora verification is required. Please try again.');
+    if (err?.status === 429 || Number(err?.errorCode) === 429) {
+        return Object.assign(new Error('Pandora asked us to wait. Please try again later.'),
+            { code: 'RATE_LIMITED', retryAfterMs: err.retryAfterMs });
+    }
     if (err?.errorString === 'NO_ENTITLEMENTS' || err?.status === 403) {
         return new Error('Pandora did not grant on-demand playback for this selection on your account.');
     }
@@ -101,7 +148,7 @@ function readTrack(reply, selection, position) {
     }
     const sources = [item?.sourceId, reply?.source?.pandoraId].filter(Boolean);
     if (item?.type !== 'Track' || item.pandoraId !== id || !sources.length ||
-        sources.some(source => source !== selection.albumId) ||
+        sources.some(source => source !== sourceAt(selection, position)) ||
         item.playerStyle === 'NON_INTERACTIVE') {
         throw new Error('Pandora did not return the requested recording. Choose another track or try again.');
     }
@@ -114,7 +161,9 @@ function readTrack(reply, selection, position) {
     url.protocol = 'https:';
     const art = catalogArtwork(item) || catalogArtwork(metadata);
     return { catalogId: id, sourceIndex: item.index, songTitle: item.songName || metadata.name,
+        ...(selection.sources && { catalogSourceId: sources[0] }),
         albumTitle: item.albumName || metadata.albumName, artistName: item.artistName || metadata.artistName,
+        artists: artistCredits([item, !metadata.pandoraId || metadata.pandoraId === id ? metadata : null], reply.annotations),
         trackLength: item.duration || metadata.duration || 0, albumArt: art ? [{ url: art }] : [],
         trackToken: item.trackToken, audioURL: url.href, interactions: Array.isArray(item.interactions) ? item.interactions : [] };
 }
@@ -145,10 +194,52 @@ class PandoraCatalog {
         }
     }
 
-    async search(query) {
+    async search(query, isCurrent) {
         const reply = await this.request('/v3/sod/search', { query, types: ['TR', 'AL', 'AR', 'SF'], listener: null,
-            start: 0, count: 50, annotate: true, annotationRecipe: 'CLASS_OF_2019', searchTime: null });
+            start: 0, count: 50, annotate: true, annotationRecipe: 'CLASS_OF_2019', searchTime: null }, isCurrent);
         return catalogRows(reply.results, reply.annotations);
+    }
+
+    async findArtists(query, isCurrent) {
+        const { artists } = await this.search(query, isCurrent);
+        const matches = new Map();
+        for (const { id, name, image } of artists) {
+            if (artistId(id) && artistKey(name)) matches.set(id, { id, name: name.trim(), image, type: 'artist' });
+        }
+        return [...matches.values()];
+    }
+
+    async playingArtists(track, recordingId, isCurrent) {
+        const query = track.artistName.trim();
+        const key = artistKey(query);
+        let credits = artistCredits([track]);
+        // A primary ID next to a combined display name doesn't prove it
+        // belongs to the whole credit. Never split a band's name on "&".
+        const compound = /[&,;+/]|\b(?:feat(?:uring)?|ft|with|and|vs|x)\b/i.test(query);
+        if (recordingId && (!credits.length || (compound && credits.length === 1 && artistKey(credits[0].name) !== key))) {
+            const annotations = await this.annotate([recordingId], isCurrent);
+            const song = annotations[recordingId];
+            if (!song?.pandoraId || song.pandoraId === recordingId) {
+                credits = artistCredits([track, song], annotations);
+            }
+        }
+        if (!compound && credits.length === 1 && !credits[0].name) credits[0].name = query;
+        const missing = credits.filter(credit => !credit.name).map(credit => credit.id);
+        if (missing.length) {
+            const annotations = await this.annotate(missing, isCurrent);
+            credits = artistCredits([{ artists: credits }], annotations);
+        }
+        const known = credits.filter(credit => credit.name);
+        if (known.length === credits.length && (known.length > 1 || artistKey(known[0]?.name) === key)) {
+            return { artists: known };
+        }
+        const matches = await this.findArtists(query, isCurrent);
+        const exact = matches.filter(artist => artistKey(artist.name) === key);
+        if (exact.length === 1 && (!credits.length || (credits.length === 1 && credits[0].id === exact[0].id))) {
+            return { artists: exact };
+        }
+        const ids = new Set(known.map(credit => credit.id));
+        return { artists: [], query, matches: [...known, ...matches.filter(artist => !ids.has(artist.id))] };
     }
 
     async artist(id) {
@@ -191,8 +282,107 @@ class PandoraCatalog {
             year: Number.isInteger(year) && year >= 1000 && year <= 9999 ? year : null, tracks };
     }
 
+    async playlist(id, isCurrent = () => true, summary = {}) {
+        if (typeof id !== 'string' || !PLAYLIST.test(id)) throw new Error('Select a saved playlist.');
+        if (this.playlistCooldown > Date.now() && this.cooldownSession === this.api.sessionGeneration) {
+            throw new Error('Pandora asked us to wait. Please try again later.');
+        }
+        try {
+            return await this.readPlaylist(id, isCurrent, summary);
+        } catch (error) {
+            if (error.code === 'RATE_LIMITED' && isCurrent()) {
+                this.cooldownSession = this.api.sessionGeneration;
+                this.playlistCooldown = Date.now() + Math.max(90000, error.retryAfterMs || 0);
+            }
+            throw error;
+        }
+    }
+
+    async readPlaylist(id, isCurrent, summary) {
+        // Keep the raw offset independent of either the number of unique
+        // recordings or the number of playable rows. Only deduplicate lookups.
+        const entries = [], seenItems = new Set();
+        const limit = 100;
+        const incomplete = () => new Error('Pandora returned an incomplete playlist. Try opening it again.');
+        const integer = n => typeof n === 'string' && /^\d+$/.test(n) ? Number(n) : n;
+        let total, version;
+        for (let page = 0; ; page++) {
+            if (!isCurrent()) throw Object.assign(new Error('Playlist closed.'), { cancelled: true });
+            if (page >= 100) throw incomplete();
+            const offset = entries.length;
+            const reply = await this.request('/v7/playlists/getTracks', {
+                request: { pandoraId: id, limit, offset }
+            }, isCurrent);
+            if ((reply.offset != null && integer(reply.offset) !== offset) ||
+                (reply.pandoraId != null && reply.pandoraId !== id)) throw incomplete();
+            if (reply.version != null) {
+                if (version != null && version !== String(reply.version)) throw incomplete();
+                version = String(reply.version);
+            }
+            const reported = integer(reply.totalTracks ?? reply.totalCount);
+            if (reported != null) {
+                if (!Number.isSafeInteger(reported) || reported < 0 || reported > 10000 ||
+                    (total != null && total !== reported)) throw incomplete();
+                total = reported;
+            }
+            const rows = reply.tracks ?? (total === 0 ? [] : null);
+            if (!Array.isArray(rows) || rows.length > limit) throw incomplete();
+            for (const row of rows) {
+                if (!row || typeof row !== 'object') throw incomplete();
+                // itemId identifies an occurrence, unlike trackPandoraId.
+                if (row.itemId != null) {
+                    const key = String(row.itemId);
+                    if (seenItems.has(key)) throw incomplete();
+                    seenItems.add(key);
+                }
+                const ref = row.trackPandoraId ?? row.pandoraId;
+                entries.push({ id: typeof ref === 'string' && /^TR:\d{1,20}$/.test(ref) ? ref : null,
+                    message: typeof ref === 'string' && ref.startsWith('AM:'),
+                    duration: row.duration, allowed: row.rightsInfo?.hasInteractive !== false });
+            }
+            const expected = total ?? summary.trackCount;
+            if (expected == null && rows.length < limit) break;
+            if (entries.length === expected) break;
+            if (!rows.length || entries.length > expected) throw incomplete();
+        }
+        const ids = [...new Set(entries.map(row => row.id).filter(Boolean))];
+        const annotations = new Map();
+        for (let i = 0; i < ids.length; i += 50) {
+            if (!isCurrent()) throw Object.assign(new Error('Playlist closed.'), { cancelled: true });
+            const batch = ids.slice(i, i + 50);
+            const result = await this.annotate(batch, isCurrent);
+            for (const key of batch) {
+                const song = result[key];
+                if (song && (song.pandoraId == null || song.pandoraId === key)) annotations.set(key, song);
+            }
+        }
+        const label = value => typeof value === 'string' ? value.trim().slice(0, 512) : '';
+        const tracks = entries.map(({ id, duration, allowed, message }) => {
+            const song = annotations.get(id);
+            const albumId = [song?.albumId, song?.albumPandoraId].find(key =>
+                typeof key === 'string' && /^AL:\d{1,20}$/.test(key));
+            const seconds = Number(song?.duration ?? duration ?? song?.durationMillis / 1000);
+            return { id, albumId, title: label(song?.name) || (message ? 'Audio message' : 'Unknown track'),
+                artist: label(song?.artistName),
+                image: catalogArtwork(song), duration: Number.isFinite(seconds) && seconds > 0 ? seconds : 0,
+                playable: !!albumId && allowed && song.rightsInfo?.hasInteractive !== false };
+        });
+        // Match the displayed order on reopen, even if playback is in a
+        // shuffled pass. The player keeps its own immutable copy of the order.
+        const revision = createHash('sha256').update(JSON.stringify(tracks.map(t => [t.id, t.albumId, t.playable]))).digest('hex');
+        return { id, name: summary.name, image: summary.image, tracks, revision };
+    }
+
     async selection(id, isCurrent, albumOptions) {
-        if (albumOptions) return albumOrder(await this.album(id, isCurrent), albumOptions);
+        if (PLAYLIST.test(id)) {
+            if (!this.api.hasPremiumAccess()) throw new Error('On-demand playback requires Pandora Premium.');
+            const list = albumOptions?.playlist;
+            if (!list || list.id !== id || !list.revision || list.revision !== albumOptions.revision) {
+                throw new Error('Reopen the playlist and choose a track again.');
+            }
+            return playbackOrder(list, albumOptions);
+        }
+        if (albumOptions) return playbackOrder(await this.album(id, isCurrent), albumOptions);
         if (!TRACK.test(id) && !ALBUM.test(id)) throw new Error('Select a song or album from Search.');
         const item = (await this.annotate([id], isCurrent))[id];
         if (!item || item.rightsInfo?.hasInteractive === false) {
@@ -215,19 +405,19 @@ class PandoraCatalog {
     }
 
     async start(selection, position, isCurrent) {
-        const reply = await this.playback('/v1/playback/source', { sourceId: selection.albumId,
+        const reply = await this.playback('/v1/playback/source', { sourceId: sourceAt(selection, position),
             itemId: selection.ids[position], includeItem: true, includeSource: true }, isCurrent);
         return readTrack(reply, selection, position);
     }
 
     async current(selection, position, isCurrent) {
-        const reply = await this.playback('/v1/playback/current', { sourceId: selection.albumId,
+        const reply = await this.playback('/v1/playback/current', { sourceId: sourceAt(selection, position),
             includeItem: true, includeSource: true }, isCurrent);
         return readTrack(reply, selection, position);
     }
 
     async event(selection, track, action, elapsed, isCurrent, nextPosition) {
-        const data = { sourceId: selection.albumId, index: track.sourceIndex,
+        const data = { sourceId: selection.sources ? track.catalogSourceId : selection.albumId, index: track.sourceIndex,
             elapsedTime: Number.isFinite(elapsed) ? Math.max(0, Math.floor(elapsed)) : 0 };
         const paths = { started: '/v1/event/started', progress: '/v1/event/progress', ended: '/v1/event/ended',
             pause: '/v1/action/pause', next: '/v1/action/skip', previous: '/v1/action/previous' };
@@ -248,4 +438,4 @@ class PandoraCatalog {
         return reply?.item ? readTrack(reply, selection, nextPosition) : this.current(selection, nextPosition, isCurrent);
     }
 }
-module.exports = { PandoraCatalog };
+module.exports = { PandoraCatalog, catalogArtwork, artistCredits };

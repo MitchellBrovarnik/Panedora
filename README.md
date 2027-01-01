@@ -90,7 +90,24 @@ On stations, Pandora Shuffle and Custom Shuffle, **Previous track** is available
 
 With Plus or Premium, you can also replay eligible songs and rate them in **Recently played** in Now Playing or the classic mini player. **History** is a separate listening log.
 
+### Library and station ratings
+
+Panedora imports your library in the background the first time you sign in on this computer. Later launches use the saved copy for your account. To pick up changes made in Pandora, choose **Settings → General → Pandora library → Sync from Pandora**. You can keep listening or cancel the sync.
+
+- **Liked** includes both likes and dislikes. Select **Remove like** or **Remove dislike** beside a song, check the station and confirm. Panedora verifies that rating with Pandora before removing it. Other stations keep their ratings. Selecting a song title on Premium plays it on demand, where station thumbs are unavailable.
+- **Mixes** contains your local Custom Shuffle station presets. On Premium, open **Playlists** to browse your saved Pandora playlists. Opening one loads its tracks without interrupting playback. Use Pandora to create or edit playlists.
+- **Play playlist** starts at the first available song. Choose a song to start there and wrap around once, or use **Shuffle** for a random order. Each available position plays once per pass, including repeated songs. **Repeat playlist** loops that order. Turn it off to finish the current pass. The track list keeps its original numbering and highlights the current song.
+- In **Albums**, click a cover or use the up and down arrow keys. Collected songs follow Pandora’s release order and keep their original track numbers, even if you only saved part of the album. Panedora caches the order on this device for your account. If it’s unavailable, you can still browse the saved songs. **Play album** starts the full album.
+- On Premium, use the **bookmark** in Search, Browse artist, Now Playing or Library to collect a song or album on Pandora. A filled bookmark means it's saved. Click it and confirm to remove the item. The **+** button still queues a song, and station ratings stay separate.
+- A partially filled bookmark means Pandora reports that only some songs on the album are collected. Choose **Collect full album** or **Remove collected songs**. Removing an album can also remove its songs from your collection.
+- Panedora refreshes **Songs**, **Albums** and **Artists** after a collection edit without scanning station ratings. Artists come from the songs and albums you've collected. **Browse artist** shows the wider catalog.
+- **Artists** uses Pandora’s artist IDs to separate artists who share a name. If Pandora omits an ID and the name is ambiguous, the item stays in **Songs** or **Albums**. If you used an earlier Library preview, run **Sync from Pandora** once to fill in available IDs.
+- Songs collected through an album share the same bookmark in Songs, Albums, artist pages and the player. A single or another edition with a different Pandora track ID has its own bookmark.
+- If Pandora takes a few seconds to show a song change, Panedora checks again automatically without resending the edit. If you sign out or quit during an edit, Panedora checks these three lists the next time you sign in.
+
 ### Search and the Premium queue
+
+On Premium, click an artist name in the playback bar, under the cover in **Now Playing**, or in its **Recently played** list to browse top songs, albums and singles or start artist radio. When Pandora supplies several artist credits, choose the one you want. If the credit is unclear, search by artist name. **Back** returns to your previous view without interrupting playback. On Home, **Play again** still starts the song with one click.
 
 With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
 
@@ -100,7 +117,7 @@ Open an album from Search or an artist page to see its tracks without interrupti
 
 After the first song in the playback order, **Previous track** switches to **Replay** after 10 seconds on eligible tracks. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first song, **Replay** restarts the song.
 
-Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album, the next album track plays after the queue finishes. Quitting or signing out clears the queue.
+Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album or playlist, playback resumes at the next track after the queue finishes. Quitting or signing out clears the queue.
 
 On-demand playback stops when it finishes by default. In **Settings → Playback → After on-demand playback**, you can return to the previous station or start song radio instead. Pandora determines playback availability.
 
@@ -113,6 +130,8 @@ Keep the mini player above your other windows or switch to the taller legacy lay
 Settings search finds individual controls. Search for “EQ” or “tray,” or reset one category without resetting the others. Appearance includes **Adaptive+**, which uses two colors from the current cover. Playback settings include a five-band EQ and experimental volume normalization.
 
 Turn on local **History** to search, filter and export your plays. **Statistics** and **Wrapped** use only plays saved on this device. Save a yearly recap as PNG without posting it anywhere.
+
+After confirming **Clear history**, you have 30 seconds to select **Undo** in History. Plays recorded in the meantime are kept. Panedora holds the cleared plays in memory only. Signing out or quitting ends the undo window early.
 
 ## Architecture
 
@@ -187,6 +206,7 @@ The [test workflow](.github/workflows/tests.yml) runs the Node test suite and ex
 | --- | --- |
 | `npm test` | Node tests for playback, audio processing, history, settings and integrations, including renderer interactions in jsdom. |
 | `npm run test:electron:player` | The real Electron window, preload bridge, IPC and audio element using intercepted network responses, fixture audio and a local Discord server. |
+| `npx electron tests/electron-history-smoke.js` | Clear and undo in an isolated history database, including statistics, reload, account separation and the 30-second deadline. |
 | `npx electron tests/electron-shortcuts-smoke.js` | Shortcut capture, assignment and playback controls on Windows. |
 
 [Normalization tests](tests/volume-normalization.test.js) feed the meter sustained tones, short bursts and silence. [Discord tests](tests/discord-presence.test.js) split messages across socket reads and simulate missing acknowledgements. The [Electron player suite](tests/electron-player-smoke.js) checks device takeover, audio recovery, layout changes and the upgrade preview without a live Pandora account.
@@ -210,6 +230,8 @@ To package the app locally, run `npm run build`. If the desktop interface change
 ## Support
 
 After an interrupted session, Panedora may offer **Review log** on the next launch. You can also open **Settings → Support → Submit diagnostic log**. Review the local report and choose **Copy log** to share it manually. Opening the report does not send it anywhere.
+
+If a collection edit fails, the log can show which step failed, the reason and the number of requests. It omits song titles, account IDs and raw Pandora replies.
 
 ### Measure station preloading
 

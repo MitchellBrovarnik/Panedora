@@ -23,6 +23,7 @@ app.commandLine.appendSwitch('disable-gpu-shader-disk-cache');
 app.commandLine.appendSwitch('disable-gpu-disk-cache');
 
 const PandoraAPI = require('./pandora-api');
+const { artistCredits } = require('./pandora-catalog');
 const SmartShuffle = require('./smart-shuffle');
 const config = require('./config');
 const { createLyricsLookup } = require('./lyrics');
@@ -33,6 +34,8 @@ const { UpdateChecker, DOWNLOAD_URL, parseVersion } = require('./update-checker'
 const { DiscordPresence } = require('./discord-presence');
 const { SongNotifications, canShowSongNotification } = require('./song-notifications');
 const { Diagnostics, ShuffleModeTrace } = require('./diagnostics');
+const { LibrarySync } = require('./library-sync');
+const { addedTime } = require('./library-reader');
 const discordConfig = require('./discord-config.json');
 
 let uiWindow = null;
@@ -64,6 +67,10 @@ let currentStations = [];
 let stationReadRevision = 0;
 const pendingStationRemovals = new Set();
 let accountRevision = 0;
+let library = null;
+let playlistLookup = null;
+// Fullscreen can open its own Library while the sidebar view is detached.
+const browsedPlaylists = new Map();
 let pendingLogout = null;
 let signedOut = false;
 let signOutUnsaved = false;
@@ -92,6 +99,10 @@ let searchRevision = 0;
 let currentPlaylist = [];
 let currentTrackIndex = 0;
 let songHistory = []; // Track played songs for history display
+// Tokens can repeat. Associate credits with a specific play, independently
+// of replay rights, without retaining the stream or sending it to the UI.
+const historyArtists = new WeakMap();
+let nextArtistRef = 0;
 // Only live radio history owns replay sources. Never put audio URLs into history
 // rows, saved History, the queue or the renderer's regular state snapshot.
 const replaySources = new WeakMap();
@@ -196,6 +207,7 @@ function createUIWindow() {
     }
 
     uiWindow.on('closed', () => {
+        closeLibrary();
         keyboardShortcuts?.dispose();
         keyboardShortcuts = null;
         isMiniPlayer = false;
@@ -215,6 +227,7 @@ function createUIWindow() {
     });
     for (const event of ['did-start-loading', 'render-process-gone']) {
         uiWindow.webContents.on(event, () => {
+            closeLibrary();
             keyboardShortcuts?.record(null);
             cancelStreamPrompt();
             discordPresence?.invalidatePlayback();
@@ -408,11 +421,13 @@ function resetShuffleHistory() {
 }
 
 function sendLoginStatus(isLoggedIn, account) {
+    closeLibrary();
     signedOut = !isLoggedIn;
     pendingReplay = null;
     cancelMixPreparation();
     resetShuffleHistory();
     accountRevision++;
+    confirmedRatings.length = 0;
     currentStations = [];
     pendingStationRemovals.clear();
     if (!isLoggedIn) {
@@ -475,6 +490,8 @@ function sendStations(stations) {
         canShuffleStation: s.canShuffleStation !== false,
         type: 'station',
         image: PandoraAPI.getHighResArt(s.art),
+        // Playback changes recency on Home but must never move a collected station.
+        addedTime: addedTime(s.addedTime) ?? addedTime(s.dateCreated?.time ?? s.dateCreated),
         lastUpdated: s.lastPlayed || s.lastUpdated || s.dateCreated
     }));
     const ranks = new Map(config.homeStationOrder(formatted).map((id, i) => [id, i]));
@@ -635,6 +652,7 @@ function rememberTrack(track) {
     songHistory.push({
         songTitle: track.songTitle,
         stationFeedback: !track.catalogId,
+        stationId: track.stationId || currentStation?.stationId,
         catalogId: [track.catalogId, track.pandoraId, String(track.musicId).replace(/^S(\d+)$/, 'TR:$1')]
             .find(id => /^TR:\d+$/.test(id)) || null,
         duration: track.trackLength || 0,
@@ -646,6 +664,11 @@ function rememberTrack(track) {
         feedbackId: track.feedbackId || null,
         feedback: feedback === 'thumbUp' ? 'liked' : feedback === 'thumbDown' ? 'disliked' : null
     });
+    if (SmartShuffle.isSong(track) && typeof track.artistName === 'string' && track.artistName.trim()) {
+        const entry = songHistory.at(-1);
+        entry.artistRef = ++nextArtistRef;
+        historyArtists.set(entry, artistCredits([track]));
+    }
     if (!catalogSession && currentStation && !track.catalogId && SmartShuffle.isSong(track) &&
         stationReplayRight(track) && /^https:\/\//i.test(track.audioURL)) {
         replaySources.set(songHistory.at(-1), { track, stationId: currentStation.stationId,
@@ -946,11 +969,27 @@ async function pausePlayer(position) {
 // ============================================================================
 
 async function login(username, password) {
+    closeLibrary();
     const result = await api.login(username, password);
 
     if (result.success) {
         sendLoginStatus(true, username);
-        await loadStations();
+        const session = accountRevision;
+        const stations = loadStations();
+        if (api.isAuthenticated?.() && session === accountRevision) {
+            const premium = api.hasPremiumAccess();
+            library = new LibrarySync({
+                api, account: result.listenerId ? 'listener:' + result.listenerId : 'login:' + username.trim().toLowerCase(),
+                directory: app.getPath('userData'),
+                premium, listenerId: result.listenerId, isShuffleStation,
+                onCollectionFailure: details => diagnostics?.record('Collection change unconfirmed', details),
+                publish: data => {
+                    if (session === accountRevision && !playbackBlocked()) sendToUI('UI:LIBRARY', { session, ...data });
+                }
+            });
+            void library.open();
+        }
+        await stations;
     }
     // Don't sendLoginStatus(false) on failure — the UI already shows the
     // login form and will display the error inline without re-rendering.
@@ -975,7 +1014,14 @@ async function restoreSavedSession({ refreshSession = false, isCurrent = () => t
     if (!refreshSession) console.log('[Main] Signing in with saved credentials...');
     if (refreshSession) {
         // Keep the player mounted during a silent session renewal.
-        return api.login(creds.email, creds.password, { refreshSession, isCurrent });
+        const result = await api.login(creds.email, creds.password, { refreshSession, isCurrent });
+        if (result.success && account === accountRevision && isCurrent() && library &&
+            (api.hasPremiumAccess() !== library.premium || String(result.listenerId) !== String(library.listenerId))) {
+            closeLibrary();
+            sendToUI('UI:LIBRARY', { session: accountRevision, library: {},
+                status: { unavailable: true, error: 'Your account changed. Sign in again to load your library.' } });
+        }
+        return result;
     }
     const result = await login(creds.email, creds.password);
     if (!result.success) {
@@ -1133,6 +1179,8 @@ function nextCatalogPosition(selection, position) {
 }
 
 function followsCatalogCursor(selection, position, next, step, track) {
+    // Even adjacent playlist entries can be on completely different albums.
+    if (selection.sources) return false;
     if (next !== position + step) return false;
     const slots = selection.slots;
     if (!slots) return true;
@@ -1163,6 +1211,7 @@ function queueState() {
     const album = repeatableAlbum();
     return {
         repeatAlbumId: album?.albumId ?? null,
+        playlistRevision: album?.playlistRevision ?? null,
         albumRepeat: !!album?.repeat,
         queue: songQueue.slice(),
         catalogCanSkip: canSkipCatalog(track)
@@ -1296,7 +1345,8 @@ async function changeCatalogTrack(action, { id, elapsed, queued, albumOptions } 
         const selected = () => requestRevision === selectionRevision && pauseRevision === initialPause &&
             (!queued || playbackGeneration === initialGeneration);
         try {
-            requestedSelection = { ...await api.catalog.selection(id, selected, albumOptions), album: id.startsWith('AL:') };
+            requestedSelection = { ...await api.catalog.selection(id, selected, albumOptions),
+                album: id.startsWith('AL:') || id.startsWith('PL:') };
         } catch (error) {
             if (selected()) sendToUI('UI:ERROR', { message: error.message || 'Could not find this recording.' });
             return { success: false };
@@ -1493,8 +1543,9 @@ async function changeCatalogTrack(action, { id, elapsed, queued, albumOptions } 
         // The queue is already shorter here. Keep the playing source across
         // pause and refresh, and restore the album label with its next track.
         let source = previous?.source;
-        if (action === 'select') source = queued ? 'queue' : id.startsWith('AL:') ? 'album' : 'song';
-        if (continuePlayback) source = 'album';
+        if (action === 'select' || continuePlayback) {
+            source = queued ? 'queue' : selection.playlistRevision ? 'playlist' : selection.album ? 'album' : 'song';
+        }
         unresolvedEnd = null;
         catalogSelectionSource = null;
         catalogSession = { selection, source, position, elapsed: resumeAt, finished: false, returnStation, returnAlbum };
@@ -1757,14 +1808,16 @@ function preparationCurrent(slot) {
 // a fresh fragment on refill instead of jumping ahead within this one.
 async function stationFragment(...args) {
     if (shuffleTrace && activeMix) args[3] = { ...args[3], inspectModes: true };
+    const version = feedbackRevision;
     const result = await api.getPlaylist(...args);
     if (result?.streamConflict || result?.cancelled || result?.error) return { ...result, tracks: [] };
     const tracks = result?.tracks;
     if (Array.isArray(tracks)) {
         const broken = tracks.findIndex(track => !track?.trackToken ||
             typeof track.audioURL !== 'string' || !track.audioURL.trim());
-        if (broken === -1) return result;
-        if (broken > 0) return { ...result, tracks: tracks.slice(0, broken) };
+        if (broken !== 0) {
+            return { ...result, tracks: broken === -1 ? tracks : tracks.slice(0, broken), feedbackRevision: version };
+        }
     }
     return { tracks: [], error: 'The station returned an incomplete playlist. Press Play to try again.' };
 }
@@ -1863,10 +1916,12 @@ async function prepareMix(expected) {
         if (result.streamConflict) return conflict();
         if (result.error || result.cancelled || !Array.isArray(result.tracks)) return stop('The background playlist request failed', !result.cancelled);
         if (!result.tracks.length) return stop('Pandora returned an empty playlist', true);
+        applyNewerFeedback(result, stationId);
         const song = result.tracks[recentSongs.pick(result.tracks, 0, mix.smart, Date.now(), 'Preload')];
         if (!SmartShuffle.isSong(song) || !/^https:\/\//i.test(song.audioURL)) return stop('No eligible song to buffer');
         const artwork = PandoraAPI.getArtUrls(song.albumArt);
         slot.tracks = result.tracks;
+        slot.feedbackRevision = result.feedbackRevision;
         if (attempt) attempt.status = 'buffering';
         if (shuffleTrace) slot.modeHint = result.modeHint;
         slot.mode = offer.currentModeId;
@@ -1934,6 +1989,7 @@ async function getStationPlaylist(stationId, generation, options = {}) {
                 if (nextMixStation(mix, stationId) !== stationId) continue;
                 replacementStation = currentStations.find(station => station.stationId === stationId);
             }
+            applyNewerFeedback(result, stationId);
         }
         return replacementStation ? { ...result, replacementStation } : result;
     }
@@ -1989,7 +2045,7 @@ async function readStationPlaylist(stationId, { start = false, startingAtTrackId
             prepared.stationId === stationId &&
             prepared.session === api.loginGeneration && Date.now() < prepared.expires &&
             before.currentModeId === prepared.mode && matchesMixMode(mix, before)) {
-            return forMode({ tracks: prepared.tracks, preparedId: prepared.id,
+            return forMode({ tracks: prepared.tracks, preparedId: prepared.id, feedbackRevision: prepared.feedbackRevision,
                 ...(check && { modeHint: prepared.modeHint }) }, mixTargetMode(mix.tuneMode, before), before);
         }
     }
@@ -2551,6 +2607,7 @@ function changeStationMode(stationId, modeId) {
                 // that case the renderer still needs to restart the element.
                 operation.reloadAudio = nextTrack.trackToken === currentPlaylist[currentTrackIndex]?.trackToken;
                 currentTrackIndex = currentPlaylist.length;
+                applyNewerFeedback(playlist, stationId);
                 currentPlaylist.push(...playlist.tracks);
                 // Starting the new mode starts its song, regardless of the old
                 // song's pause state. Pause works normally on the new song.
@@ -2636,26 +2693,88 @@ ipcMain.handle('PLAYER:REPLAY', async (event, id) => {
     return true;
 });
 
+// A recording can have opposite ratings on two stations. A replay can also
+// occupy multiple playlist slots, even after Shuffle has moved to a new station.
+function sameStationSong(track, stationId, item) {
+    return String(stationId) === String(item.stationId) &&
+        ((item.trackToken && track.trackToken === item.trackToken) ||
+            (item.catalogId && SmartShuffle.recordingId(track) === item.catalogId));
+}
+
+function applyStationFeedback(tracks, stationId, item) {
+    const rating = item.feedback === 'liked' ? 1 : item.feedback === 'disliked' ? -1 : 0;
+    for (const track of tracks) {
+        if (track.catalogId || !sameStationSong(track, track.replayStationId || track.stationId || stationId, item)) continue;
+        track.rating = track.songRating = rating;
+        track.feedbackId = item.feedbackId;
+    }
+}
+
+// A Library edit can concern a buffered song we have never played. Keep the
+// last 50 confirmed changes for this session, independent of Recently played.
+// Only a playlist read begun before an edit needs the local correction.
+let feedbackRevision = 0;
+const confirmedRatings = [];
+const pendingRatings = new Set();
+function applyNewerFeedback({ tracks, feedbackRevision: version }, stationId) {
+    if (!tracks?.length || version === feedbackRevision) return;
+    for (const item of confirmedRatings) {
+        if (item.version > version) applyStationFeedback(tracks, stationId, item);
+    }
+}
+
+// Player, History and Library may all target the same rating. Serialize edits
+// to that station and recording without locking unrelated songs or playback.
+async function changeFeedback(track, positive, submit) {
+    const target = library;
+    const account = accountRevision;
+    const stationId = track.replayStationId || track.stationId || currentStation?.stationId;
+    const catalogId = SmartShuffle.recordingId(track);
+    const key = JSON.stringify([account, String(stationId), catalogId || track.trackToken]);
+    if (pendingRatings.has(key)) return { success: false, error: 'This rating is already being updated.' };
+    pendingRatings.add(key);
+    try {
+        const result = await submit();
+        if (!result.success) return result;
+        if (account !== accountRevision) return { success: false };
+        // A simultaneous sync may already have stored a newer, opposite rating.
+        const replaced = !track.trackToken && typeof result.replacement === 'boolean';
+        const value = replaced ? result.replacement : positive;
+        const feedbackId = result.feedbackId || null;
+        const feedback = value === null ? null : value ? 'liked' : 'disliked';
+        const change = { stationId, catalogId, trackToken: track.trackToken, feedback, feedbackId, version: ++feedbackRevision };
+        confirmedRatings.push(change);
+        if (confirmedRatings.length > 50) confirmedRatings.shift();
+        for (const row of songHistory) {
+            if (row.stationFeedback === false || !sameStationSong(row, row.stationId, change)) continue;
+            row.feedback = feedback;
+            row.feedbackId = feedbackId;
+        }
+        applyStationFeedback(currentPlaylist, currentStation?.stationId, change);
+        if (!replaced && target && target === library && stationId) {
+            target.rate(stationId, {
+                id: catalogId, name: track.songTitle,
+                artist: track.artistName, album: track.albumTitle,
+                duration: track.trackLength || track.duration, image: track.coverArt || PandoraAPI.getHighResArt(track.albumArt)
+            }, positive);
+        }
+        return { success: true };
+    } finally {
+        pendingRatings.delete(key);
+    }
+}
+
 async function setTrackFeedback(isPositive) {
     const track = currentPlaylist[currentTrackIndex];
     if (track?.catalogId) return { success: false, error: 'Thumbs are available on stations.' };
     if (!track?.trackToken) return { success: false, error: 'No track selected.' };
-    const rating = isPositive ? 1 : -1;
     if (feedbackForTrack(track) === (isPositive ? 'thumbUp' : 'thumbDown')) return { success: true };
     const selection = selectionRevision;
     const pause = pauseRevision;
-    const result = await api.addFeedback(track.trackToken, isPositive);
+    const result = await changeFeedback(track, isPositive, () => api.addFeedback(track.trackToken, isPositive));
     if (!result.success) {
         sendPlayerState(getCurrentState());
         return { success: false, error: 'Could not save your thumb. Please try again.' };
-    }
-    track.rating = rating;
-    track.songRating = rating;
-    track.feedbackId = result.feedbackId || null;
-    const histItem = songHistory.find(h => h.trackToken === track.trackToken);
-    if (histItem) {
-        histItem.feedback = isPositive ? 'liked' : 'disliked';
-        histItem.feedbackId = track.feedbackId;
     }
     // A later selection, mode change or pause wins over a delayed dislike.
     if (!isPositive && currentPlaylist[currentTrackIndex] === track &&
@@ -2676,18 +2795,11 @@ async function setHistoryFeedback(isPositive, trackToken) {
     if (histItem.stationFeedback === false) return { success: false, error: 'Thumbs are available on stations.' };
     const wanted = isPositive ? 'liked' : 'disliked';
     if (histItem.feedback === wanted) return { success: true };
-    const result = await api.addFeedback(trackToken, isPositive);
+    const result = await changeFeedback(histItem, isPositive, () => api.addFeedback(trackToken, isPositive));
     if (!result.success) {
         sendPlayerState(getCurrentState());
         return { success: false, error: 'Could not save your thumb. Please try again.' };
     }
-    const rating = isPositive ? 1 : -1;
-    const feedbackId = result.feedbackId || null;
-    histItem.feedback = wanted;
-    histItem.feedbackId = feedbackId;
-    // Keep the queued copy of the track in sync so a replay shows the same state.
-    const queued = currentPlaylist.find(t => t.trackToken === trackToken);
-    if (queued) { queued.rating = rating; queued.songRating = rating; queued.feedbackId = feedbackId; }
     sendPlayerState(getCurrentState());
     return { success: true };
 }
@@ -2710,6 +2822,46 @@ function isAppRenderer(event) {
     return event.sender === uiWindow?.webContents &&
         (!event.senderFrame || event.senderFrame === uiWindow.webContents.mainFrame);
 }
+
+// A window close or sign-out can start the final cache write before app.quit().
+const closingLibraries = new Set();
+function closeLibrary() {
+    playlistLookup = null;
+    browsedPlaylists.clear();
+    if (!library) return;
+    const closing = library.close();
+    library = null;
+    closingLibraries.add(closing);
+    const finished = () => closingLibraries.delete(closing);
+    closing.then(finished, finished);
+}
+
+ipcMain.handle('LIBRARY:SYNC', (event, session) => isAppRenderer(event) && !playbackBlocked() &&
+    session === accountRevision && !!library?.start());
+ipcMain.handle('LIBRARY:CANCEL', (event, session) => isAppRenderer(event) && !playbackBlocked() &&
+    session === accountRevision && !!library?.cancel());
+ipcMain.handle('LIBRARY:ALBUM_ORDER', (event, session, id) => {
+    if (isAppRenderer(event) && !playbackBlocked() && session === accountRevision) return library?.loadAlbumOrder(id);
+});
+
+ipcMain.handle('LIBRARY:SET_COLLECTED', (event, session, item) => {
+    if (!isAppRenderer(event) || playbackBlocked() || session !== accountRevision || !library) {
+        return { success: false, error: 'Reopen the library and try again.' };
+    }
+    return library.setCollected(item?.id, item?.collected);
+});
+
+ipcMain.handle('LIBRARY:REMOVE_RATING', async (event, session, rating) => {
+    const { stationId, recordingId, positive } = rating || {};
+    if (!isAppRenderer(event) || playbackBlocked() || session !== accountRevision || !library ||
+        typeof stationId !== 'string' || typeof recordingId !== 'string' || typeof positive !== 'boolean') {
+        return { success: false, error: 'Reopen the library and try again.' };
+    }
+    const result = await changeFeedback({ stationId, catalogId: recordingId }, null,
+        () => library.deleteRemoteRating(stationId, recordingId, positive));
+    if (result.success) sendPlayerState(getCurrentState());
+    return result;
+});
 
 ipcMain.handle('DIAGNOSTICS:REPORT', event => isAppRenderer(event) ? diagnostics?.report(shuffleTrace?.report()) : null);
 ipcMain.handle('DIAGNOSTICS:STARTUP_NOTICE', event =>
@@ -2911,9 +3063,11 @@ ipcMain.handle('AUTH:LOGOUT', () =>
     pendingLogout ??= logout().finally(() => { pendingLogout = null; }));
 
 async function logout() {
+    closeLibrary();
     cancelMixPreparation();
     resetShuffleHistory();
     accountRevision++;
+    confirmedRatings.length = 0;
     currentStations = [];
     playbackGeneration++;
     selectionRevision++;
@@ -3139,16 +3293,12 @@ ipcMain.handle('PLAYER:CATALOG_EVENT', async (event, report) => {
 ipcMain.handle('PLAYER:UNDO_FEEDBACK', async (event, { trackToken }) => {
     const histItem = songHistory.find(h => h.trackToken === trackToken);
     const track = currentPlaylist.find(t => t.trackToken === trackToken);
-    const feedbackId = track?.feedbackId || histItem?.feedbackId;
+    const feedbackId = histItem ? histItem.feedbackId : track?.feedbackId;
     if (!feedbackId) {
         return { success: false, error: 'This saved thumb could not be removed here. You can change it in Pandora.' };
     }
-    const result = await api.deleteFeedback(feedbackId);
-    if (result.success) {
-        if (track) { track.rating = 0; track.songRating = 0; track.feedbackId = null; }
-        if (histItem) { histItem.feedback = null; histItem.feedbackId = null; }
-        sendPlayerState(getCurrentState());
-    }
+    const result = await changeFeedback(histItem || track, null, () => api.deleteFeedback(feedbackId));
+    if (result.success) sendPlayerState(getCurrentState());
     return result.success ? result : { success: false, error: 'Could not remove your thumb. Please try again.' };
 });
 
@@ -3205,13 +3355,22 @@ async function playUri(event, payload) {
     const type = uri.substring(0, firstColon);
     const id = uri.substring(firstColon + 1);
 
-    if (type === 'catalog-track' || type === 'album' ||
+    if (type === 'catalog-track' || type === 'album' || type === 'playlist' ||
         (['song', 'track', 'TR'].includes(type) && api.hasPremiumAccess())) {
         if (!isAppRenderer(event) || !api.hasPremiumAccess()) return { error: 'On-demand playback requires Pandora Premium.' };
         sendToUI('UI:LOADING', { isLoading: false });
-        const albumOptions = type === 'album' && metadata.startIndex !== undefined
+        const albumOptions = (type === 'album' || type === 'playlist') && metadata.startIndex !== undefined
             ? { startIndex: metadata.startIndex, shuffle: metadata.shuffle, trackId: metadata.trackId,
                 repeat: metadata.repeat } : undefined;
+        if (type === 'playlist') {
+            // The renderer chooses a position, never the list of recordings
+            // or their sources. A stale click must not start a different list.
+            const openPlaylist = browsedPlaylists.get(id);
+            if (!albumOptions || !openPlaylist || openPlaylist.revision !== metadata.revision ||
+                !library?.store.playlist(id)) return { error: 'Reopen the playlist and try again.' };
+            albumOptions.playlist = openPlaylist;
+            albumOptions.revision = metadata.revision;
+        }
         return changeCatalogTrack('select', { id, albumOptions });
     }
     const song = ['song', 'TR', 'track'].includes(type);
@@ -3786,6 +3945,50 @@ ipcMain.handle('CONTENT:SEARCH', async (event, query) => {
     return results;
 });
 
+// Keep the artist browser independent of global Search, playlist and player
+// state. Resolve references against the signed-in listener's own player.
+async function artistLookup(event, request, stillPlaying = () => true) {
+    const account = accountRevision;
+    const current = () => account === accountRevision && !playbackBlocked() && api?.hasPremiumAccess?.() && stillPlaying();
+    if (!isAppRenderer(event) || !current()) return { artists: [] };
+    try {
+        const result = await request(current);
+        if (current()) return result;
+    } catch {
+        if (current()) return { artists: [], error: 'Could not look up the artist on Pandora. Try again.' };
+    }
+    return { artists: [] };
+}
+
+ipcMain.handle('CONTENT:PLAYING_ARTISTS', (event, token) => {
+    const track = currentPlaylist[currentTrackIndex];
+    const generation = playbackGeneration;
+    if (typeof token !== 'string' || !SmartShuffle.isSong(track) || track.trackToken !== token ||
+        typeof track.artistName !== 'string' || !track.artistName.trim()) return { artists: [] };
+    return artistLookup(event, current => api.catalog.playingArtists(track, SmartShuffle.recordingId(track), current),
+        () => generation === playbackGeneration && track === currentPlaylist[currentTrackIndex]);
+});
+
+ipcMain.handle('CONTENT:RECENT_ARTISTS', (event, ref) => {
+    if (!Number.isSafeInteger(ref)) return { artists: [] };
+    const pastEntry = () => {
+        const track = currentPlaylist[currentTrackIndex];
+        const rows = recentHistory(track);
+        if (track && rows.at(-1)?.trackToken === track.trackToken) rows.pop();
+        return rows.find(row => row.artistRef === ref);
+    };
+    const entry = pastEntry();
+    if (!entry) return { artists: [] };
+    const credit = { artistName: entry.artistName, artists: historyArtists.get(entry) };
+    return artistLookup(event, current => api.catalog.playingArtists(credit, entry.catalogId, current),
+        () => entry === pastEntry());
+});
+
+ipcMain.handle('CONTENT:FIND_ARTISTS', (event, query) => {
+    if (typeof query !== 'string' || !query.trim() || query.length > 512) return { artists: [] };
+    return artistLookup(event, async current => ({ artists: await api.catalog.findArtists(query.trim(), current) }));
+});
+
 ipcMain.handle('CONTENT:CATALOG_ARTIST', async (event, id) => {
     if (!isAppRenderer(event) || !api.hasPremiumAccess()) return { error: 'On-demand playback requires Pandora Premium.' };
     try { return await api.catalog.artist(id); }
@@ -3804,6 +4007,34 @@ ipcMain.handle('CONTENT:CATALOG_ALBUM', async (event, id) => {
     } catch (err) {
         return current() ? { error: err.message || 'Could not load this album.' } : null;
     }
+});
+
+ipcMain.handle('CONTENT:CATALOG_PLAYLIST', async (event, id) => {
+    if (playbackBlocked() || !isAppRenderer(event) || !api?.hasPremiumAccess()) {
+        return { error: 'On-demand playback requires Pandora Premium.' };
+    }
+    const summary = library?.store.playlist(id);
+    if (!summary) return { error: 'Select a playlist from your library.' };
+    const account = accountRevision;
+    const lookup = playlistLookup = { id };
+    const current = () => lookup === playlistLookup && account === accountRevision &&
+        !playbackBlocked() && api?.hasPremiumAccess() && !!library?.store.playlist(id);
+    try {
+        const result = await api.catalog.playlist(id, current, summary);
+        if (!current()) return null;
+        browsedPlaylists.delete(id);
+        browsedPlaylists.set(id, result);
+        if (browsedPlaylists.size > 2) browsedPlaylists.delete(browsedPlaylists.keys().next().value);
+        return result;
+    } catch (err) {
+        return current() ? { error: err.message || 'Could not load this playlist.' } : null;
+    } finally {
+        if (playlistLookup === lookup) playlistLookup = null;
+    }
+});
+
+ipcMain.handle('CONTENT:CANCEL_PLAYLIST', (event, id) => {
+    if (isAppRenderer(event) && playlistLookup?.id === id) playlistLookup = null;
 });
 
 ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {
@@ -4005,7 +4236,25 @@ app.on('window-all-closed', () => {
     }
 });
 
-app.on('before-quit', () => {
+let waitingForLibrary = false;
+let libraryQuitReady = false;
+app.on('before-quit', event => {
+    closeLibrary();
+    if (event && !libraryQuitReady && closingLibraries.size) {
+        event.preventDefault();
+        if (waitingForLibrary) return;
+        waitingForLibrary = true;
+        // A stalled filesystem must not prevent the app from exiting.
+        const resume = () => {
+            if (libraryQuitReady) return;
+            libraryQuitReady = true;
+            clearTimeout(timeout);
+            app.quit();
+        };
+        const timeout = setTimeout(resume, 2000);
+        Promise.allSettled([...closingLibraries]).then(resume);
+        return;
+    }
     cancelMixPreparation();
     // Quit can arrive before the pause finishes or after a temporary file lock.
     if (pendingLogout || signOutUnsaved) config.clearAll();

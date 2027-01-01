@@ -444,3 +444,27 @@ test('a failed backup refresh cannot undo a successful save or sign-out', async 
     assert.equal(await open().getCredentials(), null);
     assert.equal(fs.existsSync(backup), false);
 });
+
+test('library reads skip unchanged token writes and retry failed changes', t => {
+    const { file, open } = profile(t);
+    let writes = 0;
+    let locked = false;
+    const config = open({
+        renameSync(from, to) {
+            if (to === file) {
+                if (locked) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
+                writes++;
+            }
+            fs.renameSync(from, to);
+        }
+    });
+    assert.equal(config.setCsrfToken('first'), true);
+    for (let page = 0; page < 255; page++) assert.equal(config.setCsrfToken('first'), true);
+    assert.equal(writes, 1);
+    locked = true;
+    assert.equal(config.setCsrfToken('second'), false);
+    locked = false;
+    assert.equal(config.setCsrfToken('second'), true);
+    assert.equal(writes, 2);
+    assert.equal(open().getCsrfToken(), 'second');
+});
