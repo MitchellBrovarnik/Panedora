@@ -327,6 +327,7 @@ const AppState = {
     searchResults: null,
     searchQuery: '',
     catalogArtist: null,
+    catalogAlbum: null,
     isLoading: true,
     isLoggedIn: false,
     premium: false,
@@ -370,6 +371,7 @@ function renderPage(page) {
     if (AppState.currentPage === 'settings') {
         void window.api?.shortcuts?.record(null).catch(() => {});
     }
+    AppState.catalogAlbum = null;
     AppState.currentPage = page;
 
     // Update nav highlighting
@@ -381,8 +383,6 @@ function renderPage(page) {
     const mainScroll = document.getElementById('main-scroll');
     if (mainScroll) mainScroll.scrollTop = 0;
 
-    // Show/hide search bar
-    DOM.searchContainer.style.display = page === 'search' ? 'block' : 'none';
     updateHeaderVisibility();
 
     // Hide lyrics when leaving Now Playing page
@@ -492,8 +492,8 @@ function renderHomePage() {
                         submitBtn.disabled = false;
                         document.getElementById('login-password').value = '';
                     }
-                } catch (err) {
-                    console.error('[UI] Login error:', err);
+                } catch {
+                    console.error('[UI] Sign-in failed.');
                     errorEl.textContent = 'Connection error. Please try again.';
                     errorEl.style.display = 'block';
                     submitBtn.textContent = 'Sign In';
@@ -538,6 +538,12 @@ function stationsByRecency() {
     return [...AppState.stations].sort((a, b) => time(b) - time(a));
 }
 
+function stationsForHome() {
+    // The website demo has no desktop profile and uses its local play dates.
+    if (AppState.stations[0]?.homeIndex == null) return stationsByRecency();
+    return [...AppState.stations].sort((a, b) => a.homeIndex - b.homeIndex);
+}
+
 function isShuffleCollectionStation(station) {
     return station?.isShuffle === true || station?.isQuickMix === true || station?.stationType === 'QUICKMIX' ||
         ['Shuffle', 'QuickMix', 'Shuffle Stations'].includes(station?.name);
@@ -550,7 +556,7 @@ function updateHomeGrids() {
     const moreSection = document.getElementById('home-more-section');
     if (!recentContainer) return;
 
-    const sortedStations = stationsByRecency();
+    const sortedStations = stationsForHome();
     const recentStations = sortedStations.slice(0, 6);
     const moreStations = sortedStations.slice(6, 12);
     const cardMap = new Map(Array.from(
@@ -644,17 +650,216 @@ async function openCatalogArtist(artist) {
     if (AppState.catalogArtist === view && AppState.currentPage === 'search') renderSearchPage();
 }
 
+// Browse without replacing the current source. Keep the search/artist results
+// underneath, and ignore late replies after Back, another album or sign-out.
+async function openCatalogAlbum(item, returnScroll) {
+    if (!AppState.premium || AppState.currentPage !== 'search') return;
+    const scroll = document.getElementById('main-scroll');
+    const scrollTop = returnScroll ?? scroll.scrollTop;
+    const view = { id: item.id, repeat: false };
+    AppState.catalogAlbum = view;
+    updateHeaderVisibility();
+    scroll.scrollTop = 0;
+    DOM.pageContent.innerHTML = `<div id="catalog-album">
+        <section class="radio-feature">
+            <div class="radio-line">
+                <button class="radio-link" id="album-back">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 12H4M11 5l-7 7 7 7"/></svg>
+                    Back to ${AppState.catalogArtist ? 'artist' : 'search'}
+                </button><span class="radio-live">Album</span>
+            </div>
+            <div class="album-body">
+                <div class="radio-art" aria-hidden="true">
+                    <span class="radio-sleeve"><span class="vinyl"></span><span class="radio-cover radio-collage"></span></span>
+                </div>
+                <div class="radio-heading">
+                    <h1>${escapeHtml(item.name)}</h1>
+                    <p class="radio-artist">${escapeHtml(item.artist)}</p>
+                    <p class="album-meta"></p>
+                </div>
+                <div class="radio-actions">
+                    <button id="album-play" class="radio-action" disabled>
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path d="M7 4v16l12-8z"/></svg>Play album
+                    </button>
+                    <button id="album-shuffle" class="radio-action" disabled>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c6 0 8-12 14-12h2m-3-3 3 3-3 3"/></svg>Shuffle
+                    </button>
+                    <button id="album-repeat" class="radio-action" disabled aria-label="Repeat album" aria-pressed="false" title="Repeat album">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m16 2 3 3-3 3M19 5H8a5 5 0 0 0-5 5v2m5 10-3-3 3-3m-3 3h11a5 5 0 0 0 5-5v-2"/></svg>
+                    </button>
+                </div>
+            </div>
+        </section>
+        <section class="radio-browse" aria-label="Album tracks">${createLoadingSpinner('Loading tracks…')}</section>
+    </div>`;
+    const page = document.getElementById('catalog-album');
+    // Keep the album bookmark available even if Pandora is slow to list tracks.
+    const collect = window.DesktopLibrary?.collectionButton?.(item);
+    if (collect) page.querySelector('.radio-actions').append(collect);
+    const cover = page.querySelector('.radio-cover');
+    cover.append(window.RadioHome.image(item.image));
+    const back = page.querySelector('#album-back');
+    back.onclick = () => {
+        AppState.catalogAlbum = null;
+        updateHeaderVisibility();
+        renderSearchPage();
+        scroll.scrollTop = scrollTop;
+        Array.from(document.querySelectorAll('#search-albums .card')).find(card =>
+            card.dataset.id === item.id)?.focus({ preventScroll: true });
+    };
+    back.focus({ preventScroll: true });
+    let album;
+    try { album = await window.api.content.album(item.id); }
+    catch { /* Offer a retry below. */ }
+    if (AppState.catalogAlbum !== view) return;
+    const panel = page.querySelector('.radio-browse');
+    if (album?.id !== item.id || !album.tracks?.length) {
+        panel.innerHTML = createEmptyState('Album unavailable', album?.error || 'Could not load the track list.') +
+            '<button class="radio-action" id="album-retry">Try again</button>';
+        panel.querySelector('button').onclick = () => openCatalogAlbum(item, scrollTop);
+        return;
+    }
+    if (album.image && album.image !== item.image) cover.replaceChildren(window.RadioHome.image(album.image));
+    const artist = album.artist || item.artist || '';
+    const title = page.querySelector('h1');
+    title.title = title.textContent = album.name || item.name;
+    page.querySelector('.radio-artist').textContent = artist;
+    renderAlbumTracks(view, page, album, artist);
+}
+
+function renderAlbumTracks(view, page, album, artist) {
+    const panel = page.querySelector('.radio-browse');
+    const { tracks } = album;
+    const meta = [album.year, tracks.length + (tracks.length === 1 ? ' song' : ' songs')];
+    if (tracks.every(track => track.duration > 0)) {
+        const seconds = Math.floor(tracks.reduce((sum, track) => sum + track.duration, 0));
+        meta.push(`${Math.floor(seconds / 60)} min ${seconds % 60} sec`);
+    }
+    page.querySelector('.album-meta').textContent = meta.filter(Boolean).join('  ·  ');
+    panel.innerHTML = `<h2>Tracks</h2>
+        <div class="album-columns" aria-hidden="true"><span>#</span>Title
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></svg>
+        </div>
+        <ol id="album-tracks">${tracks.map((track, index) => albumTrackRow(track, index, artist)).join('')}</ol>`;
+
+    const available = tracks.filter(track => track.playable).length;
+    const start = page.querySelector('#album-play');
+    const shuffle = page.querySelector('#album-shuffle');
+    const repeat = page.querySelector('#album-repeat');
+    async function play(startIndex, shuffle, trackId) {
+        if (AppState.catalogAlbum !== view) return;
+        const selection = { albumId: album.id, startIndex, shuffle };
+        if (trackId) selection.trackId = trackId;
+        if (view.repeat) selection.repeat = true;
+        view.selection = selection;
+        repeat.disabled = true;
+        let result;
+        try { result = await returnAfterSelection(window.api.content.playAlbum(selection)); }
+        catch { result = { error: 'Could not play this album. Please try again.' }; }
+        if (AppState.catalogAlbum !== view || view.selection !== selection) return;
+        view.selection = null;
+        syncAlbumTrack();
+        if (result?.error) showErrorToast(result.error);
+    }
+    start.disabled = !available;
+    shuffle.disabled = available < 2;
+    start.onclick = () => play(0, false);
+    shuffle.onclick = () => play(0, true);
+    repeat.onclick = async () => {
+        if (AppState.catalogAlbum !== view) return;
+        if (AppState.playerState.repeatAlbumId !== view.id) {
+            view.repeat = !view.repeat;
+            syncAlbumTrack();
+            return;
+        }
+        view.changingRepeat = true;
+        repeat.disabled = true;
+        let ok;
+        try { ok = await window.api.content.repeatAlbum(view.id, !view.repeat); }
+        catch { ok = false; }
+        if (AppState.catalogAlbum !== view) return;
+        view.changingRepeat = false;
+        syncAlbumTrack();
+        if (!ok && !view.selection && view.hasSession) showErrorToast('Could not change album repeat. Please try again.');
+    };
+    panel.querySelectorAll('.album-row').forEach((row, index) => {
+        const track = tracks[index];
+        if (!track.playable) return;
+        row.querySelector('.album-track').onclick = () => play(index, false, track.id);
+        window.SongQueue?.addButton(row, track);
+        const collect = window.DesktopLibrary?.collectionButton?.(track);
+        if (collect) row.append(collect);
+    });
+    syncAlbumTrack();
+}
+
+function albumTrackRow(track, index, artist) {
+    const credit = track.artist && track.artist !== artist ? ' · ' + track.artist : '';
+    return `<li class="album-row" data-index="${index}">
+        <button class="album-track" title="${escapeAttribute(track.title + credit)}" ${track.playable ? '' : 'disabled'}>
+            <span>${index + 1}</span>
+            <span class="album-label">
+                <span>${escapeHtml(track.title)}<small>${escapeHtml(credit)}</small></span>
+                ${track.playable ? '' : '<small>Unavailable</small>'}
+                <svg width="19" height="18" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+                    <path d="M2 6v6M7 2v14M12 5v8M17 3v12"/></svg>
+            </span>
+            <span>${track.duration ? formatTime(track.duration) : '–'}</span>
+        </button>
+    </li>`;
+}
+
+function syncAlbumTrack() {
+    const list = document.getElementById('album-tracks');
+    if (!list) return;
+    const view = AppState.catalogAlbum;
+    const { albumPlayback, albumId, albumIndex, albumShuffle, trackEnded, repeatAlbumId, albumRepeat } = AppState.playerState;
+    // Before playback Repeat is a choice for the next start. Once playing,
+    // the session owns it, even when a queued song interrupts the album.
+    if (repeatAlbumId === view.id) view.repeat = !!albumRepeat;
+    else if (view.hasSession) view.repeat = false;
+    view.hasSession = repeatAlbumId === view.id;
+    const repeat = document.getElementById('album-repeat');
+    repeat.disabled = document.getElementById('album-play').disabled || !!(view.selection || view.changingRepeat ||
+        (view.hasSession && AppState.playerState.stationLoading));
+    repeat.setAttribute('aria-pressed', String(view.repeat));
+    repeat.title = view.repeat ? 'Turn off album repeat' : 'Repeat album';
+    const active = albumPlayback && albumId === view.id && !trackEnded;
+    const current = active ? list.children[albumIndex] : null;
+    const previous = list.querySelector('.is-current');
+    document.getElementById('album-shuffle').classList.toggle('is-current', !!(active && albumShuffle));
+    if (previous === current) return;
+    previous?.classList.remove('is-current');
+    previous?.querySelector('.album-track').removeAttribute('aria-current');
+    if (current) {
+        current.classList.add('is-current');
+        current.querySelector('.album-track').setAttribute('aria-current', 'true');
+        if (list.scrollHeight > list.clientHeight) current.scrollIntoView({ block: 'nearest', container: 'nearest' });
+    }
+}
+
 function renderSearchPage() {
+    if (AppState.catalogAlbum) return;
     const view = AppState.catalogArtist;
     if (!view && !AppState.searchResults) {
         DOM.pageContent.innerHTML = AppState.searchQuery.length >= 2
             ? createLoadingSpinner('Searching…')
             : createEmptyState('Search Pandora', AppState.searchQuery
-                ? 'Type at least two characters to search.' : 'Find songs, artists, albums, and stations');
+                ? 'Type at least two characters to search.'
+                : AppState.premium ? 'Find songs, artists, albums, and stations' : 'Find songs, artists, and stations');
         return;
     }
     const results = view ? view.results : AppState.searchResults;
-    const { songs = [], albums = [], artists = [], stations = [], onDemand } = results || {};
+    const { songs = [], artists = [], stations = [], onDemand } = results || {};
+    const albums = AppState.premium && onDemand ? results.albums || [] : [];
     let html = '';
     if (view) {
         html += `<button class="back-btn" id="catalog-back">← Search results</button>
@@ -673,7 +878,7 @@ function renderSearchPage() {
         html += `<section class="search-section"><h2 class="section-title">${label}</h2>
             <div class="card-grid" id="search-${key}">${items.map(item => createCard(item.image, item.name,
                 key === 'albums' ? item.artist || 'Album' : key === 'artists' ? (onDemand === false ? 'Artist radio' : 'Artist') : 'Station', item.id,
-                { browse: key === 'artists' && onDemand })).join('')}</div></section>`;
+                { browse: key === 'albums' || (key === 'artists' && onDemand) })).join('')}</div></section>`;
     }
     if (!songs.length && !albums.length && !artists.length && !stations.length) {
         if (view && !results && !view.error) html += createLoadingSpinner('Loading artist…');
@@ -711,7 +916,7 @@ function renderSearchPage() {
     }
     bindRows('#search-songs .track-row', songs, (song, button) => play({ ...song,
         type: button ? 'song-radio' : onDemand ? 'catalog-track' : 'song' }));
-    bindRows('#search-albums .card', albums, album => play(album));
+    bindRows('#search-albums .card', albums, album => openCatalogAlbum(album));
     bindRows('#search-artists .card', artists, artist => onDemand ? openCatalogArtist(artist) : play(artist));
     bindRows('#search-stations .card', stations, station => play({ ...station, type: 'station',
         id: station.stationId || station.stationFactoryPandoraId || station.pandoraId || station.id }));
@@ -3278,6 +3483,10 @@ document.addEventListener('keydown', event => {
         event.preventDefault();
         if (immersive) closeImmersive();
         else void enterImmersive();
+    } else if (event.key === 'Escape' && AppState.catalogAlbum && !event.defaultPrevented &&
+        !document.body.classList.contains('mini-mode')) {
+        event.preventDefault();
+        document.getElementById('album-back')?.click();
     } else if (event.key === 'Escape' && immersive) {
         if (immersive.browsing) showImmersiveLayout();
         else closeImmersive();
@@ -3792,8 +4001,9 @@ async function checkForUpdateNotice() {
 function updateHeaderVisibility() {
     const header = document.getElementById('main-header');
     const banner = document.getElementById('update-banner');
-    if (header && banner) header.hidden = document.body.classList.contains('mini-mode') ||
-        (AppState.currentPage !== 'search' && banner.hidden);
+    const searching = AppState.currentPage === 'search' && !AppState.catalogAlbum;
+    if (DOM.searchContainer) DOM.searchContainer.style.display = searching ? 'block' : 'none';
+    if (header && banner) header.hidden = document.body.classList.contains('mini-mode') || (!searching && banner.hidden);
 }
 
 function renderUpdateNotice() {
@@ -4027,6 +4237,7 @@ function updatePlayerUI(state) {
         AppState.playerState.coverArtSources = [];
     }
     AppState.playerState = { ...AppState.playerState, ...state };
+    if (AppState.catalogAlbum) syncAlbumTrack();
     window.SongQueue?.sync(state.queue);
     if (archive?.active && archive.active.token === state.trackToken && state.feedback !== undefined &&
         archive.active.row.feedback !== (state.feedback || '')) {
@@ -4498,8 +4709,14 @@ function playStation(station) {
     // Reflect the selection immediately without rebuilding Home or resetting scroll.
     const id = station.id || station.stationId;
     const match = AppState.stations.find(s => (s.id || s.stationId) === id);
-    if (match) {
+    if (match && !isShuffleCollectionStation(match)) {
         match.lastUpdated = new Date().toISOString();
+        if (match.homeIndex > 0) {
+            for (const other of AppState.stations) {
+                if (other.homeIndex < match.homeIndex) other.homeIndex++;
+            }
+            match.homeIndex = 0;
+        }
         renderStationsList();
         if (AppState.currentPage === 'home') updateHomeGrids();
     }
@@ -4626,6 +4843,8 @@ function initEventListeners() {
     // Search input
     DOM.searchInput.addEventListener('input', (e) => {
         AppState.catalogArtist = null;
+        AppState.catalogAlbum = null;
+        updateHeaderVisibility();
         AppState.searchQuery = e.target.value.trim();
         AppState.searchResults = null;
         if (AppState.currentPage === 'search') renderSearchPage();
@@ -5115,7 +5334,7 @@ function initAPIListeners() {
             }
         } catch (error) {
             if (revision !== audioRevision || error.name === 'AbortError') return;
-            console.error('[UI] Play error:', error);
+            console.error('[UI] Playback failed.');
             // play() can reject without a media error or pause event. Leave
             // actual source failures to the normal audio recovery handler.
             const state = AppState.playerState;
@@ -5158,7 +5377,7 @@ function initAPIListeners() {
             failedAudioRevision === audioRevision || state.streamBlocked || !AppState.isLoggedIn ||
             !state.isPlaying || state.stationLoading) return;
 
-        console.error('[UI] Audio element error:', currentAudio.error);
+        console.error('[UI] Audio element error code:', currentAudio.error.code);
         cancelRecovery();
         failedAudioRevision = audioRevision;
         consecutiveErrors++;
@@ -5480,7 +5699,6 @@ function initAPIListeners() {
 
     // Collection/stations data
     window.api.onCollection((data) => {
-        console.log('[UI] Received collection data:', data);
         // Pandora's collection can lag behind a station just selected locally.
         const previousDates = new Map(AppState.stations.map(station => [station.id, station.lastUpdated]));
         AppState.stations = (data || []).map(station => {
@@ -5623,7 +5841,6 @@ function initAPIListeners() {
     });
 
     window.api.onError((data) => {
-        console.error('[UI] Error from main:', data.message);
         if (data.preferenceUnsaved && AppState.isLoggedIn && warning?.hidden && profileMessage) {
             profileMessage.textContent = 'Panedora couldn’t save your settings. Restarting may restore the previous settings.';
             warning.hidden = false;

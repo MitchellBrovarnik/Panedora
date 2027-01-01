@@ -1698,6 +1698,10 @@ app.whenReady().then(async () => {
         const starts = () => calls.filter(c => c.path.endsWith('/trackStarted'));
         const config = require('../config');
         const saved = config.getLocalMix();
+        const picks = config.getStationRecency();
+        const homeIds = () => run('stationsForHome().filter(s => !s.isShuffle).map(s => s.id)');
+        const beforeMix = await homeIds();
+        assert.equal(beforeMix.length, 2);
         await run("archive.configure('30')");
         await run('editLocalMix(true)');
         assert.equal(await run("document.querySelector('#mix-recent').closest('label').querySelector('small').textContent"), 'Uses saved History');
@@ -1767,13 +1771,20 @@ app.whenReady().then(async () => {
         assert.equal(starts().length, started + 2);
         assert.equal(fragments().length, before + 3, 'no foreground playlist needed');
         assert.deepEqual(await progress(), { completed: 2, total: 3, stationId: original });
+        assert.deepEqual(config.getStationRecency(), picks, 'Preloads and natural handoffs leave direct plays alone');
         await run('delete window.agingAudio; delete window.refreshedAudio');
 
         // End the session and discard the in-memory list. A new token and title
         // for the same recording should still match the local IndexedDB entry.
         await run('window.api.auth.logout()');
         await waitFor(() => run('!AppState.isLoggedIn && !archive'), 'History closed on sign-out');
+        // Simulate Pandora reporting the other mix member as most recent.
+        const shuffled = fixtureStations.find(s => s.stationId === beforeMix[1]);
+        shuffled.lastPlayed = new Date(Date.now() + 60000).toISOString();
         assert.equal((await run("window.api.auth.login('fixture@example.invalid', 'fixture-password')")).success, true);
+        await waitFor(() => run('AppState.stations.length >= 2'), 'refreshed stations after Shuffle');
+        assert.deepEqual(await homeIds(), beforeMix, 'Newer Pandora dates cannot promote a shuffled station');
+        delete shuffled.lastPlayed;
         stressTracks = [{ ...sample(701, 0, 'returning'), songTitle: 'Renamed song' }, sample(705, 0, 'fresh')];
         await run('window.api.content.playShuffle()');
         await waitFor(() => run("AppState.playerState.trackToken === 'fresh'"), 'saved play avoided after signing back in');
@@ -2679,11 +2690,18 @@ x11.XCloseDisplay(display)
     await waitFor(() => run("!document.querySelector('audio').paused && document.querySelector('audio').currentTime >= 12"), 'catalog resume keeps position');
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'single recording stops at its end');
+    const sourcesBeforeBrowse = calls.filter(c => c.path === '/api/v1/playback/source').length;
     await run("document.querySelector('#search-albums .card').click()");
+    await waitFor(() => run("document.querySelectorAll('#album-tracks .album-row').length === 2 && !document.getElementById('album-play').disabled"), 'browse the album');
+    assert.equal(calls.filter(c => c.path === '/api/v1/playback/source').length, sourcesBeforeBrowse);
+    assert.equal(await run("document.querySelector('audio').ended"), true);
+    await run("document.getElementById('album-play').click()");
     await waitFor(() => run("AppState.playerState.track === 'Song (studio)' && document.querySelector('audio').currentTime > 0.1"), 'first album track');
+    assert.equal(await run("document.querySelector('#album-tracks .is-current')?.dataset.index"), '0');
     assert.ok(await backControlIs('Replay current song'), 'First track starts with Replay');
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("AppState.playerState.track === 'Song (live)' && document.querySelector('audio').currentTime > 0.1"), 'album naturally advances to the second recording');
+    assert.equal(await run("document.querySelector('#album-tracks .is-current')?.dataset.index"), '1');
     assert.ok(await backControlIs('Previous track'), 'Second track starts with Previous');
     await run("document.querySelector('audio').currentTime = 9");
     await waitFor(() => backControlIs('Replay current song'), 'album switches to Replay during playback');
@@ -2699,6 +2717,14 @@ x11.XCloseDisplay(display)
     assert.ok(await backControlIs('Previous track'));
     await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
     await waitFor(() => run("!AppState.playerState.isPlaying && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'replayed recording finishes');
+    await run("document.querySelectorAll('#album-tracks .album-track')[1].click()");
+    await waitFor(() => run("AppState.playerState.albumIndex === 1 && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1"), 'start at the last track');
+    await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    await waitFor(() => run("AppState.playerState.albumIndex === 0 && !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0.1"), 'natural end wraps to the first track');
+    await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    await waitFor(() => run("AppState.playerState.trackEnded && !AppState.playerState.stationLoading && document.querySelector('audio').ended"), 'rotated order finishes once');
+    await run("document.getElementById('album-back').click()");
+    await waitFor(() => run("!!document.querySelector('#search-songs .queue-add')"), 'back to the artist');
     // Queue from an idle player, then add another song during playback.
     await run("document.querySelector('#search-songs .queue-add').click()");
     await waitFor(() => run("AppState.playerState.queue?.[0]?.id === 'TR:101'"), 'studio version queued');

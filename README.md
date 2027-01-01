@@ -52,6 +52,8 @@ With **New Home** enabled, **Your Library** shows pinned stations just below **S
 
 On New Home, **Jump back in** shows up to eight of your newest pins (six in smaller windows). It skips the featured station and fills any open spots with recent stations.
 
+Both layouts remember the stations you choose in Panedora for each account. On first use, your saved choices come first and Pandora’s recent stations fill the remaining spots. After that, only choosing a station or starting radio yourself moves it to the front. Custom Shuffle, automatic returns after an album, and newer play dates from Pandora leave the order alone, even after a restart.
+
 To switch layouts, open **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes.
 
 ## Listening features
@@ -92,7 +94,11 @@ With Plus or Premium, you can also replay eligible songs and rate them in **Rece
 
 With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
 
-On eligible album tracks after the first, **Previous track** switches to **Replay** after 10 seconds. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first track, **Replay** restarts the song.
+Open an album from Search or an artist page to see its tracks without interrupting playback. **Play album** starts at the beginning. Select a track to start there and wrap around once. For example, starting at track 5 of 10 plays tracks 5–10, then 1–4. **Shuffle** plays the available album tracks once in random order. The list stays in album order and highlights the current track.
+
+**Repeat album** beside **Shuffle** loops that same order, starting with the song you chose or the first song in the shuffled order. Repeat starts off for each new album. Turn it off to finish the current pass and use your **After on-demand playback** setting.
+
+After the first song in the playback order, **Previous track** switches to **Replay** after 10 seconds on eligible tracks. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first song, **Replay** restarts the song.
 
 Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album, the next album track plays after the queue finishes. Quitting or signing out clears the queue.
 

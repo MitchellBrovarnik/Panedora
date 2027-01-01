@@ -66,7 +66,7 @@
     const modes = () => ({ status: 'ready', available: true, currentModeId: modeId, modes: [
         { id: 0, name: 'My Station', available: true }, { id: 2, name: 'Discovery', available: true }, { id: 3, name: 'Deep Cuts', available: true }
     ] });
-    // Each entry points at a real Recent row. A skip is the only way to add one.
+    // Each station skip points at a Recent row. Albums follow their own order.
     // Keep the next station and song cursor independent of replayed radio tracks.
     let skipped = [];
     let radioReplay = null;
@@ -75,11 +75,11 @@
         radioReplay = null;
     }
     function previousTarget() {
+        if (catalog) return catalog.tracks[catalog.tracks.indexOf(currentSong()) - 1];
         const row = skipped.at(-1);
         if (!row || !history.includes(row) || row.trackToken === currentSong().id) return null;
         const target = songs.find(song => song.id === row.trackToken);
         if (!target) return null;
-        if (catalog) return catalog[catalog.indexOf(currentSong()) - 1] === target ? target : null;
         if (playingMix && !playingMix.order.includes(stations[target.stationIndex].id)) return null;
         return target;
     }
@@ -89,7 +89,7 @@
         if (!song) {
             seekToFraction(0);
         } else {
-            skipped.pop();
+            if (!catalog) skipped.pop();
             rememberSong();
             if (catalog) songIndex = song.songIndex;
             else radioReplay = song;
@@ -98,6 +98,7 @@
         return { success: true };
     }
     const currentSong = () => radioReplay || songs.find(song => song.stationIndex === stationIndex && song.songIndex === songIndex);
+    const catalogCanSkip = () => !!catalog && (replayingRecent || catalog.repeat || currentSong() !== catalog.tracks.at(-1));
     function syncSampleProgress() {
         const { time, duration } = AppState.playerState;
         DOM.progressBar.setAttribute('aria-valuenow', String(Math.round(time / duration * 100)));
@@ -109,7 +110,7 @@
         const song = currentSong();
         // Match desktop history: chronological data, reversed by the shared UI.
         history.push({ trackToken: song.id, catalogId: song.id, replay: 'catalog', duration: song.duration, songTitle: song.title, artistName: song.artist,
-            coverArt: song.image, feedback: ratings.get(song.id) === 'thumbUp' ? 'liked' : ratings.get(song.id) === 'thumbDown' ? 'disliked' : null });
+            coverArt: catalog?.album?.image || song.image, feedback: ratings.get(song.id) === 'thumbUp' ? 'liked' : ratings.get(song.id) === 'thumbDown' ? 'disliked' : null });
         history = history.slice(-8);
         skipped = skipped.filter(row => history.includes(row));
     }
@@ -126,19 +127,24 @@
     function publishSong(time = 0) {
         const song = currentSong(), station = stations[stationIndex];
         const shuffling = !!playingMix;
-        const coverId = covers.indexOf(song.image);
-        updatePlayerUI({ track: song.title, artist: song.artist, album: song.album, coverArt: song.image, coverArtSources: [],
+        const album = catalog?.album;
+        const coverArt = album?.image || song.image;
+        const coverId = covers.indexOf(coverArt);
+        updatePlayerUI({ track: song.title, artist: song.artist, album: song.album, coverArt, coverArtSources: [],
             coverId, coverPalette: palettes[coverId], stationCanPrevious: !catalog && !!previousTarget(),
-            albumPlayback: !!catalog && catalog.length > 1, catalogCanPrevious: !!catalog && !!previousTarget(),
+            albumPlayback: !!album, albumId: album?.id ?? null, albumIndex: album ? song.songIndex : null,
+            repeatAlbumId: album?.id ?? null, albumRepeat: !!catalog?.repeat,
+            albumShuffle: !!catalog?.shuffle, catalogCanPrevious: !!catalog && !!previousTarget(),
+            onDemandSource: album ? 'album' : catalog ? 'song' : null, trackEnded: false,
             trackToken: song.id, playbackGeneration: ++generation, onDemand: !!catalog,
-            catalogCanSeek: !!catalog, catalogCanSkip: !!catalog && (replayingRecent || song !== catalog.at(-1)),
+            catalogCanSeek: !!catalog, catalogCanSkip: catalogCanSkip(),
             stationId: catalog ? null : shuffling ? 'demo-shuffle' : station.id,
             stationName: catalog ? null : shuffling ? 'Shuffle Stations' : station.name,
             stationModes: catalog || shuffling ? { status: 'ready', available: false, modes: [] } : modes(),
             isShuffle: shuffling, shuffleMix: shuffleMixState(), stationLoading: false, streamBlocked: false,
             isPlaying: playing, feedback: ratings.get(song.id) || null, history: [...history],
             time, duration: song.duration, volume, upcomingArtwork: [], audioURL: null });
-        void refreshArtworkTheme(song.image);
+        void refreshArtworkTheme(coverArt);
         if (isLyricsMode) void toggleLyricsLogic();
         syncSampleProgress();
         updateMotion();
@@ -151,14 +157,29 @@
         stationIndex = song.stationIndex; songIndex = song.songIndex; playing = true;
         publishSong();
     }
-    function pause() {
+    async function playAlbum({ albumId, startIndex = 0, shuffle = false, trackId, repeat = false }) {
+        const album = albums.find(item => item.id === albumId);
+        const tracks = album && albumSongs(album.stationIndex);
+        if (!Number.isInteger(startIndex) || !tracks?.[startIndex] || typeof shuffle !== 'boolean' || typeof repeat !== 'boolean' ||
+            (trackId !== undefined && trackId !== tracks[startIndex].id)) return { error: 'Sample track not found' };
+        if (shuffle) {
+            for (let i = tracks.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+            }
+        } else tracks.push(...tracks.splice(0, startIndex));
+        selectSong(tracks[0], { album, tracks, shuffle, repeat });
+        return { success: true };
+    }
+    function pause(trackEnded = false) {
         playing = false;
-        updatePlayerUI({ isPlaying: false });
+        updatePlayerUI({ isPlaying: false, trackEnded });
         updateMotion();
     }
     async function togglePlay() {
         if (playing) return pause();
         if (playingMix && !playingMix.order.length) return;
+        if (catalog?.album && AppState.playerState.trackEnded) return selectSong(catalog.tracks[0], catalog);
         if (AppState.playerState.time >= currentSong().duration) seekToFraction(0);
         playing = true;
         updatePlayerUI({ isPlaying: true });
@@ -184,10 +205,10 @@
             replayingRecent = false;
         }
         if (catalog) {
-            const song = catalog[catalog.indexOf(departed) + 1];
+            const song = catalog.tracks[catalog.tracks.indexOf(departed) + 1] || (catalog.repeat && catalog.tracks[0]);
             if (!song) {
                 seekToFraction(1);
-                pause();
+                pause(true);
                 return { success: true };
             }
             rememberSong();
@@ -203,7 +224,7 @@
             // The tiny three-song sample rotation can otherwise repeat the replay.
             if (departed === currentSong()) advanceStation();
         }
-        if (manual && !leavingRecent) skipped.push(history.at(-1));
+        if (manual && !catalog && !leavingRecent) skipped.push(history.at(-1));
         else skipped = [];
         publishSong();
         return { success: true };
@@ -218,6 +239,7 @@
         const q = String(query).trim().toLowerCase();
         if (AppState.currentPage !== 'search') return Promise.resolve();
         AppState.catalogArtist = null;
+        AppState.catalogAlbum = null;
         AppState.searchResults = {
             onDemand: true,
             songs: songs.filter(s => !q || [s.title, s.artist, s.album].some(t => t.toLowerCase().includes(q))),
@@ -239,16 +261,28 @@
                 if (!artist) return { error: 'Sample artist not found' };
                 return { onDemand: true, songs: albumSongs(artist.stationIndex), albums: [albums[artist.stationIndex]] };
             },
+            album: async id => {
+                const album = albums.find(item => item.id === id);
+                if (!album) return { error: 'Sample album not found' };
+                const tracks = albumSongs(album.stationIndex).map(song => ({ ...song, image: album.image, playable: true }));
+                return { ...album, year: 2026, tracks };
+            },
+            playAlbum,
+            repeatAlbum: async (albumId, enabled) => {
+                if (!catalog?.album || catalog.album.id !== albumId || typeof enabled !== 'boolean') return false;
+                catalog.repeat = enabled;
+                updatePlayerUI({ albumRepeat: enabled, catalogCanSkip: catalogCanSkip() });
+                return true;
+            },
             playItem: async item => {
                 const song = songs.find(s => s.id === item.trackToken || s.id === item.id);
                 if (song && item.type !== 'song-radio') {
                     // Recent rows send just a catalog ID. Search rows include a track token.
                     const recent = item.type === 'catalog-track' && !item.trackToken;
                     if (recent && !rateLimitOk('prev')) return { success: false };
-                    selectSong(song, [song], recent);
+                    selectSong(song, { tracks: [song] }, recent);
                 } else if (item.type === 'album') {
-                    const tracks = albumSongs(item.stationIndex);
-                    selectSong(tracks[0], tracks);
+                    return playAlbum({ albumId: item.id || albums[item.stationIndex]?.id });
                 } else {
                     const index = item.stationIndex ?? stations.findIndex(s => s.id === item.id || s.id === item.stationId);
                     if (!stations[index]) return { error: 'Sample station not found' };
@@ -397,7 +431,7 @@
     };
     function syncCover() {
         const { coverArt, isShuffle } = AppState.playerState;
-        const image = document.querySelector('.radio-cover img');
+        const image = document.querySelector('#radio-home .radio-cover img');
         if (image && coverArt && !isShuffle && image.src !== coverArt) image.src = coverArt;
     }
     const emptyHistory = historyEmptyHtml;
@@ -470,7 +504,7 @@
     };
     seekToFraction = fraction => {
         const { duration } = currentSong();
-        updatePlayerUI({ time: Math.max(0, Math.min(1, fraction)) * duration, duration });
+        updatePlayerUI({ time: Math.max(0, Math.min(1, fraction)) * duration, duration, trackEnded: false });
         syncSampleProgress();
         return true;
     };
@@ -514,12 +548,13 @@
         ratings.clear(); history = []; stationIndex = 0; songIndex = 0; modeId = 0; playing = true; volume = 65;
         document.getElementById('mix-editor')?.remove();
         mixRequest++;
-        savedMix = defaultMix(); playingMix = null; catalog = null; AppState.catalogArtist = null; AppState.searchQuery = '';
+        savedMix = defaultMix(); playingMix = null; catalog = null;
+        AppState.catalogArtist = null; AppState.catalogAlbum = null; AppState.searchQuery = '';
         motion = !reducedMotion.matches; AppState.stations = stations.map(s => ({ ...s })); AppState.libraryFilter = ''; AppState.searchResults = null; DOM.searchInput.value = '';
         applyTheme('adaptivePlus'); applyColorblindMode('none'); applyBgEffect('waves'); applyLyricsStyle('glow'); applyEffectSpeed(1); applyVolume(volume);
         renderStationsList(); renderPage('home'); publishSong(startTime);
     }
-    AppState.isLoggedIn = true; AppState.isLoading = false;
+    AppState.isLoggedIn = true; AppState.premium = true; AppState.isLoading = false;
     initEventListeners();
     DOM.searchInput.addEventListener('input', () => {
         if (!DOM.searchInput.value.trim()) search('');

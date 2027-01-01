@@ -60,6 +60,21 @@ test('weighted checkpoints reject extra draws and validate the full next round b
     assert.deepEqual(reduced.completed, ['a', 'b']);
 });
 
+test('a saved preview must match the weights of awake stations and exclude snoozed ones', () => {
+    const ids = ['a', 'b', 'c'];
+    const weights = { a: 2, c: 3 };
+    const awake = new Set(['a', 'b']);
+    const next = ['a', 'b', 'a'];
+    const round = { name: 'Trip', completed: ['a', 'a'], remaining: ['b', 'c', 'c', 'c'], recent: ['a'] };
+    const save = turns => reconcileRound({ ...round, next: turns }, ids, weights, weights, awake);
+    assert.deepEqual(save(next), { ...round, next });
+    assert.deepEqual(reconcileRound(save(next), [...awake], weights).next, next);
+    assert.equal(reconcileRound(save(next), ids, weights).next, undefined, 'waking c invalidates the preview');
+    for (const invalid of [['b', 'a'], ['a', 'b', 'b'], ['a', 'c', 'a'], [...next, 'c', 'c', 'c']]) {
+        assert.deepEqual(save(invalid), round);
+    }
+});
+
 test('Smart Shuffle is opt-in and keeps only recognized boolean flags', () => {
     for (const value of [true, 'yes', null, [], { preload: 1 }, { unknown: true }]) assert.equal(validOptions(value), false);
     assert.deepEqual(options(undefined), {});
