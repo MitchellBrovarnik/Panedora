@@ -38,6 +38,38 @@ function catalogRows(ids, annotations) {
     return results;
 }
 
+const artistKey = name => typeof name === 'string' ? name.trim().normalize().replace(/\s+/g, ' ').toLowerCase() : '';
+const artistId = id => typeof id === 'string' && /^AR:\d{1,20}$/.test(id);
+
+// Only follow IDs attached to this recording. A response can also contain
+// annotations for an album artist, other tracks, or unrelated search hits.
+function artistCredits(sources, annotations = {}) {
+    const credits = new Map();
+    function add(id, entry) {
+        if (!artistId(id)) return;
+        const details = annotations?.[id];
+        const valid = !details?.pandoraId || details.pandoraId === id;
+        const name = [valid && details?.name, entry?.name, entry?.artistName, credits.get(id)?.name]
+            .find(value => artistKey(value));
+        const image = (valid && catalogArtwork(details)) || catalogArtwork(entry) ||
+            catalogArtwork({ artUrl: entry?.image }) || credits.get(id)?.image;
+        credits.set(id, { id, type: 'artist', name: name?.trim(), image });
+    }
+    for (const source of sources) {
+        if (!source) continue;
+        add(source.artistPandoraId);
+        add(source.artistId);
+        for (const references of [source.artists, source.artistIds, source.artistPandoraIds, source.featuredArtists]) {
+            if (!Array.isArray(references)) continue;
+            for (const ref of references) {
+                if (typeof ref === 'string') add(ref);
+                else add([ref?.pandoraId, ref?.artistId, ref?.artistPandoraId, ref?.id].find(artistId), ref);
+            }
+        }
+    }
+    return [...credits.values()];
+}
+
 function streamViolation(item) {
     return item?.type === 'SimStreamViolation' || item?.type === 'SimStreamViolationItem';
 }
@@ -81,6 +113,7 @@ function readTrack(reply, selection, position) {
     const art = catalogArtwork(item) || catalogArtwork(metadata);
     return { catalogId: id, sourceIndex: item.index, songTitle: item.songName || metadata.name,
         albumTitle: item.albumName || metadata.albumName, artistName: item.artistName || metadata.artistName,
+        artists: artistCredits([item, !metadata.pandoraId || metadata.pandoraId === id ? metadata : null], reply.annotations),
         trackLength: item.duration || metadata.duration || 0, albumArt: art ? [{ url: art }] : [],
         trackToken: item.trackToken, audioURL: url.href, interactions: Array.isArray(item.interactions) ? item.interactions : [] };
 }
@@ -111,10 +144,52 @@ class PandoraCatalog {
         }
     }
 
-    async search(query) {
+    async search(query, isCurrent) {
         const reply = await this.request('/v3/sod/search', { query, types: ['TR', 'AL', 'AR', 'SF'], listener: null,
-            start: 0, count: 50, annotate: true, annotationRecipe: 'CLASS_OF_2019', searchTime: null });
+            start: 0, count: 50, annotate: true, annotationRecipe: 'CLASS_OF_2019', searchTime: null }, isCurrent);
         return catalogRows(reply.results, reply.annotations);
+    }
+
+    async findArtists(query, isCurrent) {
+        const { artists } = await this.search(query, isCurrent);
+        const matches = new Map();
+        for (const { id, name, image } of artists) {
+            if (artistId(id) && artistKey(name)) matches.set(id, { id, name: name.trim(), image, type: 'artist' });
+        }
+        return [...matches.values()];
+    }
+
+    async playingArtists(track, recordingId, isCurrent) {
+        const query = track.artistName.trim();
+        const key = artistKey(query);
+        let credits = artistCredits([track]);
+        // A primary ID next to a combined display name doesn't prove it
+        // belongs to the whole credit. Never split a band's name on "&".
+        const compound = /[&,;+/]|\b(?:feat(?:uring)?|ft|with|and|vs|x)\b/i.test(query);
+        if (recordingId && (!credits.length || (compound && credits.length === 1 && artistKey(credits[0].name) !== key))) {
+            const annotations = await this.annotate([recordingId], isCurrent);
+            const song = annotations[recordingId];
+            if (!song?.pandoraId || song.pandoraId === recordingId) {
+                credits = artistCredits([track, song], annotations);
+            }
+        }
+        if (!compound && credits.length === 1 && !credits[0].name) credits[0].name = query;
+        const missing = credits.filter(credit => !credit.name).map(credit => credit.id);
+        if (missing.length) {
+            const annotations = await this.annotate(missing, isCurrent);
+            credits = artistCredits([{ artists: credits }], annotations);
+        }
+        const known = credits.filter(credit => credit.name);
+        if (known.length === credits.length && (known.length > 1 || artistKey(known[0]?.name) === key)) {
+            return { artists: known };
+        }
+        const matches = await this.findArtists(query, isCurrent);
+        const exact = matches.filter(artist => artistKey(artist.name) === key);
+        if (exact.length === 1 && (!credits.length || (credits.length === 1 && credits[0].id === exact[0].id))) {
+            return { artists: exact };
+        }
+        const ids = new Set(known.map(credit => credit.id));
+        return { artists: [], query, matches: [...known, ...matches.filter(artist => !ids.has(artist.id))] };
     }
 
     async artist(id) {

@@ -372,6 +372,12 @@ let libraryOrigin = null;
 function rememberPage() {
     const page = AppState.currentPage;
     const origin = { page, top: document.getElementById('main-scroll')?.scrollTop || 0 };
+    if (page === 'artist') origin.browser = DOM.pageContent.firstElementChild;
+    if (page === 'nowplaying') {
+        origin.previous = playerOrigin;
+        origin.lyrics = isLyricsMode;
+        origin.recentTop = document.querySelector('.np-history .history-list')?.scrollTop;
+    }
     if (page === 'library') origin.restore = window.DesktopLibrary?.remember?.();
     if (page === 'settings') origin.query = document.getElementById('settings-search')?.value;
     if (page === 'history' && archive) {
@@ -391,6 +397,7 @@ function rememberPage() {
 }
 
 function renderPage(page, origin = null) {
+    cancelArtistLookup();
     if (!immersive) {
         // The sidebar returns to this session's last Library view. Fullscreen
         // has its own browser, and Home can explicitly request All stations.
@@ -399,6 +406,7 @@ function renderPage(page, origin = null) {
             libraryOrigin = null;
         }
         if (page !== 'nowplaying') playerOrigin = null;
+        else if (origin) playerOrigin = origin.previous;
         if (!origin && page !== AppState.currentPage) {
             const leavingLibrary = AppState.currentPage === 'library' && window.DesktopLibrary && AppState.isLoggedIn;
             if (leavingLibrary || page === 'nowplaying') {
@@ -450,6 +458,10 @@ function renderPage(page, origin = null) {
         case 'search':
             renderSearchPage();
             break;
+        case 'artist':
+            DOM.pageContent.replaceChildren(origin.browser);
+            window.DesktopLibrary?.refreshCollectionButtons?.();
+            break;
         case 'library':
             // Explicit navigation also returns from the artist catalog.
             // Background collection updates call renderLibraryPage directly.
@@ -458,6 +470,8 @@ function renderPage(page, origin = null) {
             break;
         case 'nowplaying':
             renderNowPlayingPage();
+            if (origin?.recentTop) document.querySelector('.np-history .history-list').scrollTop = origin.recentTop;
+            if (origin?.lyrics && !isLyricsMode) void toggleLyrics();
             break;
         case 'history':
             if (archive) showArchive(archive, DOM.pageContent);
@@ -686,10 +700,143 @@ function updateHomeGrids() {
     }
 }
 
-async function openCatalogArtist(artist, library) {
+// Resolve the displayed recording only on a click. A late response must
+// never navigate away from a new song, page or account.
+let artistLookup = null;
+
+function cancelArtistLookup() {
+    artistLookup?.button.removeAttribute('aria-busy');
+    artistLookup = null;
+}
+
+function bindPlayingArtist(button) {
+    if (!button) return;
+    const { trackToken, artist } = AppState.playerState;
+    const browse = !!(AppState.isLoggedIn && AppState.premium && trackToken && typeof artist === 'string' && artist.trim() &&
+        window.api.content?.playingArtists && !document.body.classList.contains('mini-mode'));
+    const footer = button === DOM.nowPlayingArtist;
+    button.classList.toggle('artist-link', browse);
+    button.disabled = !browse && !footer;
+    button.title = browse ? 'Browse ' + artist : footer ? 'Now Playing' : '';
+    button.onclick = browse ? () => browsePlayingArtist(button) : footer ? () => renderPage('nowplaying') : null;
+}
+
+async function browsePlayingArtist(button) {
+    if (artistLookup) return;
+    const request = artistLookup = { button };
+    button.setAttribute('aria-busy', 'true');
+    const { trackToken, artist } = AppState.playerState;
+    let result;
+    try {
+        result = await window.api.content.playingArtists(trackToken);
+    } catch {
+        // Keep the current page usable after a failed lookup.
+    }
+    if (artistLookup !== request) return;
+    cancelArtistLookup();
+    if (!button.isConnected || !AppState.premium || AppState.playerState.trackToken !== trackToken) return;
+    if (!result || result.error) return showErrorToast('Could not look up this artist on Pandora. Try again.');
+    if (!result.artists.length && !result.query) return;
+    // Reopening the same artist shouldn't add an identical Back step.
+    if (result.artists.length === 1 &&
+        document.getElementById('playing-artists')?.dataset.openArtist === result.artists[0].id) return;
+
+    const previous = rememberPage();
+    const panel = immersive?.browsing;
+    if (!immersive && previous.page === 'library') libraryOrigin = previous;
+    const browser = document.createElement('div');
+    browser.id = 'playing-artists';
+    const container = document.createElement('div');
+    browser.append(container);
+    const focusId = button.id;
+    const back = () => {
+        if (!browser.isConnected) return;
+        if (immersive) showImmersiveLayout(panel);
+        else renderPage(previous.page, previous);
+        document.getElementById(focusId)?.focus({ preventScroll: true });
+    };
+    const select = chosen => {
+        if (!browser.isConnected) return;
+        browser.dataset.openArtist = chosen.id;
+        document.getElementById('main-scroll').scrollTop = 0;
+        void openCatalogArtist(chosen, { container, back, backLabel: 'Back' });
+        container.querySelector('#catalog-back').focus({ preventScroll: true });
+    };
+    if (immersive) showImmersiveLayout('artist', { browser });
+    else renderPage('artist', { browser });
+    if (result.artists.length === 1) select(result.artists[0]);
+    else showArtistChoices(container, result, artist, select, back);
+}
+
+function showArtistChoices(container, result, credit, select, back) {
+    // Search here is local to this chooser. Preserve the query and results
+    // in the main Search tab even if the credit names several performers.
+    const known = result.artists.length > 0;
+    container.innerHTML = `<div class="fade-in">
+        <button type="button" class="back-btn" id="catalog-back">← Back</button>
+        <h2 class="section-title">${known ? 'Choose an artist' : 'Find an artist'}</h2>
+        <p class="artist-credit"></p>
+        <form class="artist-lookup">
+            <input class="search-input" type="search" aria-label="Artist name" placeholder="Search for an artist" required maxlength="512">
+            <button class="catalog-radio" type="submit">Search</button>
+        </form>
+        <div class="artist-choices" aria-live="polite"></div>
+    </div>`;
+    const goBack = container.querySelector('#catalog-back');
+    goBack.onclick = back;
+    container.querySelector('.artist-credit').textContent = credit;
+    const form = container.querySelector('form');
+    const input = form.querySelector('input');
+    input.value = result.query || '';
+    const list = container.querySelector('.artist-choices');
+    function display(artists) {
+        list.replaceChildren();
+        if (!artists.length) list.textContent = 'No matching artists. Try a different name.';
+        for (const item of artists) {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.dataset.artistId = item.id;
+            row.onclick = () => select(item);
+            const name = document.createElement('span');
+            name.textContent = item.name;
+            if (item.image) {
+                const photo = document.createElement('img');
+                photo.src = item.image;
+                photo.alt = '';
+                photo.loading = 'lazy';
+                row.append(photo);
+            } else {
+                const initial = document.createElement('span');
+                initial.className = 'artist-initial';
+                initial.setAttribute('aria-hidden', 'true');
+                initial.textContent = Array.from(item.name)[0];
+                row.append(initial);
+            }
+            row.append(name);
+            list.append(row);
+        }
+    }
+    form.hidden = known;
+    display(known ? result.artists : result.matches || []);
+    let search = 0;
+    form.onsubmit = async event => {
+        event.preventDefault();
+        const query = input.value.trim();
+        if (!query) return;
+        const revision = ++search;
+        list.textContent = 'Looking up artists…';
+        const reply = await window.api.content.findArtists(query).catch(() => null);
+        if (revision !== search) return;
+        if (reply && !reply.error) display(reply.artists);
+        else list.textContent = 'Could not load artists. Try again.';
+    };
+    (known ? goBack : input).focus({ preventScroll: true });
+}
+
+async function openCatalogArtist(artist, host) {
     const view = { artist, results: null };
-    if (!library) AppState.catalogArtist = view;
-    renderCatalogResults(view, library);
+    if (!host) AppState.catalogArtist = view;
+    renderCatalogResults(view, host);
     try {
         const result = await window.api.content.artist(artist.id);
         if (result.error) throw new Error(result.error);
@@ -697,10 +844,10 @@ async function openCatalogArtist(artist, library) {
     } catch (error) {
         view.error = error.message || 'Could not load this artist.';
     }
-    // The Library may be parked in a fragment while Now Playing is open.
-    // Back removes the container completely, invalidating a late reply.
-    if (library ? library.container.parentNode : AppState.catalogArtist === view && AppState.currentPage === 'search') {
-        renderCatalogResults(view, library);
+    // A Library or playback artist can be detached while Now Playing is open.
+    // Update only its own container, never the page that replaced it.
+    if (host ? host.container.parentNode : AppState.catalogArtist === view && AppState.currentPage === 'search') {
+        renderCatalogResults(view, host);
     }
 }
 
@@ -716,13 +863,14 @@ function renderSearchPage() {
     renderCatalogResults(view);
 }
 
-function renderCatalogResults(view, library) {
-    const container = library?.container || DOM.pageContent;
+function renderCatalogResults(view, host) {
+    const container = host?.container || DOM.pageContent;
+    const refocusBack = container.querySelector('#catalog-back') === document.activeElement;
     const results = view ? view.results : AppState.searchResults;
     const { songs = [], albums = [], artists = [], stations = [], onDemand } = results || {};
     let html = '';
     if (view) {
-        html += `<button class="back-btn" id="catalog-back">← ${library ? 'Artists' : 'Search results'}</button>
+        html += `<button class="back-btn" id="catalog-back">← ${host ? host.backLabel || 'Artists' : 'Search results'}</button>
             <div class="catalog-artist-heading"><h2>${escapeHtml(view.artist.name)}</h2>
             <button class="catalog-radio" id="artist-radio">Start artist radio</button></div>`;
     }
@@ -748,8 +896,9 @@ function renderCatalogResults(view, library) {
         else html += createEmptyState('No results found', `No results for "${AppState.searchQuery}"`);
     }
     container.innerHTML = `<div class="fade-in">${html}</div>`;
+    if (refocusBack) container.querySelector('#catalog-back')?.focus({ preventScroll: true });
     container.querySelector('#catalog-back')?.addEventListener('click', () => {
-        if (library) return library.back();
+        if (host) return host.back();
         AppState.catalogArtist = null;
         renderSearchPage();
     });
@@ -765,7 +914,7 @@ function renderCatalogResults(view, library) {
             const item = items[index];
             // Albums inside a Library artist use the same action as the
             // Library album shelf, independent of Search navigation.
-            const select = library && item.type === 'album' ? library.openAlbum : activate;
+            const select = host && item.type === 'album' ? host.openAlbum || play : activate;
             row.addEventListener('click', event => {
                 // A click on the icon inside a disabled button can bubble
                 // to the row in Chromium while a collection edit is pending.
@@ -3051,18 +3200,18 @@ function returnAfterSelection(request) {
     return request;
 }
 
-function showImmersiveLayout(panel = '') {
+function showImmersiveLayout(panel = '', origin = null) {
     const view = immersive;
     if (!view) return;
     view.browsing = panel;
-    view.panelToken = ['library', 'search'].includes(panel) ? {} : null;
+    view.panelToken = ['library', 'search', 'artist'].includes(panel) ? {} : null;
     document.body.dataset.panel = panel;
     for (const button of view.bar.querySelectorAll("[data-open]")) {
         button.dataset.label ||= button.textContent;
         button.textContent = panel === button.dataset.open ? "Back to player" : button.dataset.label;
     }
-    const page = ['search', 'library'].includes(panel) ? panel : 'nowplaying';
-    if (AppState.currentPage !== page) renderPage(page);
+    const page = view.panelToken ? panel : 'nowplaying';
+    if (AppState.currentPage !== page) renderPage(page, origin);
     else updateFooterThumbVisibility();
     const lyrics = !panel && view.layout.value === 'studio';
     if (lyrics !== isLyricsMode) void toggleLyrics();
@@ -3151,6 +3300,10 @@ document.addEventListener('keydown', event => {
         event.preventDefault();
         if (immersive) closeImmersive();
         else void enterImmersive();
+    } else if (event.key === 'Escape' && AppState.currentPage === 'artist' && !event.defaultPrevented &&
+        !document.body.classList.contains('mini-mode')) {
+        event.preventDefault();
+        document.querySelector('#playing-artists #catalog-back')?.click();
     } else if (event.key === 'Escape' && immersive) {
         if (immersive.browsing) showImmersiveLayout();
         else closeImmersive();
@@ -3193,7 +3346,7 @@ function renderNowPlayingPage() {
                 <div class="np-track-info">
                     <p class="np-source" id="np-source" hidden></p>
                     <h2 class="np-track" id="np-large-title">${escapeHtml(track || 'Not Playing')}</h2>
-                    <p class="np-artist" id="np-large-artist">${escapeHtml(artist || 'Select a station')}</p>
+                    <button type="button" class="np-artist" id="np-large-artist">${escapeHtml(artist || 'Select a station')}</button>
                     <p class="np-album" id="np-large-album">${escapeHtml(album || '')}</p>
                 </div>
 
@@ -3228,6 +3381,7 @@ function renderNowPlayingPage() {
     renderPlayerArtwork();
     updateHistoryList(DOM.pageContent.querySelector('.np-history .history-list'), getPastSongs(AppState.playerState.history));
     document.getElementById('enter-immersive')?.addEventListener('click', enterImmersive);
+    bindPlayingArtist(document.getElementById('np-large-artist'));
     document.getElementById('np-archive')?.addEventListener('click', () => renderPage('history'));
     document.getElementById('np-back-btn')?.addEventListener('click', () => {
         renderPage(playerOrigin?.page || 'home', playerOrigin);
@@ -3908,6 +4062,8 @@ function updatePlayerUI(state) {
     // from the previous entry must not seek the replacement audio.
     if (changedTrack || state.reloadAudio) activeProgressScrub?.cancel();
     if (changedTrack) {
+        cancelArtistLookup();
+        AppState.playerState.artist = null;
         AppState.playerState.coverArt = null;
         AppState.playerState.coverArtSources = [];
         AppState.playerState.catalogId = null;
@@ -3939,13 +4095,15 @@ function updatePlayerUI(state) {
     if (state.track) {
         DOM.nowPlayingTitle.textContent = state.track;
     }
-    if (state.artist) {
-        DOM.nowPlayingArtist.textContent = state.artist;
-    }
     const largeTitle = document.getElementById('np-large-title');
     if (largeTitle && state.track) largeTitle.textContent = state.track;
-    const largeArtist = document.getElementById('np-large-artist');
-    if (largeArtist && state.artist) largeArtist.textContent = state.artist;
+    if (changedTrack || state.artist !== undefined) {
+        const largeArtist = document.getElementById('np-large-artist');
+        DOM.nowPlayingArtist.textContent = state.artist || '--';
+        if (largeArtist) largeArtist.textContent = state.artist || 'Select a station';
+        bindPlayingArtist(DOM.nowPlayingArtist);
+        bindPlayingArtist(largeArtist);
+    }
     const largeAlbum = document.getElementById('np-large-album');
     if (largeAlbum && state.album) largeAlbum.textContent = state.album;
     renderPlayerArtwork();
@@ -4512,6 +4670,7 @@ function initEventListeners() {
 
     // Search input
     DOM.searchInput.addEventListener('input', (e) => {
+        cancelArtistLookup();
         AppState.catalogArtist = null;
         AppState.searchQuery = e.target.value.trim();
         AppState.searchResults = null;
@@ -4567,10 +4726,7 @@ function initEventListeners() {
         DOM.nowPlayingTitle.addEventListener('click', () => renderPage('nowplaying'));
         DOM.nowPlayingTitle.style.cursor = 'pointer';
     }
-    if (DOM.nowPlayingArtist) {
-        DOM.nowPlayingArtist.addEventListener('click', () => renderPage('nowplaying'));
-        DOM.nowPlayingArtist.style.cursor = 'pointer';
-    }
+    bindPlayingArtist(DOM.nowPlayingArtist);
 
     syncReplayControl();
     DOM.prevBtn.addEventListener('click', replayOrPrevious);
@@ -5460,7 +5616,10 @@ function initAPIListeners() {
             AppState.searchQuery = DOM.searchInput.value = '';
             // Clear physical UI text and artwork
             if (DOM.nowPlayingTitle) DOM.nowPlayingTitle.textContent = 'Not Playing';
-            if (DOM.nowPlayingArtist) DOM.nowPlayingArtist.textContent = '--';
+            if (DOM.nowPlayingArtist) {
+                DOM.nowPlayingArtist.textContent = '--';
+                bindPlayingArtist(DOM.nowPlayingArtist);
+            }
             if (DOM.nowPlayingArt) DOM.nowPlayingArt.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='56' height='56'%3E%3Crect fill='%23282828' width='56' height='56'/%3E%3C/svg%3E";
             activeProgressScrub?.cancel();
             if (DOM.progressFill) DOM.progressFill.style.width = '0%';
@@ -5485,7 +5644,10 @@ function initAPIListeners() {
 
     // Mini player mode toggle
     window.api.onMiniMode((data) => {
+        cancelArtistLookup();
         document.body.classList.toggle('mini-mode', data.isMini);
+        bindPlayingArtist(DOM.nowPlayingArtist);
+        bindPlayingArtist(document.getElementById('np-large-artist'));
         const classic = data.isMini === true && data.legacy === true;
         document.body.classList.toggle('classic-mini', classic);
         if (!classic) setClassicHistory(false);

@@ -20,6 +20,17 @@ async function until(check, description) {
     }
 }
 
+// Keep the real player running without a network stream or audible audio.
+function silence() {
+    const pcm = Buffer.alloc(8000 * 2 * 30);
+    const wav = Buffer.alloc(44);
+    wav.write('RIFF'); wav.writeUInt32LE(pcm.length + 36, 4); wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(pcm.length, 40);
+    return new Response(Buffer.concat([wav, pcm]), { headers: { 'Content-Type': 'audio/wav' } });
+}
+
 app.whenReady().then(async () => {
     let feedback = 0, saved = 0, previousSongs;
     const deletes = [];
@@ -31,6 +42,8 @@ app.whenReady().then(async () => {
         'TR:1': { name: 'Liked Song' }
     };
     const edits = [], added = new Set();
+    const artistRequests = [];
+    const credits = [{ pandoraId: 'AR:1', name: 'First & Last' }, { pandoraId: 'AR:2', name: 'Guest' }];
     session.defaultSession.protocol.handle('https', async request => {
         const route = new URL(request.url).pathname;
         const body = request.method === 'POST' ? JSON.parse(await request.text()) : {};
@@ -40,6 +53,26 @@ app.whenReady().then(async () => {
                 return json({ authToken: 'fixture', listenerId: '100', config: { branding: 'PandoraPremium', flags: ['onDemand'] } });
             case '/api/v1/station/getStations':
                 return json({ totalStations: 1, stations: [{ stationId: '123', name: 'Test Radio' }] });
+            case '/api/v1/station/playbackResumed':
+            case '/api/v1/station/trackStarted':
+            case '/api/v1/station/trackSkipped':
+                return json({});
+            case '/api/v1/interactiveradio/getAvailableModesSimple':
+                return json({ interactiveRadioAvailable: false, availableModes: [] });
+            case '/api/v1/playlist/getFragment':
+                return json({ tracks: [1, 2, 3].map(n => ({
+                    trackToken: 'station-song-' + n, songTitle: 'Song ' + n, musicId: 'S' + n, trackLength: 30,
+                    audioURL: 'https://fixture.invalid/silence.wav?' + n,
+                    ...(n === 2 ? { artistName: 'First & Last feat. Guest', artists: credits }
+                        : { artistName: credits[0].name, artistId: credits[0].pandoraId })
+                })) });
+            case '/silence.wav':
+                return silence();
+            case '/api/v4/catalog/annotateObjects':
+                return json({ annotations: Object.fromEntries(credits.map(artist => [artist.pandoraId, artist])) });
+            case '/api/v4/catalog/getDetailsWithCollaborations':
+                artistRequests.push(body.pandoraId);
+                return json({ artistDetails: { topTracks: ['TR:1'], topAlbums: ['AL:20'] }, annotations: extras });
             case '/api/v3/sod/search':
                 return json({ results: ['TR:1', 'AL:20'], annotations: extras });
             case '/api/v6/collections/addItem':
@@ -198,6 +231,39 @@ app.whenReady().then(async () => {
     await run("document.getElementById('library-sync').click()");
     await until(() => run("document.getElementById('library-sync-status').textContent.includes('cancelled')"), 'cancellation');
     assert.equal(feedback, 5, 'each removal resolves only its own station and sign');
+
+    // One band name containing "&" should open directly. A collaboration
+    // should let the listener choose without changing the playing track.
+    const press = id => run(`document.getElementById('${id}').click()`);
+    const playing = n => run(`AppState.playerState.trackToken === 'station-song-${n}' &&
+        !document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0`);
+    const catalog = name => run(`document.querySelector('.catalog-artist-heading h2')?.textContent === '${name}' &&
+        !!document.querySelector('#artist-radio') && !!document.querySelector('#search-songs .track-row') &&
+        !!document.querySelector('#search-albums .card')`);
+    await run("renderPage('library')");
+    await tab('albums');
+    await run("window.api.content.playItem({ type: 'station', id: '123' })");
+    await until(() => playing(1), 'first station song');
+    await press('now-playing-artist');
+    await until(() => catalog('First & Last'), 'band page from playback bar');
+    await press('catalog-back');
+    assert.equal(await run("document.querySelector('.lv-album-detail h2').textContent"), 'Test Album');
+    assert.ok(await playing(1));
+    await press('now-playing-art');
+    await run('window.api.player.next()');
+    await until(() => playing(2), 'collaboration');
+    await press('np-large-artist');
+    const guest = `document.querySelector('#playing-artists [data-artist-id="AR:2"]')`;
+    await until(() => run(`!!${guest}`), 'collaboration choices');
+    assert.deepEqual(artistRequests, ['AR:1']);
+    await run(guest + '.click()');
+    await until(() => catalog('Guest'), 'guest page from Now Playing');
+    await press('catalog-back');
+    assert.equal(await run("document.getElementById('np-large-artist').textContent"), 'First & Last feat. Guest');
+    await press('np-back-btn');
+    assert.equal(await run("document.querySelector('.lv-album-detail h2').textContent"), 'Test Album');
+    assert.deepEqual(artistRequests, ['AR:1', 'AR:2']);
+    assert.ok(await playing(2));
     console.log('Library smoke passed with local fixtures.');
 }).then(() => finish(0), error => { console.error(error); finish(1); });
 

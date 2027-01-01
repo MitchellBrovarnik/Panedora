@@ -2825,6 +2825,62 @@ function catalogPlayer(config) {
     return s;
 }
 
+test('artist lookup uses the current Premium song and leaves playback and global Search untouched', async () => {
+    const s = catalogPlayer();
+    const sender = { sender: s.window.webContents };
+    const playing = s.handlers.get('CONTENT:PLAYING_ARTISTS');
+    const find = s.handlers.get('CONTENT:FIND_ARTISTS');
+    const song = { ...track(), artistName: 'A', musicId: 'S42' };
+    const artists = [{ id: 'AR:1', type: 'artist', name: 'A' }];
+    const calls = [];
+    s.api.catalog.playingArtists = async (item, id, current) => {
+        assert.equal(item, song);
+        assert.ok(current());
+        calls.push(id);
+        return { artists };
+    };
+    s.api.catalog.findArtists = async query => { calls.push(query); return artists; };
+    s.seed([song]);
+    const before = s.getCurrentState();
+    assert.equal((await playing(sender, 'stale')).artists.length, 0);
+    assert.equal((await playing({}, song.trackToken)).artists.length, 0);
+    assert.equal((await find({}, 'A')).artists.length, 0);
+    assert.equal((await find(sender, {})).artists.length, 0);
+    assert.equal((await find(sender, '  ')).artists.length, 0);
+    s.api.hasPremiumAccess = () => false;
+    assert.equal((await playing(sender, song.trackToken)).artists.length, 0);
+    assert.equal((await find(sender, 'A')).artists.length, 0);
+    s.api.hasPremiumAccess = () => true;
+    assert.equal((await playing(sender, song.trackToken)).artists, artists);
+    assert.equal((await find(sender, ' A ')).artists, artists);
+    assert.deepEqual(calls, ['TR:42', 'A']);
+    assert.deepEqual(s.getCurrentState(), before);
+    assert.equal(s.messages.length, 0);
+    s.api.catalog.findArtists = async () => { throw new Error('private response'); };
+    const failure = await find(sender, 'A');
+    assert.match(failure.error, /Try again/);
+    assert.doesNotMatch(failure.error, /private/);
+});
+
+test('a late artist lookup is discarded on track change, loss of access or sign-out', async () => {
+    for (const change of ['next', 'access', 'logout']) {
+        const s = catalogPlayer();
+        const gate = Promise.withResolvers();
+        let current;
+        s.api.catalog.playingArtists = (item, id, isCurrent) => { current = isCurrent; return gate.promise; };
+        const song = { ...track(), artistName: 'A' };
+        s.seed([song]);
+        const pending = s.handlers.get('CONTENT:PLAYING_ARTISTS')({ sender: s.window.webContents }, song.trackToken);
+        assert.ok(current());
+        if (change === 'next') s.seed([{ ...song, artistName: 'B' }]); // same token, different entry
+        if (change === 'access') s.api.hasPremiumAccess = () => false;
+        if (change === 'logout') await s.handlers.get('AUTH:LOGOUT')();
+        assert.equal(current(), false);
+        gate.resolve({ artists: [{ id: 'AR:1', name: 'A' }] });
+        assert.equal((await pending).artists.length, 0);
+    }
+});
+
 test('the tray accepts station Previous changes only for the current player and track', async () => {
     const s = setup();
     const reports = [];

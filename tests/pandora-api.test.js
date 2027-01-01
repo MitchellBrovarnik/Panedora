@@ -784,6 +784,93 @@ test('Premium search and artist pages use catalog IDs and preserve the returned 
     assert.equal(calls.filter(c => c.url.includes('/auth/login')).length, 1);
 });
 
+test('Now Playing resolves station and album credits by ID without another playback or search request', async () => {
+    const artists = [{ pandoraId: 'AR:1', name: 'First & Last' }, { artistId: 'AR:2', artistName: 'Guest' }];
+    const playback = catalogReply({ artistName: 'First & Last feat. Guest', artistId: 'AR:1' });
+    playback.annotations = { 'TR:22': { artistIds: ['AR:1', 'AR:2'] },
+        'AR:1': { name: 'First & Last' }, 'AR:2': { name: 'Guest' }, 'AR:3': { name: 'Other' } };
+    const { api, calls } = setup([premium(), catalogOK(playback)]);
+    await api.login('test', 'test');
+    const solo = await api.catalog.playingArtists({ artistName: 'Sol', artistPandoraId: 'AR:8' }, 'TR:1');
+    assert.deepEqual(solo.artists.map(a => a.id), ['AR:8']);
+    const album = await api.catalog.start({ albumId: 'AL:42', ids: ['TR:22'] }, 0);
+    const station = { artistName: album.artistName, artists: [...artists, artists[0], { id: 'AL:2', name: 'Other' }] };
+    for (const track of [station, album]) {
+        const result = await api.catalog.playingArtists(track, 'TR:22');
+        assert.deepEqual(result.artists.map(a => [a.type, a.id, a.name]),
+            [['artist', 'AR:1', 'First & Last'], ['artist', 'AR:2', 'Guest']]);
+    }
+    assert.equal(calls.length, 2);
+});
+
+test('artist lookup annotates just the current recording and batches its missing collaborators', async () => {
+    const { api, calls } = setup([premium(),
+        catalogOK({ annotations: { 'TR:21': { artistId: 'AR:4', artistIds: ['AR:4', 'AR:6', 'AR:7'] },
+            'AR:4': { name: 'Solo' }, 'AR:3': { name: 'Other' } } }),
+        catalogOK({ 'AR:6': { name: 'A & B' }, 'AR:7': { name: 'C' } })]);
+    await api.login('test', 'test');
+    const result = await api.catalog.playingArtists({ artistName: 'Solo feat. A & B, C' }, 'TR:21');
+    assert.deepEqual(result.artists.map(a => a.name), ['Solo', 'A & B', 'C']);
+    assert.deepEqual(calls.slice(1).map(call => JSON.parse(call.body).pandoraIds), [['TR:21'], ['AR:6', 'AR:7']]);
+    assert.ok(calls.slice(1).every(call => call.url.endsWith('/catalog/annotateObjects')));
+});
+
+test('missing annotations never interrupt playback, and a stale lookup cannot request the next batch', async () => {
+    const playback = catalogReply({ artistName: 'Solo', artistId: 'AR:4' });
+    playback.annotations = null;
+    const delayed = Promise.withResolvers();
+    const { api, calls } = setup([premium(), catalogOK(playback), () => delayed.promise]);
+    await api.login('test', 'test');
+    const track = await api.catalog.start({ albumId: 'AL:42', ids: ['TR:22'] }, 0);
+    assert.equal(track.trackToken, 'recording-token');
+    assert.equal((await api.catalog.playingArtists(track, 'TR:22')).artists[0].id, 'AR:4');
+    let current = true;
+    const lookup = api.catalog.playingArtists({ artistName: 'A & B' }, 'TR:23', () => current);
+    await new Promise(resolve => setImmediate(resolve));
+    current = false;
+    delayed.resolve(catalogOK({ 'TR:23': { artistIds: ['AR:3', 'AR:4'] } }));
+    await assert.rejects(lookup, { cancelled: true });
+    assert.equal(calls.length, 3);
+});
+
+test('a band name is never split or mistaken for the one known artist on an incomplete collaboration', async () => {
+    const artist = { artistId: 'AR:1', artistName: 'First & Last' };
+    const annotation = catalogOK({ 'AR:1': { name: artist.artistName } });
+    const { api, calls } = setup([premium(), annotation, annotation,
+        catalogOK({ results: ['TR:3', 'AR:3', 'AR:1'], annotations: { 'TR:3': { name: 'Song' },
+            'AR:3': { name: 'Guest' }, 'AR:1': { name: artist.artistName } } })]);
+    await api.login('test', 'test');
+    const solo = await api.catalog.playingArtists(artist, 'TR:1');
+    assert.deepEqual(solo.artists.map(a => a.name), ['First & Last']);
+    const credit = 'First & Last feat. Guest';
+    const result = await api.catalog.playingArtists({ ...artist, artistName: credit }, 'TR:2');
+    assert.deepEqual(result.artists, []);
+    assert.equal(result.query, credit);
+    assert.deepEqual(result.matches.map(a => a.name), [artist.artistName, 'Guest']);
+    assert.equal(JSON.parse(calls.at(-1).body).query, credit);
+});
+
+test('artist name fallback requires one exact match and leaves namesakes for explicit selection', async () => {
+    const annotations = { 'AR:1': { name: 'Soleil' }, 'AR:2': { name: 'Soleil' },
+        'AR:3': { name: 'Soleil Radio', artUrl: 'images/other.jpg' }, 'AL:1': { name: 'Soleil' } };
+    const { api, calls } = setup([premium(),
+        ...[['AR:3', 'AR:1', 'AR:1'], ['AR:3', 'AL:1', 'AR:1', 'AR:2'], ['AR:3'], []]
+            .map(results => catalogOK({ results, annotations }))]);
+    await api.login('test', 'test');
+    const track = { artistName: ' SOLEIL ', artistId: 'AL:1' };
+    const unique = await api.catalog.playingArtists(track);
+    assert.deepEqual(unique.artists.map(a => a.id), ['AR:1']);
+    for (const names of [['AR:3', 'AR:1', 'AR:2'], ['AR:3'], []]) {
+        const result = await api.catalog.playingArtists(track);
+        assert.deepEqual(result.artists, []);
+        assert.equal(result.query, 'SOLEIL');
+        assert.deepEqual(result.matches.map(a => a.id), names);
+        if (names.length) assert.match(result.matches[0].image, /other.jpg$/);
+    }
+    assert.equal(calls.length, 5);
+    assert.ok(calls.slice(1).every(call => call.url.endsWith('/sod/search')));
+});
+
 test('catalog artwork resolves relative CDN paths before searching or browsing an artist can play anything', async () => {
     const cover = 'images/b3/a9/46/6c/75054460b58f2a55e151db9a/';
     const annotations = {

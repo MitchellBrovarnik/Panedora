@@ -3651,3 +3651,150 @@ test('footer artwork, title and artist Back respect the originating page, includ
     node('np-back-btn').click();
     assert.equal(ui.state.currentPage, 'home');
 });
+
+function playingArtistSetup(t) {
+    const app = setup(t);
+    const { window, ui } = app;
+    const lookups = [], opened = [], played = [];
+    const band = { type: 'artist', id: 'AR:1', name: 'First & Last' };
+    const guest = { type: 'artist', id: 'AR:2', name: 'Guest' };
+    const content = window.api.content;
+    content.playingArtists = async token => {
+        lookups.push(token);
+        return { artists: [band] };
+    };
+    content.artist = async id => {
+        opened.push(id);
+        return { onDemand: true, songs: [{ id: 'TR:8', title: 'Song', artist: 'Guest' }],
+            albums: [{ type: 'album', id: 'AL:5', name: 'Release', artist: 'Guest' }] };
+    };
+    content.playItem = async item => { played.push(item.id); return { success: true }; };
+    ui.state.premium = true;
+    ui.update({ artist: band.name });
+    return { ...app, band, guest, content, lookups, opened, played };
+}
+
+test('the footer artist keeps a Search artist, its original query and scroll, including across repeated clicks', async t => {
+    const { window, ui, node, guest, lookups, opened, played } = playingArtistSetup(t);
+    ui.state.searchQuery = node('search-input').value = 'original';
+    ui.state.searchResults = { onDemand: true, artists: [guest] };
+    ui.render('search');
+    node('search-artists').querySelector('.card').click();
+    await tick();
+    node('main-scroll').scrollTop = 149;
+    node('now-playing-artist').click();
+    node('now-playing-artist').click();
+    await tick();
+    assert.deepEqual(lookups, ['current']);
+    assert.deepEqual(opened, ['AR:2', 'AR:1']);
+    assert.equal(window.document.querySelector('.catalog-artist-heading h2').textContent, 'First & Last');
+    assert.equal(node('main-scroll').scrollTop, 0);
+    node('now-playing-artist').click();
+    await tick();
+    node('catalog-back').click();
+    assert.equal(ui.state.currentPage, 'search');
+    assert.equal(window.document.querySelector('.catalog-artist-heading h2').textContent, 'Guest');
+    assert.equal(node('main-scroll').scrollTop, 149);
+    assert.equal(node('search-input').value, 'original');
+    node('catalog-back').click();
+    assert.match(node('search-artists').textContent, /Guest/);
+    assert.deepEqual(played, []);
+});
+
+test('guest choice opens only that artist and Back follows the player to its latest track and original view', async t => {
+    const { window, ui, node, band, guest, content, open, opened, played } = playingArtistSetup(t);
+    content.playingArtists = async () => ({ artists: [band, guest] });
+    ui.render('settings');
+    node('settings-search').value = 'theme';
+    node('settings-search').dispatchEvent(new window.Event('input'));
+    ui.update({ artist: 'First & Last feat. Guest' });
+    open();
+    const history = () => window.document.querySelector('.np-history .history-list');
+    history().scrollTop = 97;
+    node('np-large-artist').click();
+    await tick();
+    assert.deepEqual(opened, []);
+    const options = node('playing-artists').querySelectorAll('button[data-artist-id]');
+    assert.equal(options.length, 2);
+    options[1].click();
+    await tick();
+    assert.deepEqual(opened, ['AR:2']);
+    assert.deepEqual(played, []);
+    ui.update({ trackToken: 'next', track: 'New song', artist: 'New credit' });
+    assert.equal(window.document.querySelector('.catalog-artist-heading h2').textContent, 'Guest');
+    node('catalog-back').click();
+    assert.equal(node('np-large-artist').textContent, 'New credit');
+    assert.equal(history().scrollTop, 97);
+    assert.equal(window.document.activeElement, node('np-large-artist'));
+    node('np-back-btn').click();
+    assert.equal(ui.state.currentPage, 'settings');
+    assert.equal(node('settings-search').value, 'theme');
+});
+
+test('ambiguous artist matches use a separate search and ignore stale suggestions until the listener chooses', async t => {
+    const { window, ui, node, band, guest, content, opened, played } = playingArtistSetup(t);
+    const slow = Promise.withResolvers();
+    content.playingArtists = async () => ({ artists: [], query: 'First & Last feat. Guest', matches: [band] });
+    content.findArtists = async query => query === 'Old' ? slow.promise : { artists: [guest] };
+    ui.state.searchQuery = 'Keep this search';
+    node('now-playing-artist').click();
+    await tick();
+    const form = window.document.querySelector('.artist-lookup');
+    assert.equal(form.hidden, false);
+    assert.equal(form.querySelector('input').value, 'First & Last feat. Guest');
+    for (const value of ['Old', 'Guest']) {
+        form.querySelector('input').value = value;
+        form.requestSubmit();
+        await tick();
+    }
+    slow.resolve({ artists: [band] });
+    await tick();
+    assert.deepEqual(opened, []);
+    const results = node('playing-artists').querySelectorAll('[data-artist-id]');
+    assert.equal(results.length, 1);
+    assert.equal(results[0].dataset.artistId, 'AR:2');
+    results[0].click();
+    await tick();
+    assert.deepEqual(opened, ['AR:2']);
+    assert.deepEqual(played, []);
+    node('artist-radio').click();
+    assert.deepEqual(played, ['AR:2']);
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+    assert.equal(ui.state.currentPage, 'home');
+    assert.equal(ui.state.searchQuery, 'Keep this search');
+});
+
+test('late artist lookups cannot take over after navigation, a song change or logout', async t => {
+    const { ui, node, events, content, band, opened } = playingArtistSetup(t);
+    for (const leave of [() => ui.render('settings'), () => ui.update({ trackToken: 'new', artist: 'Next' }),
+        () => events.LoginStatus({ isLoggedIn: false })]) {
+        const slow = Promise.withResolvers();
+        content.playingArtists = () => slow.promise;
+        node('now-playing-artist').click();
+        assert.equal(node('now-playing-artist').getAttribute('aria-busy'), 'true');
+        leave();
+        slow.resolve({ artists: [band] });
+        await tick();
+        assert.deepEqual(opened, []);
+        assert.equal(node('playing-artists'), null);
+        assert.equal(node('now-playing-artist').hasAttribute('aria-busy'), false);
+    }
+    assert.doesNotMatch(node('now-playing-artist').title, /Next/);
+});
+
+test('Plus and missing credits do not offer a Premium artist lookup or reuse the previous artist', t => {
+    const { ui, node, lookups } = playingArtistSetup(t);
+    ui.state.premium = false;
+    ui.update({ artist: 'Plus' });
+    node('now-playing-artist').click();
+    assert.equal(ui.state.currentPage, 'nowplaying');
+    assert.ok(node('np-large-artist').disabled);
+    ui.state.premium = true;
+    ui.update({ trackToken: 'another', artist: 'Solo' });
+    ui.update({ time: 75 });
+    assert.ok(!node('np-large-artist').disabled);
+    ui.update({ trackToken: 'unknown' });
+    assert.ok(node('np-large-artist').disabled);
+    assert.equal(node('now-playing-artist').textContent, '--');
+    assert.deepEqual(lookups, []);
+});

@@ -3629,6 +3629,35 @@ ipcMain.handle('CONTENT:CATALOG_ARTIST', async (event, id) => {
     catch (err) { return { error: err.message || 'Could not load this artist.' }; }
 });
 
+// Keep the artist browser independent of global Search, playlist and player
+// state. The renderer supplies only the token of the song it displayed.
+async function artistLookup(event, request, stillPlaying = () => true) {
+    const account = accountRevision;
+    const current = () => account === accountRevision && !playbackBlocked() && api?.hasPremiumAccess?.() && stillPlaying();
+    if (!isAppRenderer(event) || !current()) return { artists: [] };
+    try {
+        const result = await request(current);
+        if (current()) return result;
+    } catch {
+        if (current()) return { artists: [], error: 'Could not look up the artist on Pandora. Try again.' };
+    }
+    return { artists: [] };
+}
+
+ipcMain.handle('CONTENT:PLAYING_ARTISTS', (event, token) => {
+    const track = currentPlaylist[currentTrackIndex];
+    const generation = playbackGeneration;
+    if (typeof token !== 'string' || !SmartShuffle.isSong(track) || track.trackToken !== token ||
+        typeof track.artistName !== 'string' || !track.artistName.trim()) return { artists: [] };
+    return artistLookup(event, current => api.catalog.playingArtists(track, SmartShuffle.recordingId(track), current),
+        () => generation === playbackGeneration && track === currentPlaylist[currentTrackIndex]);
+});
+
+ipcMain.handle('CONTENT:FIND_ARTISTS', (event, query) => {
+    if (typeof query !== 'string' || !query.trim() || query.length > 512) return { artists: [] };
+    return artistLookup(event, async current => ({ artists: await api.catalog.findArtists(query.trim(), current) }));
+});
+
 ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {
     const station = currentStations.find(station => station.stationId === id);
     if (!station || isShuffleStation(station)) return false;
