@@ -4181,14 +4181,16 @@ async function enterImmersive() {
 
 document.addEventListener('keydown', event => {
     if (event.repeat || document.querySelector('dialog[open]') || shortcutSettings?.recording) return;
+    if (event.key === 'Escape' && AppState.currentPage === 'artist' && !event.defaultPrevented &&
+        !document.body.classList.contains('mini-mode')) {
+        event.preventDefault();
+        document.querySelector('#playing-artists #catalog-back')?.click();
+        return;
+    }
     if (event.key === 'F11' && window.api?.window?.toggleMini) {
         event.preventDefault();
         if (immersive) closeImmersive();
         else void enterImmersive();
-    } else if (event.key === 'Escape' && AppState.currentPage === 'artist' && !event.defaultPrevented &&
-        !document.body.classList.contains('mini-mode')) {
-        event.preventDefault();
-        document.querySelector('#playing-artists #catalog-back')?.click();
     } else if (event.key === 'Escape' && immersive) {
         if (immersive.browsing) showImmersiveLayout();
         else closeImmersive();

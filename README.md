@@ -102,9 +102,9 @@ Panedora imports your library in the background the first time you sign in on th
 
 ### Search and the Premium queue
 
-With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
-
 On Premium, click the artist in the playback bar or under the cover in **Now Playing** to browse top songs, albums and singles or start artist radio. When Pandora supplies several artist credits, choose the one you want. If the credit is unclear, search by artist name. **Back** returns to your previous view without interrupting playback.
+
+With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
 
 On eligible album tracks after the first, **Previous track** switches to **Replay** after 10 seconds. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first track, **Replay** restarts the song.
 

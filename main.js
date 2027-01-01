@@ -3623,12 +3623,6 @@ ipcMain.handle('CONTENT:SEARCH', async (event, query) => {
     return results;
 });
 
-ipcMain.handle('CONTENT:CATALOG_ARTIST', async (event, id) => {
-    if (!isAppRenderer(event) || !api.hasPremiumAccess()) return { error: 'On-demand playback requires Pandora Premium.' };
-    try { return await api.catalog.artist(id); }
-    catch (err) { return { error: err.message || 'Could not load this artist.' }; }
-});
-
 // Keep the artist browser independent of global Search, playlist and player
 // state. The renderer supplies only the token of the song it displayed.
 async function artistLookup(event, request, stillPlaying = () => true) {
@@ -3656,6 +3650,12 @@ ipcMain.handle('CONTENT:PLAYING_ARTISTS', (event, token) => {
 ipcMain.handle('CONTENT:FIND_ARTISTS', (event, query) => {
     if (typeof query !== 'string' || !query.trim() || query.length > 512) return { artists: [] };
     return artistLookup(event, async current => ({ artists: await api.catalog.findArtists(query.trim(), current) }));
+});
+
+ipcMain.handle('CONTENT:CATALOG_ARTIST', async (event, id) => {
+    if (!isAppRenderer(event) || !api.hasPremiumAccess()) return { error: 'On-demand playback requires Pandora Premium.' };
+    try { return await api.catalog.artist(id); }
+    catch (err) { return { error: err.message || 'Could not load this artist.' }; }
 });
 
 ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {

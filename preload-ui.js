@@ -157,9 +157,9 @@ contextBridge.exposeInMainWorld('api', {
         saveMix: options => ipcRenderer.invoke('MIX:SAVE', options),
         playShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE'),
         playLastShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_LAST_SHUFFLE'),
-        artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         playingArtists: trackToken => ipcRenderer.invoke('CONTENT:PLAYING_ARTISTS', trackToken),
         findArtists: query => ipcRenderer.invoke('CONTENT:FIND_ARTISTS', query),
+        artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),
         removeStation: (id) => ipcRenderer.invoke('CONTENT:REMOVE_STATION', id),
         fetchLyrics: (artist, title, album, duration) => ipcRenderer.invoke('CONTENT:FETCH_LYRICS', artist, title, album, duration)

@@ -784,6 +784,36 @@ test('Premium search and artist pages use catalog IDs and preserve the returned 
     assert.equal(calls.filter(c => c.url.includes('/auth/login')).length, 1);
 });
 
+test('catalog artwork resolves relative CDN paths before searching or browsing an artist can play anything', async () => {
+    const cover = 'images/b3/a9/46/6c/75054460b58f2a55e151db9a/';
+    const annotations = {
+        'TR:22': { name: 'Song', icon: { artUrl: cover + '_500W_500H.jpg' } },
+        'AL:42': { name: 'Album', icon: { artId: cover } },
+        'AR:1': { name: 'Artist', icon: { artUrl: '//content-images.p-cdn.com/images/artist.jpg' } },
+        'SF:1:1': { name: 'Station', icon: { artUrl: 'https://fixture.invalid/station.jpg?width=500&height=500' } },
+        'SF:1:2': { name: 'Station collage', thorLayers: '_;grid(images/first/@1/2,images/second/@1/2)' },
+        'TR:23': { name: 'Missing cover' }
+    };
+    const { api, calls } = setup([premium(),
+        catalogOK({ results: Object.keys(annotations), annotations }),
+        catalogOK({ artistDetails: { topTracks: ['TR:22'], topAlbums: ['AL:42'] }, annotations })]);
+    await api.login('test', 'test');
+    const results = await api.search('song');
+    const expectedCover = 'https://content-images.p-cdn.com/' + cover + '_500W_500H.jpg';
+    assert.equal(results.songs[0].image, expectedCover);
+    assert.equal(results.albums[0].image, expectedCover);
+    assert.equal(results.artists[0].image, 'https://content-images.p-cdn.com/images/artist.jpg');
+    assert.equal(results.stations[0].image, annotations['SF:1:1'].icon.artUrl);
+    const collage = new URL(results.stations[1].image);
+    assert.equal(collage.origin, 'https://dyn-images.p-cdn.com');
+    assert.equal(collage.searchParams.get('l'), annotations['SF:1:2'].thorLayers);
+    assert.equal(results.songs[1].image, null);
+    const artist = await api.catalog.artist('AR:1');
+    assert.equal(artist.songs[0].image, expectedCover);
+    assert.equal(artist.albums[0].image, expectedCover);
+    assert.equal(calls.some(call => /playback|createStation/.test(call.url)), false);
+});
+
 test('Now Playing resolves station and album credits by ID without another playback or search request', async () => {
     const artists = [{ pandoraId: 'AR:1', name: 'First & Last' }, { artistId: 'AR:2', artistName: 'Guest' }];
     const playback = catalogReply({ artistName: 'First & Last feat. Guest', artistId: 'AR:1' });
@@ -869,36 +899,6 @@ test('artist name fallback requires one exact match and leaves namesakes for exp
     }
     assert.equal(calls.length, 5);
     assert.ok(calls.slice(1).every(call => call.url.endsWith('/sod/search')));
-});
-
-test('catalog artwork resolves relative CDN paths before searching or browsing an artist can play anything', async () => {
-    const cover = 'images/b3/a9/46/6c/75054460b58f2a55e151db9a/';
-    const annotations = {
-        'TR:22': { name: 'Song', icon: { artUrl: cover + '_500W_500H.jpg' } },
-        'AL:42': { name: 'Album', icon: { artId: cover } },
-        'AR:1': { name: 'Artist', icon: { artUrl: '//content-images.p-cdn.com/images/artist.jpg' } },
-        'SF:1:1': { name: 'Station', icon: { artUrl: 'https://fixture.invalid/station.jpg?width=500&height=500' } },
-        'SF:1:2': { name: 'Station collage', thorLayers: '_;grid(images/first/@1/2,images/second/@1/2)' },
-        'TR:23': { name: 'Missing cover' }
-    };
-    const { api, calls } = setup([premium(),
-        catalogOK({ results: Object.keys(annotations), annotations }),
-        catalogOK({ artistDetails: { topTracks: ['TR:22'], topAlbums: ['AL:42'] }, annotations })]);
-    await api.login('test', 'test');
-    const results = await api.search('song');
-    const expectedCover = 'https://content-images.p-cdn.com/' + cover + '_500W_500H.jpg';
-    assert.equal(results.songs[0].image, expectedCover);
-    assert.equal(results.albums[0].image, expectedCover);
-    assert.equal(results.artists[0].image, 'https://content-images.p-cdn.com/images/artist.jpg');
-    assert.equal(results.stations[0].image, annotations['SF:1:1'].icon.artUrl);
-    const collage = new URL(results.stations[1].image);
-    assert.equal(collage.origin, 'https://dyn-images.p-cdn.com');
-    assert.equal(collage.searchParams.get('l'), annotations['SF:1:2'].thorLayers);
-    assert.equal(results.songs[1].image, null);
-    const artist = await api.catalog.artist('AR:1');
-    assert.equal(artist.songs[0].image, expectedCover);
-    assert.equal(artist.albums[0].image, expectedCover);
-    assert.equal(calls.some(call => /playback|createStation/.test(call.url)), false);
 });
 
 test('catalog playback also resolves relative artwork and preserves supplied absolute URLs', async () => {
