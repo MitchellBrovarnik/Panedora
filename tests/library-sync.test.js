@@ -27,7 +27,6 @@ test('album order is a lazy, shared metadata request and never restores a remove
         c.onCollection('songs', [song, other]);
         return { complete: true };
     } });
-    t.after(() => sync.close());
     const response = Promise.withResolvers(), calls = [];
     api.request = (route, data, opts) => {
         calls.push([route, data, opts.background]);
@@ -51,6 +50,11 @@ test('album order is a lazy, shared metadata request and never restores a remove
     assert.deepEqual(last().songs, [other]);
     await sync.loadAlbumOrder(album.id);
     assert.equal(calls.length, 1);
+    // Finish the pending cache write before the fixture removes its directory.
+    await sync.close();
+    const { saved } = JSON.parse(await fs.readFile(sync.store.file, 'utf8'));
+    assert.deepEqual(saved.albums[0].trackIds, tracks);
+    assert.deepEqual(saved.songs, [other]);
 });
 
 test('a failed, cross-account or late album lookup cannot replace the library', async t => {
@@ -92,7 +96,6 @@ test('an album edit reports a conflict if a newer sync reversed it or left the a
             else c.onCollection('albums', latest, '3');
             return { complete: true };
         } });
-        t.after(() => sync.close());
         await sync.open();
         await sync.pending;
         const album = { pandoraId: id, trackCount: 1, collectedTrackCount: 1 };
@@ -117,6 +120,7 @@ test('an album edit reports a conflict if a newer sync reversed it or left the a
         assert.deepEqual(last().albums, latest);
         assert.equal(result.success, false);
         assert.ok(result.error);
+        await sync.close();
     }));
 });
 
