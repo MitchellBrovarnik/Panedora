@@ -7906,6 +7906,35 @@ test('Home previews the saved turn and distinct upcoming stations without drawin
     }
 });
 
+test('a snoozed station does not discard next-round covers or change the next draw on restart', async () => {
+    for (const weights of [undefined, { b: 2, d: 3 }]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const preset = { name: 'Trip', ids: ['a', 'b', 'c', 'd', 'e'], snoozes: { d: 0 }, weights };
+        s.save(preset);
+        let live = await s.play();
+        const turns = weights ? 5 : 4;
+        for (let i = 1; i < turns; i++) {
+            await s.command('next', { ...s.position(180), natural: true });
+            live = s.getCurrentState();
+            s.invoke('PLAYER:HEARD', live);
+        }
+        assert.equal(s.progress('Trip').completed, turns - 1);
+        const expected = Array.from(live.shuffleMix.stationOrder);
+        assert.equal(expected.length, 4);
+        assert.ok(!expected.includes('d'));
+        s.save({ ...preset, smart: { preload: true } });
+        const restarted = await roundPlayer(profile);
+        const idle = restarted.invoke('MIX:GET').presets[0];
+        assert.deepEqual(Array.from(idle.stationOrder), expected);
+        assert.deepEqual(Array.from((await restarted.play()).shuffleMix.stationOrder), expected);
+        await restarted.command('next', { ...restarted.position(180), natural: true });
+        assert.equal(restarted.getCurrentState().stationId, expected[1]);
+        assert.equal(restarted.progress('Trip').completed, 0);
+        assert.equal(restarted.progress('Trip').total, turns);
+    }
+});
+
 test('Save and play keeps the live song and replaces only a snoozed next turn', async () => {
     for (const rememberProgress of [true, false]) {
         const profile = { reads: 0 };

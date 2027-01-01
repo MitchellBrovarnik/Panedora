@@ -229,7 +229,7 @@ function captureRound(mix, members, finished = false) {
 
 // Validate against the old quotas before applying edits. Keep completed turns
 // first and retain the unfinished turn if that station still has one due.
-function reconcileRound(round, ids, weights, oldWeights = weights) {
+function reconcileRound(round, ids, weights, oldWeights = weights, nextMembers) {
     if (!round || !Array.isArray(round.completed) || !Array.isArray(round.remaining) ||
         !Array.isArray(round.recent)) return null;
     const known = counts([...round.completed, ...round.remaining]);
@@ -265,7 +265,9 @@ function reconcileRound(round, ids, weights, oldWeights = weights) {
         remaining.splice(gap, 0, repeat);
     }
     const next = round.next;
-    const keepPreview = !changed && matchesRound(next, members, weights);
+    // The checkpoint includes deferred turns. The preview only contains
+    // playable stations, so validate its full quotas against that set.
+    const keepPreview = matchesRound(next, nextMembers ?? members, weights);
     return { name: round.name, completed, remaining, recent, ...(keepPreview && { next }) };
 }
 

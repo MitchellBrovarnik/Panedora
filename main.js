@@ -3402,6 +3402,11 @@ function savedRound(saved, preset) {
     return playable;
 }
 
+function reconcilePresetRound(round, preset, oldWeights) {
+    const nextMembers = round?.next ? new Set(playableMixIds(preset)) : undefined;
+    return SmartShuffle.reconcileRound(round, preset.ids, preset.weights, oldWeights, nextMembers);
+}
+
 function rememberRound(mix, finished = false) {
     if (!mix?.name || !config.setLocalMix) return;
     const saved = config.getLocalMix?.();
@@ -3410,7 +3415,7 @@ function rememberRound(mix, finished = false) {
     // Persist the whole preset. Only the live player and editor filter out
     // unavailable stations, which may have already played or still be due.
     const snapshot = SmartShuffle.captureRound(mix, new Set(mix.ids), finished);
-    const round = SmartShuffle.reconcileRound(snapshot, preset.ids, preset.weights, mix.weights ?? null);
+    const round = reconcilePresetRound(snapshot, preset, mix.weights ?? null);
     if (!round) return;
     const rounds = (saved.rounds || []).filter(item => item?.name !== mix.name);
     rounds.push(round);
@@ -3571,7 +3576,7 @@ ipcMain.handle('MIX:SAVE', (event, options) => {
         }
         if (before && !item.resetRound && preset.rememberProgress !== false) {
             const old = prior.rounds?.find(entry => entry?.name === original);
-            const round = SmartShuffle.reconcileRound(old, preset.ids, preset.weights, before.weights ?? null);
+            const round = reconcilePresetRound(old, preset, before.weights ?? null);
             if (round && preset.snoozes && name === options.activePreset && playingMix?.name === original) {
                 // The live rotation defers snoozed turns behind the awake ones.
                 // Save that order now, in case a station wakes before another
