@@ -4388,7 +4388,7 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
 #mix-editor::backdrop { background: #0009; backdrop-filter: blur(8px); }
 #mix-editor h2 { margin: 0 0 14px; }
 #mix-editor p { color: var(--text-2); margin: 10px 0 14px; }
-#mix-editor :is(select, button, input[type="text"]) {
+#mix-editor :is(select, button:not(select > button), input[type="text"]) {
     box-sizing: border-box;
     min-height: 38px;
     border: 1px solid var(--glass-border);
@@ -4482,12 +4482,13 @@ body.stage-idle :is(#stage-nav button, #stage-nav select, .control-buttons, #min
             mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Cpath d='m5 12 4 4L19 6'/%3E%3C/svg%3E") center/contain;
         }
     }
+    #mix-editor select[aria-label="Shuffle source"]::picker(select) { min-width: min(200px, 76vw); }
     #mix-editor .mix-presets select::picker(select) { min-width: min(256px, 76vw); }
 }
 #mix-editor input::placeholder { color: var(--text-2); }
 #mix-editor button { width: auto; }
 #mix-editor button:disabled { opacity: .45; cursor: default; }
-#mix-editor button:not(:disabled):hover,
+#mix-editor button:not(:disabled, select > button):hover,
 #mix-editor #mix-play { background: var(--accent-soft); border-color: var(--accent); }
 .mix-edit:focus-visible,
 #mix-editor :is(select, button, input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
