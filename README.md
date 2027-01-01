@@ -52,13 +52,9 @@ With **New Home** enabled, **Your Library** shows pinned stations just below **S
 
 On New Home, **Jump back in** shows up to eight of your newest pins (six in smaller windows). It skips the featured station and fills any open spots with recent stations.
 
-| Action | How it works |
-| --- | --- |
-| Preview the layout | When upgrading from 1.x to 2.0.x, Classic users can select **Try New Home** in **What’s new**. The preview uses your stations and leaves the saved layout unchanged. |
-| Keep the preview | Choose **Use New Home** to save the layout and dismiss **What’s new**. |
-| End the preview | Click **Exit preview** or press **Esc** on Home to return to Classic and reopen **What’s new**. |
-| Dismiss the update | **Got it** closes **What’s new** without changing your layout. |
-| Switch layouts | Choose **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes. |
+Both layouts remember the stations you choose in Panedora for each account. On first use, your saved choices come first and Pandora’s recent stations fill the remaining spots. After that, only choosing a station or starting radio yourself moves it to the front. Custom Shuffle, automatic returns after an album, and newer play dates from Pandora leave the order alone, even after a restart.
+
+To switch layouts, open **Settings → Appearance → Home layout** and select **New Home (Beta)** or **Classic**. Switching layouts preserves pins and saved mixes.
 
 ## Listening features
 
@@ -66,15 +62,21 @@ On New Home, **Jump back in** shows up to eight of your newest pins (six in smal
 
 **Tune your station** shows the modes Pandora offers for that station and account, such as Discovery, Deep Cuts and Artist Only. Artist Only requires Premium.
 
-On the Shuffle Stations card, choose **Edit mix** to save named mixes on this computer. Pick the stations and a listening mode for each mix. If a station doesn’t offer that mode, it plays in My Station until the mode returns. **Pandora Shuffle** still uses the selection saved with Pandora.
+On the Shuffle Stations card, choose **Edit mix → Custom · Local** to save named mixes on this computer. Pick stations, weights and snoozes on the left. On the right, choose a listening mode and shuffle style, check round progress and adjust playback options. If a station doesn’t offer the chosen mode, it plays in My Station until the mode returns. **Pandora Shuffle** still uses the selection saved with Pandora.
 
 **Even** is the default shuffle style. Each station gets one turn per round. Choose **Weighted** in **Edit mix** to give selected stations **1×**, **2×** or **3×** turns. A mix with weights 3×, 2× and 1× plays six songs per round. Panedora spreads the extra turns out and avoids back-to-back stations when possible. With two stations at 3× and 1×, some consecutive turns are unavoidable.
 
-**Save** keeps the current rotation playing. Your new weights apply the next time you start that mix. **Save and play** applies them immediately. Finished turns still count up to the new limit for each station. Choose **Restart round** for a fresh order.
+**Save** and **Save and play** are available when you have changes to save. **Save** keeps the current rotation playing. Your new weights apply the next time you start that mix. **Save and play** applies them immediately. Finished turns still count up to the new limit for each station. If you only snooze or wake stations in the playing mix, **Save and play** keeps the current song and resumes it if paused.
+
+Choose **Snooze** beside a selected station to skip it in this mix for 1 hour, 6 hours, 24 hours, 7 days or until you choose **Wake now**. Save to apply the change. The current song can finish. Other mixes and individual station playback stay available.
+
+In **Edit mix**, **All** shows every available station. **Awake** and **Snoozed** show only stations selected for this mix. Search narrows the list and the three counts. **Select matches** and **Clear matches** affect only visible stations. A timed snooze shows the time left and the local wake time once saved.
+
+Keep at least one station awake. If you snooze every station in the current rotation and add a new one, the new one joins on save. Snoozes survive restarts and signing back into the same account. The round counts only awake stations, and waking a station restores any turns it still has due in the current round.
 
 Each saved mix remembers its own shuffled order on this computer. Switch mixes or quit halfway through a song and you’ll return to the unfinished station. Pandora may play a different song. Finishing a song, skipping it or giving it a thumbs-down advances the round. Preloading a station leaves its turn available. After the last turn, Panedora shuffles again.
 
-Open **Edit mix → Round progress** to see how many turns you’ve finished. To start over, choose **Restart round**, confirm, then **Save and play**. **Save** alone leaves playback running and restarts the round the next time you open that mix. Turn off **Remember progress** and save to shuffle from scratch each time.
+Open **Edit mix → Round progress** to see how many turns you’ve finished. Choose **Restart round → Confirm restart** to save your edits, reshuffle the selected mix and play its first song immediately. The counter starts at zero completed turns. Choose **Keep round** to cancel before confirming. Turn off **Remember progress** and save to shuffle from scratch each time.
 
 **Smarter Shuffle** can favor songs you haven’t heard in the last 12 hours or songs without a thumbs-up. With History enabled, recent plays carry across restarts on this device. In New Home, you can pick up to four saved mixes to show alongside Pandora Shuffle.
 
@@ -107,7 +109,11 @@ On Premium, click an artist name in the playback bar, under the cover in **Now P
 
 With Plus or Premium, you can search for songs, artists and stations. Both plans support artist radio. Premium adds album search, on-demand playback and a queue for eligible recordings.
 
-On eligible album tracks after the first, **Previous track** switches to **Replay** after 10 seconds. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first track, **Replay** restarts the song.
+Open an album from Search or an artist page to see its tracks without interrupting playback. **Play album** starts at the beginning. Select a track to start there and wrap around once. For example, starting at track 5 of 10 plays tracks 5–10, then 1–4. **Shuffle** plays the available album tracks once in random order. The list stays in album order and highlights the current track.
+
+**Repeat album** beside **Shuffle** loops that same order, starting with the song you chose or the first song in the shuffled order. Repeat starts off for each new album. Turn it off to finish the current pass and use your **After on-demand playback** setting.
+
+After the first song in the playback order, **Previous track** switches to **Replay** after 10 seconds on eligible tracks. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first song, **Replay** restarts the song.
 
 Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album, the next album track plays after the queue finishes. Quitting or signing out clears the queue.
 
@@ -184,7 +190,9 @@ npm start
 
 The first launch downloads the Electron binary. To prepare for offline development, run `npx install-electron` after `npm ci` while online. Installed builds include Electron and need no separate Node.js installation.
 
-Run `npm start -- --preview-whats-new` to inspect the upgrade dialog without writing the installed-version marker. Source runs skip automatic update checks.
+Panedora 2.1 uses [GitHub release notes](https://github.com/MitchellBrovarnik/Panedora/releases) and skips the automatic **What’s new** dialog. Run `npm start -- --preview-whats-new` to preview it without changing the saved dismissal. Source runs skip automatic update checks.
+
+For a future announcement, update the highlights in `index.html` and set `WHATS_NEW_RELEASE_VERSION` in `main.js` to the release version. Leave it `null` to skip the dialog.
 
 ### Test coverage
 

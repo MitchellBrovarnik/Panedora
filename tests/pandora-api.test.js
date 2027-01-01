@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const { loadModule, challenge } = require('./test-helpers');
 
-function setup(responses) {
+function setup(responses, logger) {
     const state = { authToken: 'expired-token', credentials: { email: 'test@example.invalid', password: 'test-password' } };
     const cookies = [];
     const calls = [];
@@ -36,7 +36,7 @@ function setup(responses) {
         setListenerId: value => { state.listenerId = value; },
         clearAll: () => { state.authToken = null; state.credentials = null; }
     };
-    const API = loadModule(path.join(__dirname, '..', 'pandora-api.js'), { electron, './config': config });
+    const API = loadModule(path.join(__dirname, '..', 'pandora-api.js'), { electron, './config': config }, logger);
     return { api: new API(), state, cookies, calls, electron, config };
 }
 
@@ -48,6 +48,56 @@ function stationPage(start, count, totalStations) {
     const stations = Array.from({ length: count }, (_, i) => ({ stationId: String(start + i) }));
     return { status: 200, body: { stations, totalStations } };
 }
+
+test('stream warnings log only the operation, status and conflict label for each playback report', async () => {
+    const errors = [];
+    const warning = { status: 429, body: {
+        errorString: 'STREAM_VIOLATION', errorCode: 0, trackType: 'SimStreamViolation',
+        message: 'Private playback data', audioWarningTrack: {
+            trackToken: 'private-token', audioURL: 'https://fixture.invalid/private',
+            adUrls: { nowPlayingStationAdTargeting: 'private targeting'.repeat(500) }
+        }
+    } };
+    const { api, calls } = setup([warning, warning, warning], { error: (...args) => errors.push(args) });
+    assert.equal(await api.trackStarted('station', 'first'), false);
+    assert.equal(await api.trackStarted('station', 'second'), false);
+    assert.equal(await api.playbackPaused('station', 'second'), false);
+    assert.equal(calls.length, 3, 'logging a conflict never retries or requests a takeover');
+    assert.deepEqual(errors, [
+        ['[API] Failed to report track started (HTTP 429, STREAM_VIOLATION)'],
+        ['[API] Failed to report track started (HTTP 429, STREAM_VIOLATION)'],
+        ['[API] Failed to report pause (HTTP 429, STREAM_VIOLATION)']
+    ]);
+});
+
+test('untrusted error fields never enter API logs and an ordinary 429 is distinct from a stream conflict', async () => {
+    const output = [];
+    const record = (...args) => output.push(args);
+    const sensitive = 'private data\nhttps://fixture.invalid/station';
+    const bad = { status: 429, body: { message: sensitive, errorString: sensitive,
+        errorCode: sensitive, tracks: {}, audioWarningTrack: { trackToken: sensitive } } };
+    const { api } = setup([...Array(9).fill(bad),
+        new Error(sensitive), { status: 403, body: { ...challenge, message: sensitive } }],
+        { log: record, error: record, warn: record });
+    await api.getStations();
+    await api.getShuffleStation();
+    await api.createStation('seed');
+    await api.removeStation('station');
+    await api.search('test');
+    await api.addFeedback('first', true);
+    await api.deleteFeedback('feedback');
+    await api.trackStarted('station', 'first');
+    await api.playbackPaused('station', 'first');
+    await api.getPlaylist('station');
+    await api.login('test@example.invalid', 'test-password');
+    for (const args of output) {
+        assert.equal(args.length, 1);
+        assert.equal(typeof args[0], 'string');
+        assert.doesNotMatch(args[0], /private|fixture|STREAM_VIOLATION|[\r\n]/);
+    }
+    assert.ok(output.some(([line]) => line === '[API] Failed to report track started (HTTP 429)'));
+    assert.match(output.at(-1)[0], /HTTP 403.*1215/);
+});
 
 test('cancelling one outgoing pause report also cancels its fetch and ignores late success', async () => {
     const delayed = Promise.withResolvers();
@@ -782,6 +832,48 @@ test('Premium search and artist pages use catalog IDs and preserve the returned 
     assert.deepEqual(artist.songs.map(s => s.id), ['TR:21', 'TR:22']);
     assert.equal(artist.albums[0].name, 'Record');
     assert.equal(calls.filter(c => c.url.includes('/auth/login')).length, 1);
+});
+
+test('album browsing preserves original slots, batches missing metadata and never requests a stream', async () => {
+    const ids = Array.from({ length: 52 }, (_, i) => 'TR:' + (i + 1));
+    const album = { name: 'Record', artistName: 'Artist', releaseDate: '2024-10-03',
+        artUrl: 'images/record.jpg', tracks: [...ids, ids[0]] };
+    const { api, calls } = setup([premium(), catalogOK({ annotations: {
+        'AL:42': album, 'TR:1': { name: 'Intro', duration: 61, trackToken: 'private', audioUrl: 'private' }
+    } }), catalogOK(Object.fromEntries(ids.slice(1, 51).map(id => [id, { name: id }]))),
+    catalogOK({ annotations: { 'TR:52': { name: 'Finale', artistName: 'Guest', rightsInfo: { hasInteractive: false } } } })]);
+    await api.login('test', 'test');
+    const result = await api.catalog.album('AL:42');
+    assert.equal(result.year, 2024);
+    assert.equal(result.tracks.length, 53);
+    assert.deepEqual(result.tracks[0], { id: 'TR:1', title: 'Intro', artist: 'Artist', duration: 61,
+        image: 'https://content-images.p-cdn.com/images/record.jpg', playable: true });
+    assert.equal(result.tracks[51].artist, 'Guest');
+    assert.equal(result.tracks[51].playable, false);
+    assert.deepEqual(result.tracks[52], result.tracks[0]);
+    assert.deepEqual(calls.slice(1).map(c => JSON.parse(c.body).pandoraIds), [['AL:42'], ids.slice(1, 51), ['TR:52']]);
+    assert.ok(calls.slice(1).every(c => c.url.endsWith('/catalog/annotateObjects')));
+});
+
+test('album choices respect account access, missing and restricted items, and stale track numbers', async () => {
+    const plus = setup([paid()]);
+    await plus.api.login('test', 'test');
+    await assert.rejects(plus.api.catalog.album('AL:42'), /Premium/);
+    assert.equal(plus.calls.length, 1);
+    const annotations = { 'AL:42': { tracks: ['TR:1', 'TR:2', 'TR:3', 'TR:4'] },
+        'TR:1': { rightsInfo: { hasInteractive: false } }, 'TR:2': { name: 'A' }, 'TR:4': { name: 'B' } };
+    const fixtures = () => [catalogOK(annotations), catalogOK({})];
+    const { api, calls } = setup([premium(), ...fixtures(), ...fixtures(), ...fixtures(), ...fixtures(),
+        catalogOK({ 'AL:42': { tracks: ['TR:4'], rightsInfo: { hasInteractive: false } }, 'TR:4': { name: 'B' } })]);
+    await api.login('test', 'test');
+    const choose = (startIndex, trackId) => api.catalog.selection('AL:42', undefined, { startIndex, trackId, shuffle: false });
+    await assert.rejects(api.catalog.album('TR:4'), /album/);
+    assert.deepEqual(Array.from((await choose(0)).slots), [1, 3]);
+    assert.deepEqual(Array.from((await choose(3, 'TR:4')).ids), ['TR:4', 'TR:2']);
+    await assert.rejects(choose(0, 'TR:1'), /unavailable/);
+    await assert.rejects(choose(1, 'TR:4'), /Reopen/);
+    await assert.rejects(choose(0), /unavailable/);
+    assert.ok(calls.slice(1).every(c => c.url.endsWith('/catalog/annotateObjects')));
 });
 
 test('catalog artwork resolves relative CDN paths before searching or browsing an artist can play anything', async () => {

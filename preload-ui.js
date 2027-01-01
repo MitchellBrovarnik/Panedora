@@ -156,12 +156,16 @@ contextBridge.exposeInMainWorld('api', {
         getMix: () => ipcRenderer.invoke('MIX:GET'),
         importMix: () => ipcRenderer.invoke('MIX:IMPORT'),
         saveMix: options => ipcRenderer.invoke('MIX:SAVE', options),
-        playShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE'),
+        playShuffle: continuePreset => ipcRenderer.invoke('CONTENT:PLAY_SHUFFLE', continuePreset),
         playLastShuffle: () => ipcRenderer.invoke('CONTENT:PLAY_LAST_SHUFFLE'),
         playingArtists: trackToken => ipcRenderer.invoke('CONTENT:PLAYING_ARTISTS', trackToken),
         recentArtists: ref => ipcRenderer.invoke('CONTENT:RECENT_ARTISTS', ref),
         findArtists: query => ipcRenderer.invoke('CONTENT:FIND_ARTISTS', query),
         artist: id => ipcRenderer.invoke('CONTENT:CATALOG_ARTIST', id),
+        album: id => ipcRenderer.invoke('CONTENT:CATALOG_ALBUM', id),
+        playAlbum: ({ albumId, startIndex = 0, shuffle = false, trackId, repeat = false }) =>
+            ipcRenderer.invoke('NAV:PLAY_URI', { uri: 'album:' + albumId, startIndex, shuffle, trackId, repeat }),
+        repeatAlbum: (id, enabled) => ipcRenderer.invoke('CONTENT:REPEAT_ALBUM', id, enabled),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),
         removeStation: (id) => ipcRenderer.invoke('CONTENT:REMOVE_STATION', id),
         fetchLyrics: (artist, title, album, duration) => ipcRenderer.invoke('CONTENT:FETCH_LYRICS', artist, title, album, duration)

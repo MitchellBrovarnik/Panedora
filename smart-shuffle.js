@@ -161,7 +161,7 @@ function spaceTurns(order, previous, start = 0) {
     return order;
 }
 
-function weightedOrder(ids, weights, previous) {
+function weightedOrder(ids, weights, previous, prepared) {
     const turns = [];
     // Randomize each station's starting point, then spread its extra draws
     // around the round instead of putting duplicate tickets in a single bag.
@@ -171,7 +171,11 @@ function weightedOrder(ids, weights, previous) {
         for (let i = 0; i < count; i++) turns.push({ id, position: (i + offset) / count });
     }
     turns.sort((a, b) => a.position - b.position);
-    return spaceTurns(turns.map(turn => turn.id), previous);
+    const order = turns.map(turn => turn.id);
+    // Prefer the prepared station unless spacing needs a different opener.
+    const index = order.indexOf(prepared);
+    if (index > 0) order.unshift(...order.splice(index, 1));
+    return spaceTurns(order, previous);
 }
 
 // Undefined is the original even shuffle. An empty map is a weighted
@@ -225,7 +229,7 @@ function captureRound(mix, members, finished = false) {
 
 // Validate against the old quotas before applying edits. Keep completed turns
 // first and retain the unfinished turn if that station still has one due.
-function reconcileRound(round, ids, weights, oldWeights = weights) {
+function reconcileRound(round, ids, weights, oldWeights = weights, nextMembers) {
     if (!round || !Array.isArray(round.completed) || !Array.isArray(round.remaining) ||
         !Array.isArray(round.recent)) return null;
     const known = counts([...round.completed, ...round.remaining]);
@@ -261,7 +265,9 @@ function reconcileRound(round, ids, weights, oldWeights = weights) {
         remaining.splice(gap, 0, repeat);
     }
     const next = round.next;
-    const keepPreview = !changed && matchesRound(next, members, weights);
+    // The checkpoint includes deferred turns. The preview only contains
+    // playable stations, so validate its full quotas against that set.
+    const keepPreview = matchesRound(next, nextMembers ?? members, weights);
     return { name: round.name, completed, remaining, recent, ...(keepPreview && { next }) };
 }
 

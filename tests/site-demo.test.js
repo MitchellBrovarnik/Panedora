@@ -164,6 +164,11 @@ test('artist browsing, album order, song radio and Reset use the silent sample c
     const generation = s.state.playbackGeneration;
     d.querySelector('#search-albums .card').dispatchEvent(new s.w.KeyboardEvent('keydown',
         { key: 'Enter', bubbles: true, cancelable: true }));
+    await tick();
+    assert.equal(s.state.playbackGeneration, generation, 'Browsing an album leaves the player alone');
+    assert.equal(d.querySelectorAll('#album-tracks .album-track').length, 3);
+    d.getElementById('album-play').click();
+    await tick();
     assert.equal(s.state.playbackGeneration, generation + 1);
     assert.equal(s.state.track, 'After Hours');
     await player.next();
@@ -172,6 +177,7 @@ test('artist browsing, album order, song radio and Reset use the silent sample c
     assert.equal(s.state.track, 'Last Train');
     await player.next();
     assert.equal(s.state.isPlaying, false);
+    d.getElementById('album-back').click();
     d.getElementById('artist-radio').click();
     assert.equal(s.state.onDemand, false);
     assert.equal(s.state.stationName, 'Night Drive Radio');
@@ -190,6 +196,98 @@ test('artist browsing, album order, song radio and Reset use the silent sample c
     assert.equal(s.app.catalogArtist, null);
     assert.equal(s.state.onDemand, false);
     assert.equal(s.state.history.length, 0);
+    assert.equal(s.forbidden(), 0);
+});
+
+test('sample album plays one full pass from the selected row or in shuffle order', async t => {
+    const s = await setup(t), d = s.document;
+    const { content, player } = s.w.api;
+    const current = () => d.querySelector('#album-tracks .album-row.is-current .album-track[aria-current="true"]');
+    s.api.renderPage('search');
+    await content.search('Night Drive');
+    d.querySelector('#search-albums .card').click();
+    await tick();
+    const album = await content.album('album-night-drive');
+    const checkPass = async (order, shuffled) => {
+        for (const index of order) {
+            assert.equal(s.state.track, album.tracks[index].title);
+            assert.equal(s.state.coverArt, album.image);
+            assert.equal(s.state.albumId, album.id);
+            assert.equal(s.state.albumIndex, index);
+            assert.equal(s.state.albumShuffle, shuffled);
+            assert.equal(current()?.closest('.album-row').dataset.index, String(index));
+            assert.ok(s.state.isPlaying);
+            await player.next({ natural: true });
+        }
+        assert.ok(s.state.trackEnded && !s.state.isPlaying);
+        assert.equal(current(), null);
+    };
+    d.querySelector('#album-tracks [data-index="1"] .album-track').click();
+    await tick();
+    await checkPass([1, 2, 0], false);
+    await player.play();
+    assert.equal(s.state.albumIndex, 1);
+    assert.ok(s.state.isPlaying && !s.state.trackEnded);
+    const generation = s.state.playbackGeneration;
+    assert.ok((await content.playAlbum({ albumId: album.id, startIndex: 1, trackId: album.tracks[0].id })).error);
+    assert.equal(s.state.playbackGeneration, generation);
+    s.w.Math.random = () => .51;
+    d.getElementById('album-shuffle').click();
+    await tick();
+    await checkPass([0, 2, 1], true);
+    assert.deepEqual(Array.from((await content.album(album.id)).tracks, track => track.title),
+        ['After Hours', 'City Lights', 'Last Train'], 'The track list keeps its original order');
+    d.getElementById('demo-reset').click();
+    assert.equal(s.app.catalogAlbum, null);
+    assert.equal(s.state.albumId, null);
+    assert.equal(s.state.albumIndex, null);
+    assert.equal(s.state.albumShuffle, false);
+    assert.equal(s.forbidden(), 0);
+});
+
+test('sample album repeat reuses the selected order and switches off without interrupting playback', async t => {
+    const s = await setup(t), d = s.document;
+    const { content, player } = s.w.api;
+    s.api.renderPage('search');
+    await content.search('Night Drive');
+    d.querySelector('#search-albums .card').click();
+    await tick();
+    const repeat = d.getElementById('album-repeat');
+    const generation = s.state.playbackGeneration;
+    assert.equal(repeat.getAttribute('aria-pressed'), 'false');
+    repeat.click();
+    await tick();
+    assert.equal(repeat.getAttribute('aria-pressed'), 'true');
+    assert.equal(s.state.playbackGeneration, generation);
+    d.querySelector('#album-tracks [data-index="1"] .album-track').click();
+    await tick();
+    assert.equal(s.state.repeatAlbumId, 'album-night-drive');
+    assert.equal(s.state.albumRepeat, true);
+    assert.equal(await content.repeatAlbum('album-focus', false), false);
+    const finish = async order => {
+        for (const index of order) {
+            assert.equal(s.state.albumIndex, index);
+            assert.ok(s.state.isPlaying && !s.state.trackEnded);
+            await player.next({ natural: true });
+        }
+    };
+    await finish([1, 2, 0, 1]);
+    const before = s.state.playbackGeneration;
+    repeat.click();
+    await tick();
+    assert.equal(s.state.playbackGeneration, before);
+    assert.equal(s.state.albumRepeat, false);
+    await finish([2, 0]);
+    assert.ok(!s.state.isPlaying && s.state.trackEnded);
+
+    s.w.Math.random = () => .51;
+    await content.playAlbum({ albumId: 'album-night-drive', shuffle: true, repeat: true });
+    s.w.Math.random = () => .05;
+    await finish([0, 2, 1, 0, 2, 1]);
+    await content.playItem({ type: 'station', id: 'focus' });
+    assert.equal(s.state.repeatAlbumId, null);
+    assert.equal(s.state.albumRepeat, false);
+    assert.equal(await content.repeatAlbum('album-night-drive', true), false);
     assert.equal(s.forbidden(), 0);
 });
 
@@ -359,6 +457,11 @@ test('the sample editor separates Save from play and keeps draft changes local',
     d.getElementById('mix-cancel').click();
     assert.equal((await content.getMix()).presets.length, 1);
     await open();
+    assert.equal(d.getElementById('mix-save').disabled, true);
+    assert.equal(d.getElementById('mix-play').disabled, true);
+    const tune = d.getElementById('mix-tune');
+    tune.value = '';
+    tune.dispatchEvent(new s.w.Event('change'));
     d.getElementById('mix-play').click();
     await tick();
     assert.equal(s.state.isShuffle, true);

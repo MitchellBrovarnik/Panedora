@@ -1212,6 +1212,7 @@ const AppState = {
     searchResults: null,
     searchQuery: '',
     catalogArtist: null,
+    catalogAlbum: null,
     isLoading: true,
     isLoggedIn: false,
     premium: false,
@@ -1305,6 +1306,7 @@ function renderPage(page, origin = null) {
     if (AppState.currentPage === 'settings') {
         void window.api?.shortcuts?.record(null).catch(() => {});
     }
+    AppState.catalogAlbum = null;
     AppState.currentPage = page;
 
     // Update nav highlighting
@@ -1316,8 +1318,6 @@ function renderPage(page, origin = null) {
     const mainScroll = document.getElementById('main-scroll');
     if (mainScroll) mainScroll.scrollTop = 0;
 
-    // Show/hide search bar
-    DOM.searchContainer.style.display = page === 'search' ? 'block' : 'none';
     updateHeaderVisibility();
 
     // Hide lyrics when leaving Now Playing page
@@ -1451,8 +1451,8 @@ function renderHomePage() {
                         submitBtn.disabled = false;
                         document.getElementById('login-password').value = '';
                     }
-                } catch (err) {
-                    console.error('[UI] Login error:', err);
+                } catch {
+                    console.error('[UI] Sign-in failed.');
                     errorEl.textContent = 'Connection error. Please try again.';
                     errorEl.style.display = 'block';
                     submitBtn.textContent = 'Sign In';
@@ -1497,6 +1497,12 @@ function stationsByRecency() {
     return [...AppState.stations].sort((a, b) => time(b) - time(a));
 }
 
+function stationsForHome() {
+    // The website demo has no desktop profile and uses its local play dates.
+    if (AppState.stations[0]?.homeIndex == null) return stationsByRecency();
+    return [...AppState.stations].sort((a, b) => a.homeIndex - b.homeIndex);
+}
+
 function isShuffleCollectionStation(station) {
     return station?.isShuffle === true || station?.isQuickMix === true || station?.stationType === 'QUICKMIX' ||
         ['Shuffle', 'QuickMix', 'Shuffle Stations'].includes(station?.name);
@@ -1509,7 +1515,7 @@ function updateHomeGrids() {
     const moreSection = document.getElementById('home-more-section');
     if (!recentContainer) return;
 
-    const sortedStations = stationsByRecency();
+    const sortedStations = stationsForHome();
     const recentStations = sortedStations.slice(0, 6);
     const moreStations = sortedStations.slice(6, 12);
     const cardMap = new Map(Array.from(
@@ -1747,13 +1753,211 @@ async function openCatalogArtist(artist, host) {
     }
 }
 
+// Browse without replacing the current source. Keep the search/artist results
+// underneath, and ignore late replies after Back, another album or sign-out.
+async function openCatalogAlbum(item, returnScroll) {
+    if (!AppState.premium || AppState.currentPage !== 'search') return;
+    const scroll = document.getElementById('main-scroll');
+    const scrollTop = returnScroll ?? scroll.scrollTop;
+    const view = { id: item.id, repeat: false };
+    AppState.catalogAlbum = view;
+    updateHeaderVisibility();
+    scroll.scrollTop = 0;
+    DOM.pageContent.innerHTML = `<div id="catalog-album">
+        <section class="radio-feature">
+            <div class="radio-line">
+                <button class="radio-link" id="album-back">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M20 12H4M11 5l-7 7 7 7"/></svg>
+                    Back to ${AppState.catalogArtist ? 'artist' : 'search'}
+                </button><span class="radio-live">Album</span>
+            </div>
+            <div class="album-body">
+                <div class="radio-art" aria-hidden="true">
+                    <span class="radio-sleeve"><span class="vinyl"></span><span class="radio-cover radio-collage"></span></span>
+                </div>
+                <div class="radio-heading">
+                    <h1>${escapeHtml(item.name)}</h1>
+                    <p class="radio-artist">${escapeHtml(item.artist)}</p>
+                    <p class="album-meta"></p>
+                </div>
+                <div class="radio-actions">
+                    <button id="album-play" class="radio-action" disabled>
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                            <path d="M7 4v16l12-8z"/></svg>Play album
+                    </button>
+                    <button id="album-shuffle" class="radio-action" disabled>
+                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c6 0 8-12 14-12h2m-3-3 3 3-3 3"/></svg>Shuffle
+                    </button>
+                    <button id="album-repeat" class="radio-action" disabled aria-label="Repeat album" aria-pressed="false" title="Repeat album">
+                        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                            stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="m16 2 3 3-3 3M19 5H8a5 5 0 0 0-5 5v2m5 10-3-3 3-3m-3 3h11a5 5 0 0 0 5-5v-2"/></svg>
+                    </button>
+                </div>
+            </div>
+        </section>
+        <section class="radio-browse" aria-label="Album tracks">${createLoadingSpinner('Loading tracks…')}</section>
+    </div>`;
+    const page = document.getElementById('catalog-album');
+    // Keep the album bookmark available even if Pandora is slow to list tracks.
+    const collect = window.DesktopLibrary?.collectionButton?.(item);
+    if (collect) page.querySelector('.radio-actions').append(collect);
+    const cover = page.querySelector('.radio-cover');
+    cover.append(window.RadioHome.image(item.image));
+    const back = page.querySelector('#album-back');
+    back.onclick = () => {
+        AppState.catalogAlbum = null;
+        updateHeaderVisibility();
+        renderSearchPage();
+        scroll.scrollTop = scrollTop;
+        Array.from(document.querySelectorAll('#search-albums .card')).find(card =>
+            card.dataset.id === item.id)?.focus({ preventScroll: true });
+    };
+    back.focus({ preventScroll: true });
+    let album;
+    try { album = await window.api.content.album(item.id); }
+    catch { /* Offer a retry below. */ }
+    if (AppState.catalogAlbum !== view) return;
+    const panel = page.querySelector('.radio-browse');
+    if (album?.id !== item.id || !album.tracks?.length) {
+        panel.innerHTML = createEmptyState('Album unavailable', album?.error || 'Could not load the track list.') +
+            '<button class="radio-action" id="album-retry">Try again</button>';
+        panel.querySelector('button').onclick = () => openCatalogAlbum(item, scrollTop);
+        return;
+    }
+    if (album.image && album.image !== item.image) cover.replaceChildren(window.RadioHome.image(album.image));
+    const artist = album.artist || item.artist || '';
+    const title = page.querySelector('h1');
+    title.title = title.textContent = album.name || item.name;
+    page.querySelector('.radio-artist').textContent = artist;
+    renderAlbumTracks(view, page, album, artist);
+}
+
+function renderAlbumTracks(view, page, album, artist) {
+    const panel = page.querySelector('.radio-browse');
+    const { tracks } = album;
+    const meta = [album.year, tracks.length + (tracks.length === 1 ? ' song' : ' songs')];
+    if (tracks.every(track => track.duration > 0)) {
+        const seconds = Math.floor(tracks.reduce((sum, track) => sum + track.duration, 0));
+        meta.push(`${Math.floor(seconds / 60)} min ${seconds % 60} sec`);
+    }
+    page.querySelector('.album-meta').textContent = meta.filter(Boolean).join('  ·  ');
+    panel.innerHTML = `<h2>Tracks</h2>
+        <div class="album-columns" aria-hidden="true"><span>#</span>Title
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></svg>
+        </div>
+        <ol id="album-tracks">${tracks.map((track, index) => albumTrackRow(track, index, artist)).join('')}</ol>`;
+
+    const available = tracks.filter(track => track.playable).length;
+    const start = page.querySelector('#album-play');
+    const shuffle = page.querySelector('#album-shuffle');
+    const repeat = page.querySelector('#album-repeat');
+    async function play(startIndex, shuffle, trackId) {
+        if (AppState.catalogAlbum !== view) return;
+        const selection = { albumId: album.id, startIndex, shuffle };
+        if (trackId) selection.trackId = trackId;
+        if (view.repeat) selection.repeat = true;
+        view.selection = selection;
+        repeat.disabled = true;
+        let result;
+        try { result = await returnAfterSelection(window.api.content.playAlbum(selection)); }
+        catch { result = { error: 'Could not play this album. Please try again.' }; }
+        if (AppState.catalogAlbum !== view || view.selection !== selection) return;
+        view.selection = null;
+        syncAlbumTrack();
+        if (result?.error) showErrorToast(result.error);
+    }
+    start.disabled = !available;
+    shuffle.disabled = available < 2;
+    start.onclick = () => play(0, false);
+    shuffle.onclick = () => play(0, true);
+    repeat.onclick = async () => {
+        if (AppState.catalogAlbum !== view) return;
+        if (AppState.playerState.repeatAlbumId !== view.id) {
+            view.repeat = !view.repeat;
+            syncAlbumTrack();
+            return;
+        }
+        view.changingRepeat = true;
+        repeat.disabled = true;
+        let ok;
+        try { ok = await window.api.content.repeatAlbum(view.id, !view.repeat); }
+        catch { ok = false; }
+        if (AppState.catalogAlbum !== view) return;
+        view.changingRepeat = false;
+        syncAlbumTrack();
+        if (!ok && !view.selection && view.hasSession) showErrorToast('Could not change album repeat. Please try again.');
+    };
+    panel.querySelectorAll('.album-row').forEach((row, index) => {
+        const track = tracks[index];
+        if (!track.playable) return;
+        row.querySelector('.album-track').onclick = () => play(index, false, track.id);
+        window.SongQueue?.addButton(row, track);
+        const collect = window.DesktopLibrary?.collectionButton?.(track);
+        if (collect) row.append(collect);
+    });
+    syncAlbumTrack();
+}
+
+function albumTrackRow(track, index, artist) {
+    const credit = track.artist && track.artist !== artist ? ' · ' + track.artist : '';
+    return `<li class="album-row" data-index="${index}">
+        <button class="album-track" title="${escapeAttribute(track.title + credit)}" ${track.playable ? '' : 'disabled'}>
+            <span>${index + 1}</span>
+            <span class="album-label">
+                <span>${escapeHtml(track.title)}<small>${escapeHtml(credit)}</small></span>
+                ${track.playable ? '' : '<small>Unavailable</small>'}
+                <svg width="19" height="18" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true">
+                    <path d="M2 6v6M7 2v14M12 5v8M17 3v12"/></svg>
+            </span>
+            <span>${track.duration ? formatTime(track.duration) : '–'}</span>
+        </button>
+    </li>`;
+}
+
+function syncAlbumTrack() {
+    const list = document.getElementById('album-tracks');
+    if (!list) return;
+    const view = AppState.catalogAlbum;
+    const { albumPlayback, albumId, albumIndex, albumShuffle, trackEnded, repeatAlbumId, albumRepeat } = AppState.playerState;
+    // Before playback Repeat is a choice for the next start. Once playing,
+    // the session owns it, even when a queued song interrupts the album.
+    if (repeatAlbumId === view.id) view.repeat = !!albumRepeat;
+    else if (view.hasSession) view.repeat = false;
+    view.hasSession = repeatAlbumId === view.id;
+    const repeat = document.getElementById('album-repeat');
+    repeat.disabled = document.getElementById('album-play').disabled || !!(view.selection || view.changingRepeat ||
+        (view.hasSession && AppState.playerState.stationLoading));
+    repeat.setAttribute('aria-pressed', String(view.repeat));
+    repeat.title = view.repeat ? 'Turn off album repeat' : 'Repeat album';
+    const active = albumPlayback && albumId === view.id && !trackEnded;
+    const current = active ? list.children[albumIndex] : null;
+    const previous = list.querySelector('.is-current');
+    document.getElementById('album-shuffle').classList.toggle('is-current', !!(active && albumShuffle));
+    if (previous === current) return;
+    previous?.classList.remove('is-current');
+    previous?.querySelector('.album-track').removeAttribute('aria-current');
+    if (current) {
+        current.classList.add('is-current');
+        current.querySelector('.album-track').setAttribute('aria-current', 'true');
+        if (list.scrollHeight > list.clientHeight) current.scrollIntoView({ block: 'nearest', container: 'nearest' });
+    }
+}
+
 function renderSearchPage() {
+    if (AppState.catalogAlbum) return;
     const view = AppState.catalogArtist;
     if (!view && !AppState.searchResults) {
         DOM.pageContent.innerHTML = AppState.searchQuery.length >= 2
             ? createLoadingSpinner('Searching…')
             : createEmptyState('Search Pandora', AppState.searchQuery
-                ? 'Type at least two characters to search.' : 'Find songs, artists, albums, and stations');
+                ? 'Type at least two characters to search.'
+                : AppState.premium ? 'Find songs, artists, albums, and stations' : 'Find songs, artists, and stations');
         return;
     }
     renderCatalogResults(view);
@@ -1763,7 +1967,8 @@ function renderCatalogResults(view, host) {
     const container = host?.container || DOM.pageContent;
     const refocusBack = container.querySelector('#catalog-back') === document.activeElement;
     const results = view ? view.results : AppState.searchResults;
-    const { songs = [], albums = [], artists = [], stations = [], onDemand } = results || {};
+    const { songs = [], artists = [], stations = [], onDemand } = results || {};
+    const albums = AppState.premium && onDemand ? results.albums || [] : [];
     let html = '';
     if (view) {
         html += `<button class="back-btn" id="catalog-back">← ${host ? host.backLabel || 'Artists' : 'Search results'}</button>
@@ -1783,7 +1988,7 @@ function renderCatalogResults(view, host) {
         html += `<section class="search-section"><h2 class="section-title">${label}</h2>
             <div class="card-grid" id="search-${key}">${items.map(item => createCard(item.image, item.name,
                 key === 'albums' ? item.artist || 'Album' : key === 'artists' ? (onDemand === false ? 'Artist radio' : 'Artist') : 'Station', item.id,
-                { browse: key === 'artists' && onDemand })).join('')}</div></section>`;
+                { browse: key === 'albums' || (key === 'artists' && onDemand) })).join('')}</div></section>`;
     }
     if (!songs.length && !albums.length && !artists.length && !stations.length) {
         if (view && !results && !view.error) html += createLoadingSpinner('Loading artist…');
@@ -1838,7 +2043,7 @@ function renderCatalogResults(view, host) {
     }
     bindRows('#search-songs .track-row', songs, (song, button) => play({ ...song,
         type: button ? 'song-radio' : onDemand ? 'catalog-track' : 'song' }));
-    bindRows('#search-albums .card', albums, album => play(album));
+    bindRows('#search-albums .card', albums, album => openCatalogAlbum(album));
     bindRows('#search-artists .card', artists, artist => onDemand ? openCatalogArtist(artist) : play(artist));
     bindRows('#search-stations .card', stations, station => play({ ...station, type: 'station',
         id: station.stationId || station.stationFactoryPandoraId || station.pandoraId || station.id }));
@@ -1910,40 +2115,61 @@ async function editLocalMix(fresh = false, presetName = null) {
     const dialog = document.createElement('dialog');
     dialog.id = 'mix-editor';
     dialog.setAttribute('aria-label', 'Edit Shuffle Stations');
-    dialog.innerHTML = `<h2>Shuffle Stations</h2>
-        <div class="mix-sources">
+    dialog.innerHTML = `<div class="mix-header">
+          <h2><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c2 0 3.5-1.5 5-3.5m4-5C15.5 7.5 17 6 19 6h2m-3-3 3 3-3 3"/></svg>Edit mix</h2>
           <label>Shuffle source
             <select aria-label="Shuffle source" aria-describedby="mix-source-description">
               <option value="pandora">Sample Shuffle</option>
               <option value="custom">Custom · Local</option>
             </select>
           </label>
-          <label id="mix-tune-field" hidden>Listening mode
-            <select id="mix-tune" aria-label="Listening mode" aria-describedby="mix-mode-help">
-              <option value="">My Station</option>
-            </select>
-          </label>
-          <label id="mix-distribution-field" hidden>Shuffle style
-            <select id="mix-distribution" aria-label="Shuffle style" aria-describedby="mix-source-description">
-              <option value="even">Even</option>
-              <option value="weighted">Weighted</option>
-            </select>
-          </label>
         </div>
-        <p class="mix-explanation"><span id="mix-source-description"></span>
-          <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> for now.</span></p>
-        <section><div class="mix-presets">
-          <select aria-label="Saved mixes">
-            <button type="button"><selectedcontent></selectedcontent></button>
-            <option value="">New mix</option>
-          </select>
-          <input type="text" placeholder="Mix name (required)" aria-label="Mix name" maxlength="40">
-          <button type="button" id="mix-delete" hidden disabled>Remove mix</button></div>
-          <div class="mix-selection-actions"><button type="button" id="mix-all">Select all</button>
-          <button type="button" id="mix-none">Clear selection</button>
-          <button type="button" id="mix-import">Copy sample mix</button></div>
-          <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
-          <div class="mix-options"></div>
+        <section>
+          <div class="mix-presets">
+            <label>Saved mixes
+              <select aria-label="Saved mixes">
+                <button type="button"><selectedcontent></selectedcontent></button>
+                <option value="">New mix</option>
+              </select>
+            </label>
+            <label>Mix name<input type="text" placeholder="Mix name (required)" aria-label="Mix name" maxlength="40"></label>
+            <button type="button" id="mix-delete" hidden disabled>Remove mix</button>
+          </div>
+          <div class="mix-library" role="group" aria-labelledby="mix-stations-title">
+            <div class="mix-list-heading">
+              <h3 id="mix-stations-title">Stations</h3>
+              <div class="mix-selection-actions">
+                <button type="button" id="mix-all">Select all</button>
+                <button type="button" id="mix-none">Clear selection</button>
+                <button type="button" id="mix-import">Copy sample mix</button>
+              </div>
+            </div>
+            <input type="search" id="mix-filter" placeholder="Filter stations" aria-label="Filter stations">
+            <div class="mix-filters" role="group" aria-label="Filter by snooze status">
+              <button type="button" data-mix-filter="all" title="All available stations">All <span></span></button>
+              <button type="button" data-mix-filter="awake" title="Selected stations that can play">Awake <span></span></button>
+              <button type="button" data-mix-filter="snoozed" title="Stations snoozed in this mix">Snoozed <span></span></button>
+            </div>
+            <div class="mix-options"></div>
+          </div>
+        </section>
+        <div class="mix-settings" role="group" aria-label="Mix settings">
+          <h3>Playback</h3>
+          <div class="mix-sources">
+            <label id="mix-tune-field" hidden>Listening mode
+              <select id="mix-tune" aria-label="Listening mode" aria-describedby="mix-mode-help">
+                <option value="">My Station</option>
+              </select>
+            </label>
+            <label id="mix-distribution-field" hidden>Shuffle style
+              <select id="mix-distribution" aria-label="Shuffle style" aria-describedby="mix-source-description">
+                <option value="even">Even</option>
+                <option value="weighted">Weighted</option>
+              </select>
+            </label>
+          </div>
+          <p class="mix-explanation"><span id="mix-source-description"></span>
+            <span id="mix-mode-help" hidden>If a station doesn’t offer this mode, it uses <strong>My Station</strong> for now.</span></p>
           <details class="mix-round" name="mix-tools">
             <summary>Round progress <span><progress aria-hidden="true" hidden></progress><span id="mix-round-count"></span></span></summary>
             <div class="mix-round-controls">
@@ -1961,7 +2187,8 @@ async function editLocalMix(fresh = false, presetName = null) {
                 'Favors unrated songs. Songs you’ve thumbed up can still play.')}
             ${smartChoice('mix-preload', 'Preload next station', 'Experimental',
                 'Sets the next station’s mode on Pandora and buffers audio for faster skips and transitions.')}
-          </details></section>
+          </details>
+        </div>
         <p role="status"></p>
         <div class="mix-actions"><button type="button" id="mix-cancel">Cancel</button>
           <button type="button" id="mix-save">Save</button>
@@ -2005,7 +2232,8 @@ async function editLocalMix(fresh = false, presetName = null) {
     }
     const smart = find('.mix-smart');
     // The static site plays samples and has no station fragments.
-    smart.hidden = window.api.platform === 'demo';
+    const demo = window.api.platform === 'demo';
+    smart.hidden = demo;
     const choices = { avoidRecent: find('#mix-recent'), preferUnrated: find('#mix-unrated'), preload: find('#mix-preload') };
     const smartOptions = () => {
         const enabled = Object.entries(choices).filter(([, box]) => box.checked);
@@ -2022,24 +2250,131 @@ async function editLocalMix(fresh = false, presetName = null) {
     smart.onchange = () => { describeSmart(); updateActions(); };
     const boxes = [];
     const list = find('.mix-options');
+    const search = find('#mix-filter');
+    const filters = find('.mix-filters');
+    filters.hidden = demo;
+    let stationFilter = 'all';
     const distribution = find('#mix-distribution');
     const weighted = () => distribution.value === 'weighted';
     // Keep the draft separate from the saved preset, even across filter and selection changes.
-    let weights;
+    let weights, snoozes, expiryTimer;
     const turns = id => weights.get(id) ?? 1;
-    function selectDistribution(preset) {
-        distribution.value = preset?.weights && !smart.hidden ? 'weighted' : 'even';
+    const snoozeDurations = new Map([[1, '1 hour'], [6, '6 hours'], [24, '24 hours'], [168, '7 days'], [0, 'Until I wake it']]);
+    function selectStations(preset) {
+        stationFilter = 'all';
+        distribution.value = preset?.weights && !demo ? 'weighted' : 'even';
         weights = new Map(Object.entries(preset?.weights || {}));
+        // Existing deadlines never move. New durations start when Save is pressed.
+        snoozes = new Map(Object.entries(preset?.snoozes || {}).map(([id, until]) => [id, { until }]));
+        scheduleExpiry(preset?.snoozes);
+    }
+    function scheduleExpiry(saved, checkedAt = 0) {
+        clearTimeout(expiryTimer);
+        const now = Date.now();
+        let next = Infinity, expired = false;
+        // Wake now can remove a deadline from the draft. Its saved expiry
+        // still changes the round total and can make that edit unnecessary.
+        for (const [id, until] of Object.entries(saved || {})) {
+            if (until <= checkedAt) continue;
+            if (until > now) next = Math.min(next, until);
+            else {
+                if (snoozes.get(id)?.until === until) snoozes.delete(id);
+                expired = true;
+            }
+        }
+        if (expired) void refreshRoundProgress();
+        // One timer for the open editor. Between deadlines only the time
+        // labels change, leaving the station controls and focus alone.
+        if (next < Infinity) expiryTimer = setTimeout(() => {
+            if (!dialog.open) return;
+            if (scheduleExpiry(saved, now)) {
+                const field = document.activeElement?.closest('.mix-station select');
+                updateStationControls();
+                // Chromium can keep a hidden picker open and show it again
+                // under Awake. Reattach only the field whose row just left.
+                if (field?.parentElement?.querySelector('label[hidden]')) field.replaceWith(field);
+                updateActions();
+            } else {
+                for (const time of list.querySelectorAll('time')) {
+                    time.textContent = snoozeRemaining(Date.parse(time.dateTime));
+                }
+            }
+        }, Math.min(next - now, 60000));
+        return expired;
+    }
+    function snoozeRemaining(until) {
+        const minutes = Math.max(1, Math.ceil((until - Date.now()) / 60000));
+        const hours = Math.floor(minutes / 60);
+        if (hours >= 24) return Math.floor(hours / 24) + 'd' + (hours % 24 ? ' ' + hours % 24 + 'h' : '') + ' left';
+        if (!hours) return minutes + 'm left';
+        return hours + 'h' + (minutes % 60 ? ' ' + minutes % 60 + 'm' : '') + ' left';
+    }
+    function snoozeOptions(keep) {
+        const now = Date.now();
+        const entries = [];
+        for (const [id, { hours, until }] of snoozes) {
+            if (!keep(id) || (until && until <= now)) continue;
+            entries.push([id, until ?? (hours ? now + hours * 3600000 : 0)]);
+        }
+        return entries.length ? { snoozes: Object.fromEntries(entries) } : {};
     }
     function sameDistribution(item) {
         return !!item.weights === weighted() &&
             (!weighted() || item.ids.every(id => (item.weights[id] ?? 1) === turns(id)));
     }
-    function updateWeights() {
+    function updateSnooze(box) {
+        const label = box.parentElement;
+        const row = label.parentElement;
+        let field = row.querySelector('.mix-snooze');
+        const caption = label.querySelector('small');
+        if (!box.checked) {
+            field?.remove();
+            caption.textContent = '';
+            return;
+        }
+        if (!field) {
+            field = document.createElement('select');
+            field.className = 'mix-snooze';
+            field.setAttribute('aria-label', 'Snooze ' + box.dataset.stationName);
+            field.add(new Option('Snooze', 'status'));
+            field.options[0].disabled = true;
+            field.add(new Option('Wake now', ''));
+            for (const [hours, text] of snoozeDurations) field.add(new Option(text, String(hours)));
+            field.onchange = () => {
+                if (field.value === '') snoozes.delete(box.value);
+                else snoozes.set(box.value, { hours: Number(field.value) });
+                // Return focus before hiding the selected Wake now option.
+                filterStations();
+                updateSnooze(box);
+                updateActions();
+            };
+            row.append(field);
+        }
+        const item = snoozes.get(box.value);
+        const detail = !item ? '' : item.until ? 'Until ' + new Date(item.until).toLocaleString(undefined, {
+            month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'
+        }) : item.hours ? 'For ' + snoozeDurations.get(item.hours) + ' after saving' : 'Until you wake it';
+        caption.textContent = detail;
+        if (item?.until) {
+            const time = document.createElement('time');
+            time.dateTime = new Date(item.until).toISOString();
+            time.textContent = snoozeRemaining(item.until);
+            caption.prepend(time, ' ');
+        }
+        field.title = item ? 'Snoozed in this mix · ' + detail : 'Temporarily skip this station in this mix';
+        field.classList.toggle('is-snoozed', !!item);
+        field.options[0].textContent = item ? 'Snoozed' : 'Snooze';
+        field.options[1].hidden = !item;
+        field.value = 'status';
+    }
+    function updateStationControls() {
+        filterStations();
+        if (demo) return;
         const enabled = weighted();
         for (const box of boxes) {
             const label = box.parentElement;
-            let field = label.nextElementSibling;
+            updateSnooze(box);
+            let field = label.parentElement.querySelector('.mix-weight');
             if (!enabled || !box.checked) {
                 field?.remove();
                 continue;
@@ -2047,7 +2382,7 @@ async function editLocalMix(fresh = false, presetName = null) {
             if (!field) {
                 field = document.createElement('select');
                 field.className = 'mix-weight';
-                field.setAttribute('aria-label', 'Turns per round for ' + label.textContent);
+                field.setAttribute('aria-label', 'Turns per round for ' + box.dataset.stationName);
                 for (const n of [1, 2, 3]) field.add(new Option(n + '×', String(n)));
                 field.onchange = () => {
                     if (field.value === '1') weights.delete(box.value);
@@ -2065,6 +2400,7 @@ async function editLocalMix(fresh = false, presetName = null) {
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.value = station.stationId;
+        box.dataset.stationName = station.name;
         box.checked = settings.mode === 'all' || settings.ids.includes(box.value);
         boxes.push(box);
         label.append(box);
@@ -2074,24 +2410,52 @@ async function editLocalMix(fresh = false, presetName = null) {
         }
         const row = document.createElement('div');
         row.className = 'mix-station';
-        label.append(station.name);
+        const caption = document.createElement('span');
+        caption.append(station.name, document.createElement('small'));
+        label.append(caption);
         row.append(label);
         list.append(row);
     }
     const empty = document.createElement('span');
-    empty.textContent = boxes.length ? 'No matching stations.' : 'No stations available for Shuffle.';
-    empty.hidden = !!boxes.length;
     list.append(empty);
-    find('#mix-filter').oninput = event => {
-        const query = event.target.value.trim().toLowerCase();
+    function filterStations() {
+        const query = search.value.trim().toLowerCase();
+        const filtered = !!query || stationFilter !== 'all';
         // Keep the centered dialog and search field still as results shrink.
-        if (!query) list.style.height = '';
+        if (!filtered) list.style.height = '';
         else if (!list.style.height) list.style.height = list.getBoundingClientRect().height + 'px';
-        for (const box of boxes) box.parentElement.hidden = !box.parentElement.textContent.toLowerCase().includes(query);
+        const counts = { all: 0, awake: 0, snoozed: 0 };
+        const focused = document.activeElement?.closest('.mix-station');
+        for (const box of boxes) {
+            const matches = box.dataset.stationName.toLowerCase().includes(query);
+            const group = box.checked && (snoozes.has(box.value) ? 'snoozed' : 'awake');
+            if (matches) {
+                counts.all++;
+                if (group) counts[group]++;
+            }
+            box.parentElement.hidden = !matches || (stationFilter !== 'all' && group !== stationFilter);
+        }
+        for (const button of filters.children) {
+            const key = button.dataset.mixFilter;
+            button.setAttribute('aria-pressed', String(key === stationFilter));
+            button.querySelector('span').textContent = '(' + counts[key] + ')';
+            if (key === stationFilter && focused?.querySelector('label[hidden]')) button.focus({ preventScroll: true });
+        }
+        empty.hidden = counts[stationFilter] > 0;
+        empty.textContent = !boxes.length ? 'No stations available for Shuffle.' :
+            query || stationFilter === 'all' ? 'No matching stations.' : 'No ' + stationFilter + ' stations in this mix.';
+        const all = find('#mix-all'), none = find('#mix-none');
+        const selected = stationFilter === 'all' ? counts.awake + counts.snoozed : counts[stationFilter];
+        all.textContent = filtered ? 'Select matches' : 'Select all';
+        none.textContent = filtered ? 'Clear matches' : 'Clear selection';
+        all.disabled = saving || counts[stationFilter] === selected;
+        none.disabled = saving || !selected;
+    }
+    search.oninput = () => { filterStations(); list.scrollTop = 0; };
+    for (const button of filters.children) button.onclick = () => {
+        stationFilter = button.dataset.mixFilter;
+        filterStations();
         list.scrollTop = 0;
-        empty.hidden = boxes.some(box => !box.parentElement.hidden);
-        find('#mix-all').textContent = query ? 'Select matches' : 'Select all';
-        find('#mix-none').textContent = query ? 'Clear matches' : 'Clear selection';
     };
     const presets = [...(settings.presets || [])];
     const removedPresets = [];
@@ -2101,50 +2465,68 @@ async function editLocalMix(fresh = false, presetName = null) {
     const picker = find('.mix-presets select'), name = find('.mix-presets input');
     const round = find('.mix-round'), remember = find('#mix-remember');
     const restart = find('#mix-restart'), keep = find('#mix-keep');
-    round.hidden = smart.hidden;
-    let progress, restartChoice;
+    round.hidden = demo;
+    // In a tall window both groups can stay open. Shorter windows use
+    // one accordion so the station list and save controls remain available.
+    if (!demo && window.matchMedia?.('(min-width: 820px) and (min-height: 750px)').matches) {
+        round.removeAttribute('name');
+        smart.removeAttribute('name');
+        round.open = smart.open = true;
+    }
+    const progressByName = items => new Map(items.map(item => [item.name, item.progress]));
+    let rounds = progressByName(presets), confirming = false, progressRequest;
+    async function refreshRoundProgress() {
+        // Playback can advance while editing a different preset. Refresh only
+        // the counters so switching back is accurate and the draft stays intact.
+        const pending = progressRequest = window.api.content.getMix().catch(() => null);
+        const latest = await pending;
+        if (!dialog.open || request !== mixRequest || pending !== progressRequest || !latest?.presets) return;
+        rounds = progressByName(latest.presets);
+        showRound();
+    }
+    if (!demo) dialog.addEventListener('mix-progress', refreshRoundProgress);
     function showRound() {
         if (round.hidden) return;
-        const confirming = restartChoice === 'confirm';
-        const reset = restartChoice === 'reset';
+        const progress = rounds.get(picker.value);
         const station = progress && AppState.stations.find(item => item.stationId === progress.stationId);
         const meter = round.querySelector('progress');
-        meter.hidden = !progress || reset;
+        meter.hidden = !progress;
         if (!meter.hidden) {
             meter.max = progress.total;
             meter.value = progress.completed;
         }
-        find('#mix-round-count').textContent = reset ? 'Restart on save' :
-            progress ? progress.completed + ' of ' + progress.total + (weighted() ? ' turns completed' : ' completed') :
+        find('#mix-round-count').textContent = progress ?
+            progress.completed + ' of ' + progress.total + (weighted() ? ' turns completed' : ' completed') :
                 remember.checked ? 'New round' : 'Off';
         keep.hidden = !confirming;
         restart.hidden = !progress || !remember.checked;
-        restart.textContent = reset ? 'Undo restart' : confirming ? 'Confirm restart' : 'Restart round';
+        restart.textContent = confirming ? 'Confirm restart' : 'Restart round';
         find('#mix-round-help').textContent = !remember.checked
             ? 'Each start shuffles the stations again. Saving clears any saved progress.'
-            : confirming ? 'Start a new round next time you play this mix?'
-            : reset ? 'Save to restart next time, or choose Save and play to restart now.'
+            : confirming ? 'Confirming saves your edits and starts this mix immediately in a new random order.'
             : station ? 'Current station · ' + station.name + '. The song may change when you resume.'
             : 'Keep your place in this mix when you switch mixes or close Panedora.';
     }
     function selectRound(preset) {
-        progress = preset?.progress;
         remember.checked = !round.hidden && preset?.rememberProgress !== false;
-        restartChoice = null;
+        confirming = false;
         showRound();
     }
     remember.onchange = () => {
-        restartChoice = null;
+        confirming = false;
         showRound();
         updateActions();
     };
     restart.onclick = () => {
-        restartChoice = restartChoice === 'reset' ? null : restartChoice === 'confirm' ? 'reset' : 'confirm';
+        if (confirming) return submitMix('restart');
+        confirming = true;
         showRound();
+        updateActions();
     };
     keep.onclick = () => {
-        restartChoice = null;
+        confirming = false;
         showRound();
+        updateActions();
         restart.focus();
     };
     const listPresets = () => {
@@ -2158,14 +2540,14 @@ async function editLocalMix(fresh = false, presetName = null) {
     const initial = presets.find(item => item.name === picker.value) || settings;
     selectTune(initial.tuneMode);
     selectSmart(initial.smart);
-    selectDistribution(initial);
+    selectStations(initial);
     selectRound(initial);
     picker.onchange = () => {
         const preset = presets.find(item => item.name === picker.value);
         name.value = preset?.name || '';
         selectTune(preset?.tuneMode);
         selectSmart(preset?.smart);
-        selectDistribution(preset);
+        selectStations(preset);
         selectRound(preset);
         for (const box of boxes) box.checked = preset?.ids.includes(box.value) || false;
         update();
@@ -2191,11 +2573,22 @@ async function editLocalMix(fresh = false, presetName = null) {
     select.value = settings.mode === 'all' ? 'custom' : settings.mode;
     let pendingImport = null;
     let saving = false;
-    function conflict(title, ids) {
+    function snoozesDiffer(item, ids) {
+        const now = Date.now();
+        return ids.some(id => {
+            const saved = item?.snoozes?.[id];
+            const draft = snoozes.get(id);
+            // A new timed snooze starts on save. "Until I wake it" is always zero.
+            if (draft?.hours) return true;
+            const until = draft?.hours ?? draft?.until;
+            return until !== (saved === 0 || saved > now ? saved : undefined);
+        });
+    }
+    function checkPreset(title, ids) {
         const original = presets.find(item => item.name === picker.value);
         const others = presets.filter(item => item !== original);
         if (title !== original?.name && others.some(item => item.name.toLowerCase() === title.toLowerCase())) {
-            return 'That mix name is taken. Choose a different name.';
+            return { issue: 'That mix name is taken. Choose a different name.' };
         }
         // Hidden members survive edits. Compare the entire mix, regardless of station order.
         const members = new Set(ids);
@@ -2204,27 +2597,40 @@ async function editLocalMix(fresh = false, presetName = null) {
             (round.hidden || (item.rememberProgress !== false) === remember.checked) &&
             Object.entries(choices).every(([key, box]) => !!item.smart?.[key] === box.checked) &&
             item.ids.length === members.size && item.ids.every(id => members.has(id));
-        // Existing duplicates from older versions must still be playable and removable.
-        const duplicate = original && matches(original) ? null : others.find(matches);
-        return duplicate ? 'Already saved as “' + duplicate.name + '”. Change stations or settings.' : '';
+        // Compare the draft with the saved selection, independent of playback
+        // and round progress. Temporary snoozes don't define a duplicate mix.
+        if (original && matches(original)) {
+            return { unchanged: original.name === selectedMixName(savedMix) && title === original.name &&
+                !snoozesDiffer(original, ids) };
+        }
+        const duplicate = others.find(matches);
+        return duplicate ? { issue: 'Already saved as “' + duplicate.name + '”. Change stations or settings.' } : {};
     }
     function updateActions() {
         if (pendingImport) return;
         const custom = select.value === 'custom';
         const ids = checkedIds(), title = name.value.trim();
+        const awake = ids.filter(id => !snoozes.has(id));
         let issue = '';
+        let unchanged = !removedPresets.length && select.value === savedMix.mode;
         if (custom) {
             if (!picker.value && presets.length >= 50) issue = 'You have 50 saved mixes. Remove a mix to add another.';
             else if (!title && !ids.length) issue = 'Enter a mix name and select at least one station.';
             else if (!title) issue = ids.length + ' selected · Enter a mix name to save.';
             else if (!ids.length) issue = 'Select at least one station to save.';
-            else issue = conflict(title, ids);
+            else if (!awake.length) issue = 'All selected stations are snoozed. Wake one or select another station.';
+            else {
+                const check = checkPreset(title, ids);
+                issue = check.issue;
+                unchanged = unchanged && !!check.unchanged;
+            }
         }
         if (issue) status.textContent = issue;
         else {
             let prefix = custom ? ids.length + ' selected · ' : '';
+            if (custom && ids.length !== awake.length) prefix += (ids.length - awake.length) + ' snoozed · ';
             if (custom && weighted()) {
-                const total = ids.reduce((sum, id) => sum + turns(id), 0);
+                const total = awake.reduce((sum, id) => sum + turns(id), 0);
                 prefix += total + (total === 1 ? ' turn' : ' turns') + ' per round · ';
             }
             if (removedPresets.length) {
@@ -2238,40 +2644,49 @@ async function editLocalMix(fresh = false, presetName = null) {
             let hint = removedPresets.length ? '' : 'Applies next time you start Shuffle';
             const modeChanged = tune.value !== (playing?.tuneMode || '');
             const preloadChanged = choices.preload.checked !== !!playing?.smart?.preload;
+            const snoozesChanged = snoozesDiffer(playing, ids);
             if (custom && picker.value && picker.value === playing?.name &&
-                (modeChanged || preloadChanged) && window.api.platform !== 'demo') {
+                (modeChanged || preloadChanged || snoozesChanged) && !demo) {
                 if (shuffleMix) {
                     const changes = [];
                     if (modeChanged) changes.push('Listening mode changes on this mix’s next song.');
                     if (preloadChanged) changes.push('Preloading changes when you save.');
+                    if (snoozesChanged) changes.push('Snoozes apply on save. The current song can finish.');
                     hint = changes.join(' ');
                 } else {
                     const setting = modeChanged && preloadChanged ? 'Listening mode and preloading change' :
                         modeChanged ? 'Listening mode changes' : 'Preloading changes';
-                    hint = setting + ' when this mix resumes.';
+                    hint = modeChanged || preloadChanged ? setting + ' when this mix resumes.' : '';
+                    if (snoozesChanged) hint = (hint + ' Snoozes apply when this mix resumes.').trim();
                 }
                 const currentIds = new Set(playing.ids);
-                if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
+                if (snoozesChanged && awake.length && awake.every(id => !currentIds.has(id)) &&
+                    boxes.every(box => !currentIds.has(box.value) || snoozes.has(box.value))) {
+                    hint += ' Only new stations are awake, so they join on save.';
+                } else if (boxes.some(box => box.checked !== currentIds.has(box.value)) ||
                     Object.entries(choices).some(([key, box]) => key !== 'preload' && box.checked !== !!playing.smart?.[key])) {
                     hint += ' Station and song preference edits apply next time you start Shuffle.';
                 } else if (!sameDistribution(playing)) {
                     hint += ' Weights apply next time you start Shuffle.';
                 }
             }
+            if (custom && confirming) hint = 'Confirm restart to save and play a new round now.';
+            else if (unchanged) hint = 'No changes to save.';
             status.textContent = (prefix + hint).trim();
         }
-        find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue;
-        return !issue;
+        restart.disabled = saving || (confirming && !!issue);
+        find('#mix-play').disabled = find('#mix-save').disabled = saving || !!issue || unchanged;
     }
     function update() {
         pendingImport = null;
         const custom = select.value === 'custom';
         description.textContent = sourceDescriptions[custom && weighted() ? 'weighted' : select.value];
         find('#mix-tune-field').hidden = !custom;
-        find('#mix-distribution-field').hidden = !custom || smart.hidden;
-        updateWeights();
+        find('#mix-distribution-field').hidden = !custom || demo;
+        updateStationControls();
         modeHelp.hidden = !custom;
         find('section').hidden = !custom;
+        dialog.classList.toggle('mix-custom', custom);
         name.required = custom;
         removeMix.hidden = !custom || !picker.value;
         removeMix.disabled = saving || removeMix.hidden;
@@ -2305,15 +2720,20 @@ async function editLocalMix(fresh = false, presetName = null) {
     dialog.oncancel = event => { if (saving) event.preventDefault(); };
     function setSaving(value) {
         saving = value;
-        for (const control of dialog.querySelectorAll('input, select, .mix-selection-actions button, .mix-round button')) {
+        for (const control of dialog.querySelectorAll('input, select, .mix-selection-actions button, .mix-filters button, .mix-round button')) {
             control.disabled = value;
         }
         update();
     }
-    for (const id of ['#mix-save','#mix-play']) find(id).onclick = async () => {
-        if (saving || pendingImport || !dialog.open || request !== mixRequest || !updateActions()) return;
+    find('#mix-save').onclick = () => submitMix('save');
+    find('#mix-play').onclick = () => submitMix('play');
+    async function submitMix(action) {
+        if (saving || pendingImport || !dialog.open || request !== mixRequest) return;
+        updateActions();
+        if (action === 'restart' ? restart.disabled : find('#mix-save').disabled) return;
         const ids = checkedIds();
         const activePreset = select.value === 'custom' ? name.value.trim() : null;
+        if (action === 'restart' && (!activePreset || !confirming || !remember.checked)) return;
         const renamedFrom = activePreset && picker.value && picker.value !== activePreset ? picker.value : undefined;
         setSaving(true);
         // Round snapshots can already be stale. Save preferences and explicit resets only.
@@ -2322,16 +2742,21 @@ async function editLocalMix(fresh = false, presetName = null) {
         // A station can return to the collection while the editor is open.
         const tuneMode = select.value === 'custom' && tune.value ? tune.value : undefined;
         const options = select.value === 'custom' ? smartOptions() : {};
-        // Unavailable members are retained by the main process and keep their weights.
+        // Unavailable members are retained by the main process and keep their station settings.
         const selected = new Set(ids);
-        const keepWeight = ([id]) => selected.has(id) || !editable.has(id);
-        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds,
-            ...(weighted() ? { weights: Object.fromEntries([...weights].filter(keepWeight)) } : {}),
+        const keepMember = id => selected.has(id) || !editable.has(id);
+        if (activePreset) saved.push({ name: activePreset, ids, tuneMode, ...options, editableIds, ...snoozeOptions(keepMember),
+            ...(weighted() ? { weights: Object.fromEntries([...weights].filter(([id]) => keepMember(id))) } : {}),
             ...(!round.hidden && !remember.checked ? { rememberProgress: false } : {}),
-            ...(restartChoice === 'reset' ? { resetRound: true } : {}) });
+            ...(action === 'restart' ? { resetRound: true } : {}) });
         const draft = { mode: select.value, ids, tuneMode, ...options, presets: saved, activePreset, renamedFrom,
             removedPresets: [...removedPresets] };
-        const playingName = AppState.playerState.shuffleMix?.name;
+        const playing = AppState.playerState.shuffleMix;
+        const playingName = playing?.name;
+        // An explicit mode change on Save and play should start that mode now.
+        // The player checks the live membership and weights after saving.
+        const continuePreset = playingName === picker.value && (playing?.tuneMode || '') === tune.value
+            ? activePreset : null;
         // Mini mode dismisses the dialog, but the committed rename still
         // belongs to this account. Login changes invalidate the save itself.
         const save = pendingMixSave = window.api.content.saveMix(draft).catch(() => false);
@@ -2358,12 +2783,15 @@ async function editLocalMix(fresh = false, presetName = null) {
         void window.DesktopLibrary?.refreshMixes(saved.find(item => item.name === activePreset));
         if (request !== mixRequest || !dialog.open) return;
         dialog.close();
-        if (id === '#mix-play') {
-            const result = await window.api.content.playShuffle().catch(() => ({ error: 'Could not start Shuffle.' }));
+        if (action === 'play') {
+            const result = await window.api.content.playShuffle(continuePreset).catch(() => ({ error: 'Could not start Shuffle.' }));
             if (result?.error && request === mixRequest) showErrorToast(result.error);
         }
+    }
+    dialog.onclose = () => {
+        clearTimeout(expiryTimer);
+        dialog.remove();
     };
-    dialog.onclose = () => dialog.remove();
     dialog.showModal();
 }
 
@@ -4228,6 +4656,10 @@ document.addEventListener('keydown', event => {
         event.preventDefault();
         if (immersive) closeImmersive();
         else void enterImmersive();
+    } else if (event.key === 'Escape' && AppState.catalogAlbum && !event.defaultPrevented &&
+        !document.body.classList.contains('mini-mode')) {
+        event.preventDefault();
+        document.getElementById('album-back')?.click();
     } else if (event.key === 'Escape' && immersive) {
         if (immersive.browsing) showImmersiveLayout();
         else closeImmersive();
@@ -4758,8 +5190,9 @@ async function checkForUpdateNotice() {
 function updateHeaderVisibility() {
     const header = document.getElementById('main-header');
     const banner = document.getElementById('update-banner');
-    if (header && banner) header.hidden = document.body.classList.contains('mini-mode') ||
-        (AppState.currentPage !== 'search' && banner.hidden);
+    const searching = AppState.currentPage === 'search' && !AppState.catalogAlbum;
+    if (DOM.searchContainer) DOM.searchContainer.style.display = searching ? 'block' : 'none';
+    if (header && banner) header.hidden = document.body.classList.contains('mini-mode') || (!searching && banner.hidden);
 }
 
 function renderUpdateNotice() {
@@ -4979,6 +5412,10 @@ function updatePlayerUI(state) {
     const changedStation = (state.stationId !== undefined && state.stationId !== AppState.playerState.stationId) ||
         (state.playbackGeneration !== undefined && state.playbackGeneration !== AppState.playerState.playbackGeneration);
     const changedTrack = state.trackToken !== undefined && state.trackToken !== AppState.playerState.trackToken;
+    if (!state.stationLoading && (changedStation || changedTrack || state.reloadAudio) &&
+        (state.shuffleMix || AppState.playerState.shuffleMix)) {
+        document.querySelector('#mix-editor[open]')?.dispatchEvent(new Event('mix-progress'));
+    }
     if (changedStation || changedTrack || state.stationLoading || state.streamBlocked) dismissMixToast();
     if (changedStation) stationModesRequest = null;
     if (changedStation || changedTrack) void window.DesktopLibrary?.refreshMixes();
@@ -4993,6 +5430,7 @@ function updatePlayerUI(state) {
         AppState.playerState.catalogId = null;
     }
     AppState.playerState = { ...AppState.playerState, ...state };
+    if (AppState.catalogAlbum) syncAlbumTrack();
     window.SongQueue?.sync(state.queue);
     if (changedTrack || state.catalogId !== undefined || state.trackEnded !== undefined) {
         window.DesktopLibrary?.syncPlaying?.();
@@ -5470,8 +5908,14 @@ function playStation(station) {
     // Reflect the selection immediately without rebuilding Home or resetting scroll.
     const id = station.id || station.stationId;
     const match = AppState.stations.find(s => (s.id || s.stationId) === id);
-    if (match) {
+    if (match && !isShuffleCollectionStation(match)) {
         match.lastUpdated = new Date().toISOString();
+        if (match.homeIndex > 0) {
+            for (const other of AppState.stations) {
+                if (other.homeIndex < match.homeIndex) other.homeIndex++;
+            }
+            match.homeIndex = 0;
+        }
         renderStationsList();
         if (AppState.currentPage === 'home') updateHomeGrids();
     }
@@ -5610,6 +6054,8 @@ function initEventListeners() {
     DOM.searchInput.addEventListener('input', (e) => {
         cancelArtistLookup();
         AppState.catalogArtist = null;
+        AppState.catalogAlbum = null;
+        updateHeaderVisibility();
         AppState.searchQuery = e.target.value.trim();
         AppState.searchResults = null;
         if (AppState.currentPage === 'search') renderSearchPage();
@@ -6097,7 +6543,7 @@ function initAPIListeners() {
             }
         } catch (error) {
             if (revision !== audioRevision || error.name === 'AbortError') return;
-            console.error('[UI] Play error:', error);
+            console.error('[UI] Playback failed.');
             // play() can reject without a media error or pause event. Leave
             // actual source failures to the normal audio recovery handler.
             const state = AppState.playerState;
@@ -6140,7 +6586,7 @@ function initAPIListeners() {
             failedAudioRevision === audioRevision || state.streamBlocked || !AppState.isLoggedIn ||
             !state.isPlaying || state.stationLoading) return;
 
-        console.error('[UI] Audio element error:', currentAudio.error);
+        console.error('[UI] Audio element error code:', currentAudio.error.code);
         cancelRecovery();
         failedAudioRevision = audioRevision;
         consecutiveErrors++;
@@ -6462,7 +6908,6 @@ function initAPIListeners() {
 
     // Collection/stations data
     window.api.onCollection((data) => {
-        console.log('[UI] Received collection data:', data);
         // Pandora's collection can lag behind a station just selected locally.
         const previousDates = new Map(AppState.stations.map(station => [station.id, station.lastUpdated]));
         AppState.stations = (data || []).map(station => {
@@ -6612,7 +7057,6 @@ function initAPIListeners() {
     });
 
     window.api.onError((data) => {
-        console.error('[UI] Error from main:', data.message);
         if (data.preferenceUnsaved && AppState.isLoggedIn && warning?.hidden && profileMessage) {
             profileMessage.textContent = 'Panedora couldn’t save your settings. Restarting may restore the previous settings.';
             warning.hidden = false;
@@ -6879,8 +7323,8 @@ window.RadioHome = (() => {
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
         let members;
         if (local) {
-            // Home supplies stations in Jump back in order. Idle covers follow
-            // the saved mix instead. Legacy all-station mixes have no saved order.
+            // Fall back to saved membership when there is no round to resume.
+            // Jump back in uses a separate order based on recency.
             const byId = new Map(eligible.map(station => [idOf(station), station]));
             const ids = settings.mode === 'all' ? [...byId.keys()].sort() : new Set((settings.ids ?? []).map(String));
             members = Array.from(ids, id => byId.get(id)).filter(Boolean);
@@ -6898,6 +7342,11 @@ window.RadioHome = (() => {
         if (!local && window.api.platform !== 'demo') return null;
         const upcoming = order?.map(id => members.find(s => idOf(s) === String(id))).filter(Boolean);
         return (upcoming?.length ? upcoming : members).slice(0, limit).map(s => s.image);
+    }
+
+    function savedCoverOrder(home, mix) {
+        if (mix?.mode !== 'custom' || !mix.activePreset) return;
+        return home.mix.presets?.find(preset => preset.name === mix.activePreset)?.stationOrder;
     }
 
     // Change the artwork in place so an open picker, keyboard focus and the
@@ -6979,12 +7428,15 @@ window.RadioHome = (() => {
         home.querySelector('.radio-more').onclick = () => renderPage('nowplaying');
         home.querySelector('.radio-edit').onclick = () => editLocalMix();
         sync();
-        void refreshMix();
     }
 
     async function refreshMix() {
         const home = document.getElementById('radio-home');
         if (!home || !window.api.content.getMix) return;
+        if (!AppState.stations.length) {
+            home.mixRequest = null;
+            return;
+        }
         const request = home.mixRequest = window.api.content.getMix();
         const settings = await request.catch(() => null);
         if (!home.isConnected || home.mixRequest !== request) return;
@@ -7270,7 +7722,7 @@ window.RadioHome = (() => {
         const artist = state.onDemand ? state.artist || '' : '';
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
             : state.onDemandSource === 'album' ? 'Album' : 'On demand';
-        const order = playingMix?.local && !resting ? state.shuffleMix?.stationOrder : undefined;
+        const order = resting ? savedCoverOrder(home, last) : state.shuffleMix?.stationOrder;
         const covers = playingMix ? mixCovers(playingMix, order,
             playingMix.local || playingMix.members.length >= 4 ? 4 : 1)
             : [(state.onDemand ? state.coverArt : current?.image) || 'assets/icon.png'];
@@ -7295,7 +7747,10 @@ window.RadioHome = (() => {
         const home = document.getElementById('radio-home');
         if (!home) return;
         const state = AppState.playerState;
-        const stations = stationsByRecency();
+        const stations = stationsForHome();
+        // Login can mount Home before the station list arrives. Only then
+        // can the player reconcile the saved order against eligible stations.
+        if (stations.length && !home.mixRequest) void refreshMix();
         const regular = stations.filter(s => !isShuffleCollectionStation(s));
         const current = syncFeature(home, state, stations, regular);
         renderStationModes();
@@ -7333,7 +7788,7 @@ window.RadioHome = (() => {
             }
             home.selectedMix = mix;
         }
-        const order = same ? state.shuffleMix?.stationOrder : undefined;
+        const order = same ? state.shuffleMix?.stationOrder : savedCoverOrder(home, home.mix);
         updateCovers(home.querySelector('.radio-stack'), mixCovers(home.selectedMix, order, 3), order);
     }
 

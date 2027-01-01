@@ -565,7 +565,7 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
     const s = setup(t, { updates: { whatsNewShown: async () => shown++, releaseNotes: async () => false } });
     const dialog = s.node('whats-new');
     s.events.MiniMode({ isMini: true });
-    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.1.0', pending: true } });
     assert.equal(dialog.open, false);
     s.ui.update({ streamPrompt: { id: 1, pending: false } });
     s.events.MiniMode({ isMini: false });
@@ -574,14 +574,20 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
     s.ui.update({ streamPrompt: null });
     s.node('stream-conflict-dialog').dispatchEvent(new s.window.Event('close'));
     assert.equal(dialog.open, true);
-    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.0.0');
+    assert.equal(dialog.querySelector('.release-version').textContent, 'v2.1.0');
+    const highlights = dialog.querySelector('.release-body');
+    assert.match(highlights.querySelector('li').textContent, /Preload next station/);
+    for (const text of ['Edit mix', 'Weighted', '1×', '2×', '3×', 'Snooze', 'Remember progress', 'AppImage']) {
+        assert.ok(highlights.textContent.includes(text), text);
+    }
+    assert.equal(highlights.querySelector('details').open, false);
     assert.equal(shown, 0);
     dialog.querySelector('.release-notes').click();
     await tick();
     assert.equal(dialog.querySelector('.release-error').hidden, false);
     dialog.querySelector('.release-done').click();
     assert.equal(dialog.open, false);
-    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', whatsNew: { version: '2.0.0', pending: false } });
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.1.0', whatsNew: { version: '2.1.0', pending: false } });
     s.ui.render('settings');
     assert.equal(s.node('show-whats-new'), null);
     assert.equal(dialog.open, false);
@@ -593,8 +599,8 @@ test('What’s new defers in mini mode and behind other dialogs, then shows once
 function upgradeHome(t, savedLayout) {
     const s = setup(t, { updates: { whatsNewShown: async () => {} } });
     if (savedLayout) s.window.localStorage.setItem('panedora-home-layout', savedLayout);
-    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.0.0', historyKey: 'listener',
-        whatsNew: { version: '2.0.0', pending: true } });
+    s.events.LoginStatus({ isLoggedIn: true, appVersion: '2.1.0', historyKey: 'listener',
+        whatsNew: { version: '2.1.0', pending: true } });
     assert.ok(s.node('whats-new').open);
     return s;
 }
@@ -654,7 +660,7 @@ test('Use New Home saves the preview in place and acknowledges the update once',
     let shown = 0;
     const { node, events, window, ui } = setup(t, { updates: { whatsNewShown: async () => shown++ } });
     const login = () => events.LoginStatus({ isLoggedIn: true, defaultHomeLayout: 'classic',
-        whatsNew: { version: '2.0.0', pending: !shown } });
+        whatsNew: { version: '2.1.0', pending: !shown } });
     login();
     node('try-new-home').click();
     const home = node('radio-home');
@@ -677,7 +683,7 @@ test('Got it acknowledges the update after repeated previews and mini mode', t =
     let acknowledgements = 0;
     const { node, events, window } = setup(t, { updates: { whatsNewShown: async () => acknowledgements++ } });
     const dialog = node('whats-new');
-    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.0.0', pending: !acknowledgements } });
+    const login = () => events.LoginStatus({ isLoggedIn: true, whatsNew: { version: '2.1.0', pending: !acknowledgements } });
     login();
     dialog.querySelector('.release-body').scrollTop = 12;
     for (let i = 0; i < 2; i++) {
@@ -1430,7 +1436,7 @@ test('new custom mixes need a name and stations, and removing the last mix never
         assert.equal(node('mix-save').disabled, disabled);
         assert.equal(node('mix-play').disabled, disabled);
     };
-    actions(false);
+    actions(true);
     source.value = 'custom';
     source.dispatchEvent(new window.Event('change'));
     assert.equal(name.required, true);
@@ -1596,6 +1602,7 @@ test('a rename saved while switching to mini mode updates the active mix and its
     choose('.radio-edit').click();
     await tick();
     choose('.mix-presets input').value = 'Renamed';
+    choose('.mix-presets input').dispatchEvent(new window.Event('input'));
     node('mix-play').click();
     events.MiniMode({ isMini: true });
     assert.equal(node('mix-editor').open, false);
@@ -1621,6 +1628,7 @@ test('a late save cannot rename a different account’s active mix or shortcuts'
     choose('.radio-edit').click();
     await tick();
     choose('.mix-presets input').value = 'Renamed';
+    choose('.mix-presets input').dispatchEvent(new window.Event('input'));
     node('mix-save').click();
     events.LoginStatus({ isLoggedIn: false });
     events.LoginStatus({ isLoggedIn: true, historyKey: 'second' });
@@ -1637,6 +1645,12 @@ test('failed mix saves restore the option to cancel or retry', async t => {
     window.api.content.saveMix = async () => false;
     choose('.radio-edit').click();
     await tick();
+    const source = choose('#mix-editor select');
+    source.value = 'custom';
+    source.dispatchEvent(new window.Event('change'));
+    const picker = choose('.mix-presets select');
+    picker.value = 'Focus';
+    picker.dispatchEvent(new window.Event('change'));
     node('mix-save').click();
     await tick();
     assert.match(choose('#mix-editor [role=status]').textContent, /Could not save/);
@@ -1721,7 +1735,9 @@ test('the mix limit blocks only new entries and a removed name can be reused in 
     const pick = choose('.mix-presets select');
     const title = choose('.mix-presets input');
     const select = value => { pick.value = value; pick.dispatchEvent(new window.Event('change')); };
-    assert.equal(node('mix-save').disabled, false);
+    assert.equal(node('mix-save').disabled, true);
+    node('mix-preload').click();
+    assert.equal(node('mix-save').disabled, false, 'an existing mix can still be edited at the limit');
     select('');
     title.value = 'One too many';
     node('mix-all').click();
@@ -1742,6 +1758,48 @@ test('the mix limit blocks only new entries and a removed name can be reused in 
     assert.deepEqual(saved.ids, ['station-0']);
     assert.equal(ui.state.playerState.shuffleMix.name, null);
     assert.deepEqual(JSON.parse(window.localStorage.getItem('panedora-mix-shortcuts-first')), ['Mix 1', 'Mix 2']);
+});
+
+test('an open editor follows weighted turns without replacing the draft or accepting a late count', async t => {
+    const { window, choose, node, events } = radioHome(t);
+    const day = { name: 'Day', ids: ['station-1', 'station-2'], weights: { 'station-1': 2 } };
+    const night = { name: 'Night', ids: ['station-3'] };
+    const snapshot = (completed, stationId) => ({
+        mode: 'custom', ids: day.ids, activePreset: day.name,
+        presets: [{ ...day, progress: { completed, total: 3, stationId } }, night]
+    });
+    const play = (trackToken, stationId) => events.State({ trackToken, stationId, isShuffle: true, shuffleMix: day });
+    play('one', 'station-1');
+    window.api.content.getMix = async () => snapshot(0, 'station-1');
+    choose('.radio-edit').click();
+    await tick();
+    const name = choose('.mix-presets input');
+    name.value = 'Commute';
+    name.dispatchEvent(new window.Event('input'));
+    window.api.content.getMix = async () => snapshot(1, 'station-2');
+    play('two', 'station-2');
+    await tick();
+    assert.equal(node('mix-round-count').textContent, '1 of 3 turns completed');
+    assert.match(node('mix-round-help').textContent, /Station 2/);
+    assert.equal(name.value, 'Commute');
+    assert.equal(node('mix-save').disabled, false);
+
+    const picker = choose('.mix-presets select');
+    const pick = value => { picker.value = value; picker.dispatchEvent(new window.Event('change')); };
+    pick('Night');
+    const pending = Promise.withResolvers();
+    window.api.content.getMix = () => pending.promise;
+    play('three', 'station-1');
+    window.api.content.getMix = async () => snapshot(0, 'station-1');
+    play('four', 'station-1');
+    await tick();
+    pending.resolve(snapshot(2, 'station-1'));
+    await tick();
+    assert.equal(node('mix-round-count').textContent, 'New round');
+    pick('Day');
+    assert.equal(node('mix-round-count').textContent, '0 of 3 turns completed');
+    assert.equal(node('mix-play').disabled, true);
+    assert.equal(node('mix-save').disabled, true);
 });
 
 test('Edit mix keeps round progress per preset and sends only a confirmed reset for the renamed mix', async t => {
@@ -1773,15 +1831,10 @@ test('Edit mix keeps round progress per preset and sends only a confirmed reset 
     assert.match(node('mix-round-help').textContent, /Station 2/);
     node('mix-restart').click();
     assert.equal(node('mix-restart').textContent, 'Confirm restart');
+    assert.match(node('mix-round-help').textContent, /saves your edits.*immediately/);
+    assert.equal(choose('.mix-round progress').hidden, false);
     node('mix-keep').click();
     assert.equal(node('mix-restart').textContent, 'Restart round');
-    node('mix-restart').click();
-    node('mix-restart').click();
-    assert.match(node('mix-round-help').textContent, /Save and play/);
-    assert.equal(node('mix-restart').textContent, 'Undo restart');
-    node('mix-restart').click();
-    assert.equal(choose('.mix-round progress').hidden, false);
-    node('mix-restart').click();
     node('mix-restart').click();
     node('mix-cancel').click();
     node('mix-editor').dispatchEvent(new window.Event('close'));
@@ -1801,16 +1854,20 @@ test('Edit mix keeps round progress per preset and sends only a confirmed reset 
     choose('.mix-presets input').value = 'Sunrise';
     node('mix-restart').click();
     node('mix-restart').click();
-    node('mix-play').click();
     assert.equal(node('mix-restart').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    assert.equal(node('mix-save').disabled, true);
     await tick();
     assert.equal(drafts.length, 1);
     assert.equal(starts, 0);
     assert.equal(node('mix-restart').disabled, false);
-    assert.equal(node('mix-restart').textContent, 'Undo restart');
-    node('mix-play').click();
+    assert.equal(node('mix-restart').textContent, 'Confirm restart');
+    assert.equal(choose('.mix-round progress').position, 0.5);
+    assert.match(node('mix-editor').textContent, /Could not save/);
+    node('mix-restart').click();
     await tick();
-    assert.equal(starts, 1);
+    assert.equal(starts, 0, 'the confirmed save starts playback without a separate play request');
+    assert.equal(drafts.length, 2);
     assert.deepEqual(drafts[1], drafts[0]);
     assert.equal(drafts[0].renamedFrom, 'Morning');
     assert.equal(drafts[0].presets.some(preset => 'progress' in preset), false);
@@ -1830,6 +1887,9 @@ test('an unconfirmed restart cannot clear a round and Remember progress is opt-o
     await tick();
     choose('.mix-round summary').click();
     node('mix-restart').click();
+    assert.equal(node('mix-save').disabled, true);
+    assert.equal(node('mix-play').disabled, true);
+    node('mix-preload').click();
     node('mix-save').click();
     await tick();
     assert.equal(draft.presets[0].resetRound, undefined);
@@ -2110,6 +2170,8 @@ test('the shuffle editor reopens on the active named preset, including older sav
     assert.equal(dialog.querySelector('[aria-label="Saved mixes"]').value, 'Test 1');
     assert.equal(dialog.querySelector('[aria-label="Mix name"]').value, 'Test 1');
     assert.equal(dialog.querySelector('input[type="checkbox"]').checked, true);
+    assert.equal(s.node('mix-save').disabled, true);
+    s.node('mix-preload').click();
     s.node('mix-save').click();
     await tick();
     assert.equal(settings.activePreset, 'Test 1');
@@ -2427,6 +2489,28 @@ function radioHome(t) {
     return { ...s, choose, stations };
 }
 
+test('Jump back in follows manual order across refreshed shuffle dates on both layouts', t => {
+    const { window, ui, events, stations, choose } = radioHome(t);
+    const rows = stations.map((s, i) => ({ ...s, homeIndex: i,
+        lastUpdated: new Date(Date.UTC(2026, 0, i + 1)).toISOString() })).reverse();
+    const tiles = () => Array.from(window.document.querySelectorAll('.radio-grid .radio-tile'), node => node.dataset.id);
+    ui.update({ isShuffle: true, stationId: 'station-10', isPlaying: true });
+    events.Collection(rows);
+    assert.deepEqual(tiles(), stations.slice(0, 8).map(s => s.id));
+    choose('.radio-tile[data-id="station-3"] .radio-pin').click();
+    const pinned = tiles();
+    assert.equal(pinned[0], 'station-3');
+    events.Collection(rows.toReversed().map(s => ({ ...s, lastUpdated: '2027-01-01T00:00:00Z' })));
+    assert.deepEqual(tiles(), pinned);
+    ui.render('settings');
+    choose('#home-layout').click();
+    choose('#home-layout-menu [value=classic]').click();
+    ui.render('home');
+    events.Collection(rows);
+    assert.deepEqual(Array.from(window.document.querySelectorAll('#home-recent .card'), node => node.dataset.id),
+        stations.slice(0, 6).map(s => s.id));
+});
+
 test('idle New Home features the last heard mix without starting playback or changing the picker', async t => {
     const { window, ui, choose } = radioHome(t);
     const ids = ['station-1', 'station-2', 'station-3', 'station-4'];
@@ -2458,6 +2542,39 @@ test('idle New Home features the last heard mix without starting playback or cha
     ui.update({ stationId: 'station-2', isShuffle: false, shuffleMix: null, isPlaying: false });
     assert.equal(choose('.radio-feature h1').textContent, 'Station 2');
     assert.equal(choose('.radio-live span').textContent, 'Paused');
+});
+
+test('Home restores both covers before Play even when the station collection arrives after login', async t => {
+    const { window, ui, choose, events, stations } = radioHome(t);
+    const ids = stations.map(station => station.id);
+    const last = { name: 'All Stations', ids, stationOrder: [8, 3, 6, 2].map(i => ids[i]) };
+    const other = { name: 'Other', ids, stationOrder: [7, 9, 2, 4].map(i => ids[i]) };
+    let selected = last;
+    ui.state.playerState = {};
+    ui.state.stations = [];
+    window.api.content.getMix = async () => ({
+        mode: 'custom', activePreset: selected.name, ids,
+        presets: ui.state.stations.length ? [last, other] : [{ name: last.name, ids }],
+        lastShuffle: { mode: 'custom', activePreset: last.name, ids }
+    });
+    ui.render('library');
+    ui.render('home');
+    await tick();
+    events.Collection(stations);
+    await tick();
+    const covers = selector => Array.from(choose(selector).querySelectorAll('img'), img => img.src);
+    const images = indices => indices.map(i => stations[i].image);
+    assert.deepEqual(covers('.radio-cover'), images([8, 3, 6, 2]));
+    assert.deepEqual(covers('.radio-stack'), images([8, 3, 6]));
+    assert.equal(choose('.radio-live span').textContent, 'Last mix');
+    ui.update({ isPlaying: true, isShuffle: true, stationId: ids[8], shuffleMix: { ...last, all: false } });
+    assert.deepEqual(covers('.radio-cover'), images([8, 3, 6, 2]), 'Play keeps the same artwork');
+    assert.deepEqual(covers('.radio-stack'), images([8, 3, 6]));
+    ui.state.playerState = {};
+    selected = other;
+    await window.RadioHome.refreshMix();
+    assert.deepEqual(covers('.radio-cover'), images([8, 3, 6, 2]));
+    assert.deepEqual(covers('.radio-stack'), images([7, 9, 2]));
 });
 
 test('idle mix covers use saved membership order when every Jump back in tile changes', async t => {
@@ -2782,6 +2899,210 @@ test('Library respects filters, account-specific pins and the Classic alphabetic
     ui.render('library');
     assert.deepEqual(names(), alphabetical);
     assert.equal(choose('#library-cards .radio-pin'), null);
+});
+
+function albumSearch(t) {
+    const s = radioHome(t);
+    const { ui, window, events } = s;
+    const item = { id: 'AL:3', name: 'Night <Ride>', artist: 'Test' };
+    const album = { ...item, year: 2025, tracks: ['TR:4', 'TR:5', 'TR:4'].map((id, i) => ({
+        id, title: 'Song <' + i + '>', artist: i ? 'Test' : 'Guest', duration: 73, playable: i !== 1
+    })) };
+    const plays = [];
+    window.api.content.album = async id => id === item.id ? album : { error: 'Unknown album' };
+    window.api.content.playAlbum = async choice => { plays.push({ ...choice }); return { success: true }; };
+    ui.state.searchQuery = 'night';
+    ui.render('search');
+    const results = { query: 'night', onDemand: true, albums: [item], artists: [{ id: 'AR:4', name: 'Test' }] };
+    events.SearchResults(results);
+    return { ...s, plays, results, album };
+}
+
+test('Premium album browsing leaves playback alone, selects original slots and uses the shared queue', async t => {
+    const { ui, choose, node, calls, plays, events, results } = albumSearch(t);
+    assert.equal(choose('#search-albums button').getAttribute('aria-label'), 'Browse Night <Ride>');
+    node('main-scroll').scrollTop = 210;
+    choose('#search-albums .card').click();
+    assert.equal(node('album-play').disabled, true);
+    await tick();
+    assert.equal(node('search-container').style.display, 'none');
+    assert.equal(choose('#catalog-album h1').textContent, 'Night <Ride>');
+    assert.match(choose('.album-meta').textContent, /2025.*3 songs.*3 min 39 sec/);
+    assert.equal(ui.state.playerState.track, 'Current Song');
+    const list = node('album-tracks');
+    assert.equal(list.children.length, 3);
+    assert.equal(choose('#catalog-album .lv-collect'), null, 'the standalone browser has no collection adapter');
+    const row = index => list.children[index];
+    assert.match(row(0).textContent, /Song <0> · Guest/);
+    assert.equal(row(1).querySelector('.album-track').disabled, true);
+    assert.match(row(1).textContent, /Unavailable/);
+    assert.equal(row(1).querySelector('.queue-add'), null);
+    row(0).querySelector('.queue-add').click();
+    assert.deepEqual(calls.at(-1), ['add', 'TR:4']);
+    assert.deepEqual(plays, []);
+    ui.update({ queue: [{ id: 'TR:4' }] });
+    assert.equal(list.querySelectorAll('.queue-add[aria-pressed=true]').length, 2);
+    node('album-play').click();
+    node('album-shuffle').click();
+    row(2).querySelector('.album-track').click();
+    assert.deepEqual(plays, [
+        { albumId: 'AL:3', startIndex: 0, shuffle: false },
+        { albumId: 'AL:3', startIndex: 0, shuffle: true },
+        { albumId: 'AL:3', startIndex: 2, shuffle: false, trackId: 'TR:4' }
+    ]);
+    ui.update({ onDemand: true, albumPlayback: true, albumId: 'AL:3', albumIndex: 2, albumShuffle: true });
+    assert.equal(choose('.album-row.is-current'), row(2), 'duplicate recordings keep their own positions');
+    assert.equal(choose('.album-track[aria-current=true]'), row(2).querySelector('button'));
+    assert.ok(node('album-shuffle').classList.contains('is-current'));
+    ui.update({ albumIndex: 0, trackToken: 'next', isPlaying: false });
+    assert.equal(choose('.album-row.is-current'), row(0));
+    assert.equal(row(2).querySelector('[aria-current]'), null);
+    ui.update({ trackEnded: true });
+    assert.equal(choose('.album-row.is-current'), null);
+    ui.update({ trackEnded: false, albumId: 'AL:9' });
+    assert.equal(choose('.album-row.is-current'), null);
+    ui.update({ albumPlayback: false, onDemand: false, isShuffle: true });
+    events.SearchResults(results);
+    assert.equal(node('album-tracks'), list, 'late search results and track changes keep the page intact');
+    node('album-back').click();
+    assert.equal(node('main-scroll').scrollTop, 210);
+    assert.equal(node('search-container').style.display, 'block');
+    assert.equal(choose('#search-albums .card:focus'), choose('#search-albums .card'));
+});
+
+test('album details use Library bookmarks for the release and playable tracks independently of queue and playback', async t => {
+    const { window, choose, node, calls, plays, album } = albumSearch(t);
+    const edits = [];
+    window.DesktopLibrary = {
+        collectionButton(item) {
+            const button = window.document.createElement('button');
+            button.className = 'lv-collect';
+            button.onclick = () => edits.push(item.id);
+            return button;
+        }
+    };
+    choose('#search-albums .card').click();
+    const bookmark = choose('#catalog-album .radio-actions .lv-collect');
+    bookmark.click();
+    await tick();
+    assert.equal(choose('#catalog-album .radio-actions .lv-collect'), bookmark);
+    const rows = node('album-tracks').children;
+    rows[0].querySelector('.lv-collect').click();
+    assert.equal(rows[1].querySelector('.lv-collect'), null);
+    rows[2].querySelector('.lv-collect').click();
+    assert.deepEqual(edits, [album.id, album.tracks[0].id, album.tracks[2].id]);
+    assert.deepEqual(plays, []);
+    assert.ok(!calls.some(([action]) => action === 'add'));
+    rows[0].querySelector('.queue-add').click();
+    assert.deepEqual(calls.at(-1), ['add', 'TR:4']);
+    assert.equal(edits.length, 3);
+});
+
+test('Repeat starts off, follows the active or queued album and clears when that session ends', async t => {
+    const { window, ui, choose, node, plays } = albumSearch(t);
+    const changes = [];
+    window.api.content.repeatAlbum = async (id, enabled) => {
+        changes.push([id, enabled]);
+        ui.update({ albumRepeat: enabled });
+        return true;
+    };
+    const pressed = () => node('album-repeat').getAttribute('aria-pressed');
+    choose('#search-albums .card').click();
+    assert.ok(node('album-repeat').disabled);
+    await tick();
+    assert.equal(pressed(), 'false');
+    node('album-repeat').click();
+    assert.equal(pressed(), 'true');
+    assert.deepEqual(changes, []);
+    assert.deepEqual(plays, []);
+    ui.update({ repeatAlbumId: 'AL:9', albumRepeat: false });
+    assert.equal(pressed(), 'true', 'another album cannot overwrite this choice');
+    node('album-shuffle').click();
+    assert.deepEqual(plays, [{ albumId: 'AL:3', startIndex: 0, shuffle: true, repeat: true }]);
+    ui.update({ albumPlayback: true, albumId: 'AL:3', albumIndex: 0, repeatAlbumId: 'AL:3', albumRepeat: true });
+    node('album-back').click();
+    choose('#search-albums .card').click();
+    await tick();
+    assert.equal(pressed(), 'true');
+    ui.update({ stationLoading: true });
+    assert.ok(node('album-repeat').disabled);
+    ui.update({ stationLoading: false });
+    node('album-repeat').click();
+    await tick();
+    assert.equal(pressed(), 'false');
+    ui.update({ albumPlayback: false, albumId: null, albumIndex: null, repeatAlbumId: 'AL:3' });
+    node('album-repeat').click();
+    await tick();
+    assert.deepEqual(changes, [['AL:3', false], ['AL:3', true]]);
+    assert.equal(pressed(), 'true');
+    assert.equal(choose('.album-row.is-current'), null);
+    assert.equal(plays.length, 1, 'changing repeat must not restart playback');
+    window.api.content.repeatAlbum = async () => false;
+    node('album-repeat').click();
+    await tick();
+    assert.match(choose('.error-toast').textContent, /repeat/);
+    assert.equal(pressed(), 'true');
+    ui.update({ repeatAlbumId: null, albumRepeat: false });
+    assert.equal(pressed(), 'false');
+    choose('.album-track').click();
+    assert.deepEqual(plays[1], { albumId: 'AL:3', startIndex: 0, shuffle: false, trackId: 'TR:4' });
+});
+
+test('artist albums support keyboard navigation, retry, and disabled actions when rights are missing', async t => {
+    const { window, choose, node, results, album } = albumSearch(t);
+    window.api.content.artist = async () => results;
+    choose('#search-artists .card').click();
+    await tick();
+    window.api.content.album = async () => ({ error: 'Offline <retry>' });
+    function key(name, target = window.document) {
+        target.dispatchEvent(new window.KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true }));
+    }
+    key('Enter', choose('#search-albums .card'));
+    await tick();
+    assert.match(node('album-back').textContent, /Back to artist/);
+    assert.match(choose('.empty-state').textContent, /Offline <retry>/);
+    album.tracks.forEach(track => { track.playable = false; });
+    window.api.content.album = async () => album;
+    node('album-retry').click();
+    await tick();
+    assert.ok(node('album-play').disabled && node('album-shuffle').disabled && node('album-repeat').disabled);
+    assert.equal(choose('#album-tracks button:enabled'), null);
+    key('Escape');
+    assert.ok(node('artist-radio'));
+    node('catalog-back').click();
+    assert.ok(node('search-artists'));
+});
+
+test('leaving an album drops late loads and playback errors, and Plus does not offer albums', async t => {
+    const { ui, window, choose, node, events, album, results } = albumSearch(t);
+    let finish;
+    window.api.content.album = () => new Promise(resolve => { finish = resolve; });
+    choose('#search-albums .card').click();
+    node('album-back').click();
+    finish(album);
+    await tick();
+    assert.equal(node('catalog-album'), null);
+    choose('#search-albums .card').click();
+    finish(album);
+    await tick();
+    window.api.content.playAlbum = () => new Promise(resolve => { finish = resolve; });
+    node('album-play').click();
+    ui.render('home');
+    finish({ error: 'Old selection' });
+    await tick();
+    assert.equal(choose('.error-toast'), null);
+    ui.render('search');
+    choose('#search-albums .card').click();
+    events.LoginStatus({ isLoggedIn: false });
+    events.LoginStatus({ isLoggedIn: true, premium: false });
+    finish(album);
+    await tick();
+    assert.equal(ui.state.catalogAlbum, null);
+    ui.state.searchQuery = 'night';
+    ui.render('search');
+    events.SearchResults(results);
+    assert.equal(choose('#search-albums'), null);
+    assert.equal(node('catalog-album'), null);
 });
 
 test('clearing Search removes queue buttons and ignores delayed results', t => {
