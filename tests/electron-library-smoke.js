@@ -45,6 +45,7 @@ app.whenReady().then(async () => {
     };
     const edits = [], added = new Set();
     const artistRequests = [];
+    let albumLookups = 0;
     const credits = [{ pandoraId: 'AR:1', name: 'First & Last' }, { pandoraId: 'AR:2', name: 'Guest' }];
     session.defaultSession.protocol.handle('https', async request => {
         const route = new URL(request.url).pathname;
@@ -71,6 +72,10 @@ app.whenReady().then(async () => {
             case '/silence.wav':
                 return silence();
             case '/api/v4/catalog/annotateObjects':
+                if (body.pandoraIds.includes('AL:20')) {
+                    albumLookups++;
+                    return json({ annotations: { 'AL:20': { tracks: ['TR:21', 'TR:20'] } } });
+                }
                 return json({ annotations: Object.fromEntries(credits.map(artist => [artist.pandoraId, artist])) });
             case '/api/v4/catalog/getDetailsWithCollaborations':
                 artistRequests.push(body.pandoraId);
@@ -215,6 +220,11 @@ app.whenReady().then(async () => {
     await click('AL:20');
     await until(() => checked('AL:20', true), 'collect album');
     await run("renderPage('library')");
+    await tab('albums');
+    const numberedSongs = () => run(`[...document.querySelectorAll('.lv-album-detail .lv-row')].map(row =>
+        [row.dataset.id, row.querySelector('.lv-track-number')?.textContent])`);
+    await until(async () => (await numberedSongs())[0]?.[1] === '1', 'album order without starting playback');
+    assert.deepEqual(await numberedSongs(), [['TR:21', '1'], ['TR:20', '2']]);
     await tab('artists');
     assert.match(await contents(), /New Artist/);
     await run(`document.querySelector('.lv-member[data-id="AR:20"]').click()`);
@@ -247,6 +257,8 @@ app.whenReady().then(async () => {
     await run(`document.querySelector('.lv-albums [data-id="AL:20"]').click()`);
     assert.ok(await checked('TR:20', true));
     assert.ok(await checked('TR:21', true));
+    assert.deepEqual(await numberedSongs(), [['TR:21', '1'], ['TR:20', '2']]);
+    assert.equal(albumLookups, 1, 'changing which tracks are collected should keep the cached order');
     await click('AL:20');
     await run("document.querySelector('.lv-collection-dialog .stream-dialog-primary').click()");
     await until(() => run('!' + bookmark('AL:20')), 'remove saved album');

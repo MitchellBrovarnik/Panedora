@@ -2652,6 +2652,9 @@ ipcMain.handle('LIBRARY:SYNC', (event, session) => isAppRenderer(event) && !play
     session === accountRevision && !!library?.start());
 ipcMain.handle('LIBRARY:CANCEL', (event, session) => isAppRenderer(event) && !playbackBlocked() &&
     session === accountRevision && !!library?.cancel());
+ipcMain.handle('LIBRARY:ALBUM_ORDER', (event, session, id) => {
+    if (isAppRenderer(event) && !playbackBlocked() && session === accountRevision) return library?.loadAlbumOrder(id);
+});
 
 ipcMain.handle('LIBRARY:SET_COLLECTED', (event, session, item) => {
     if (!isAppRenderer(event) || playbackBlocked() || session !== accountRevision || !library) {

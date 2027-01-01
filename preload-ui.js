@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('api', {
     library: {
         sync: session => ipcRenderer.invoke('LIBRARY:SYNC', session),
         cancel: session => ipcRenderer.invoke('LIBRARY:CANCEL', session),
+        loadAlbumOrder: (session, id) => ipcRenderer.invoke('LIBRARY:ALBUM_ORDER', session, id),
         removeRating: (session, rating) => ipcRenderer.invoke('LIBRARY:REMOVE_RATING', session, rating),
         setCollected: (session, item) => ipcRenderer.invoke('LIBRARY:SET_COLLECTED', session, item),
         onUpdate: callback => {

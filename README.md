@@ -94,7 +94,7 @@ Panedora imports your library in the background the first time you sign in on th
 
 - **Liked** includes both likes and dislikes. Select **Remove like** or **Remove dislike** beside a song, check the station and confirm. Panedora verifies that rating with Pandora before removing it. Other stations keep their ratings. Selecting a song title on Premium plays it on demand, where station thumbs are unavailable.
 - **Mixes** contains your local Custom Shuffle presets. **Playlists** shows your Pandora playlists.
-- In **Albums**, click a cover in the list or use the up and down arrow keys to browse collected songs without interrupting playback. Choose **Play album** to start listening.
+- In **Albums**, click a cover or use the up and down arrow keys. Collected songs follow Pandora’s release order and keep their original track numbers, even if you only saved part of the album. Panedora caches the order on this device for your account. If it’s unavailable, you can still browse the saved songs. **Play album** starts the full album.
 - On Premium, use the **bookmark** in Search, Browse artist, Now Playing or Library to collect a song or album on Pandora. A filled bookmark means it's saved. Click it and confirm to remove the item. The **+** button still queues a song, and station ratings stay separate.
 - A partially filled bookmark means Pandora reports that only some songs on the album are collected. Choose **Collect full album** or **Remove collected songs**. Removing an album can also remove its songs from your collection.
 - Panedora refreshes **Songs**, **Albums** and **Artists** after a collection edit without scanning station ratings. Artists come from the songs and albums you've collected. **Browse artist** shows the wider catalog.

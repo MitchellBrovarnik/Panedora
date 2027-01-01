@@ -286,6 +286,58 @@ test('artist and album panes show only collected tracks for the selected item, e
     assert.match(one('.lv-details').textContent, /No individual songs/);
 });
 
+test('album rows use release positions through removal and recollection without reordering Songs or sending a different ID', t => {
+    const { all, update, calls, control } = setup(t);
+    const trackIds = Array.from({ length: 34 }, (_, i) => 'TR:' + (100 - i));
+    const album = { id: 'AL:1', name: song.album, artist: song.artist, trackIds, trackCount: 34 };
+    const saved = n => ({ ...song, id: trackIds[n - 1], name: 'Saved ' + n });
+    const songs = [saved(18), saved(3), { ...song, id: 'TR:999' }, saved(7), other];
+    const library = { albums: [album], songs };
+    const numbers = () => all('.lv-track-number').map(el => el.textContent);
+    update({ tab: 'albums', library });
+    assert.deepEqual(numbers(), ['3', '7', '18', '—']);
+    all('.lv-play')[1].click();
+    control('Add Saved 7 to queue').click();
+    assert.deepEqual(calls, [['playSong', saved(7)], ['queueSong', saved(7)]]);
+    update({ library: { albums: [album], songs: [saved(18), saved(3)] } });
+    assert.deepEqual(numbers(), ['3', '18']);
+    update({ library: { albums: [album], songs: [saved(18), saved(7), saved(3), saved(5)] } });
+    assert.deepEqual(numbers(), ['3', '5', '7', '18']);
+    update({ tab: 'songs', library });
+    assert.deepEqual(numbers(), []);
+    assert.deepEqual(all('.lv-row[data-id]').map(row => row.dataset.id), [other.id, trackIds[17], trackIds[2], 'TR:999', trackIds[6]]);
+});
+
+test('a soundtrack credited to different artists can resolve an unassigned song by ID', async t => {
+    const { one, update, handlers } = setup(t);
+    const requests = [];
+    handlers.loadAlbumOrder = id => requests.push(id);
+    const album = { id: 'AL:1', name: 'Sky', artist: 'Various Artists', trackCount: 7 };
+    const songs = [{ ...song, albumId: undefined, album: album.name }];
+    update({ tab: 'albums', library: { albums: [album], songs } });
+    await new Promise(resolve => setTimeout(resolve, 180));
+    assert.deepEqual(requests, ['AL:1']);
+    const trackIds = Array.from({ length: 7 }, (_, i) => 'TR:' + (7 - i));
+    update({ library: { albums: [{ ...album, trackIds }], songs } });
+    assert.equal(one('.lv-track-number').textContent, '7');
+    assert.equal(one('.lv-play strong').textContent, song.name);
+    const edition = { ...album, id: 'AL:2', artist: song.artist, name: song.album, trackIds: [other.id] };
+    update({ library: { albums: [edition], songs } });
+    assert.equal(one('.lv-row'), null, 'do not match an alternate release on artist and title alone');
+});
+
+test('delayed numbering preserves focused track and scroll while moving a song', t => {
+    const { control, one, document, update } = setup(t);
+    const album = { id: 'AL:1', name: song.album, trackCount: 2 };
+    const songs = [song, { ...other, albumId: album.id }];
+    update({ tab: 'albums', library: { albums: [album], songs } });
+    control('Play Anchor').focus();
+    one('.lv-album-detail').scrollTop = 180;
+    update({ library: { albums: [{ ...album, trackIds: [other.id, song.id] }], songs } });
+    assert.equal(document.activeElement.closest('[data-id]')?.dataset.id, song.id);
+    assert.equal(one('.lv-album-detail').scrollTop, 180);
+});
+
 test('playlist grid and list use text nodes, support zero tracks and omit unavailable actions', t => {
     const playlists = [{ id: 'PL:1', name: '<img onerror=alert(1)>', image: 'file:///secret', trackCount: 0 },
         { id: 'PL:2', name: 'Sleep', trackCount: 1, addedTime: Date.UTC(2025, 2, 4) }];

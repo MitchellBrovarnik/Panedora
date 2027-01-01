@@ -19,6 +19,68 @@ async function fixture(t) {
     return { api, changes, options, last: () => changes.filter(c => c.library).at(-1).library };
 }
 
+test('album order is a lazy, shared metadata request and never restores a removed song', async t => {
+    const { api, options, last } = await fixture(t);
+    const album = { id: 'AL:1', trackCount: 3 };
+    const sync = new LibrarySync({ ...options, read: async (_, c) => {
+        c.onCollection('albums', [album]);
+        c.onCollection('songs', [song, other]);
+        return { complete: true };
+    } });
+    t.after(() => sync.close());
+    const response = Promise.withResolvers(), calls = [];
+    api.request = (route, data, opts) => {
+        calls.push([route, data, opts.background]);
+        return response.promise;
+    };
+    await sync.open();
+    await sync.pending;
+    for (const id of [null, 'AL:2', 'TR:1', ['AL:1']]) await sync.loadAlbumOrder(id);
+    api.hasPremiumAccess = () => false;
+    await sync.loadAlbumOrder(album.id);
+    api.hasPremiumAccess = () => true;
+    assert.deepEqual(calls, []);
+    const first = sync.loadAlbumOrder(album.id);
+    const second = sync.loadAlbumOrder(album.id);
+    assert.deepEqual(calls, [['/v4/catalog/annotateObjects', { pandoraIds: [album.id], annotateAlbumTracks: false }, true]]);
+    sync.store.applyCollectionChange({ lists: { albums: [album], songs: [other] }, versions: {}, target: 'songs' }, false);
+    const tracks = [song.id, 'TR:9', other.id];
+    response.resolve({ annotations: { [album.id]: { tracks, trackToken: 'secret' } } });
+    await Promise.all([first, second]);
+    assert.deepEqual(last().albums, [{ ...album, trackIds: tracks }]);
+    assert.deepEqual(last().songs, [other]);
+    await sync.loadAlbumOrder(album.id);
+    assert.equal(calls.length, 1);
+});
+
+test('a failed, cross-account or late album lookup cannot replace the library', async t => {
+    const { api, options, last, changes } = await fixture(t);
+    const album = { id: 'AL:1', trackCount: 2 };
+    const sync = new LibrarySync({ ...options, read: async (_, c) => {
+        c.onCollection('albums', [album]);
+        return { complete: true };
+    } });
+    await sync.open();
+    await sync.pending;
+    const length = changes.length;
+    const tracks = [song.id, other.id];
+    for (const reply of [{ status: 503 }, { listenerId: 'other', 'AL:1': { tracks } },
+        { 'AL:1': { tracks: [song.id] } }, { 'AL:1': { tracks, pandoraId: 'AL:2' } }]) {
+        api.request = async () => reply;
+        await sync.loadAlbumOrder(album.id);
+        assert.deepEqual(last().albums, [album]);
+    }
+    const gate = Promise.withResolvers();
+    let optionsUsed;
+    api.request = async (_, __, opts) => { optionsUsed = opts; return gate.promise; };
+    const pending = sync.loadAlbumOrder(album.id);
+    await sync.close();
+    assert.equal(optionsUsed.signal.aborted, true);
+    gate.resolve({ 'AL:1': { tracks } });
+    await pending;
+    assert.equal(changes.length, length);
+});
+
 test('one automatic import per account, disk-only startup, then an explicit refresh', async t => {
     const { api, options, changes, last } = await fixture(t);
     let requests = 0;

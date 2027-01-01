@@ -304,6 +304,10 @@
 .lv-album-detail .lv-album-artist { margin: .4em 0 .2em; font-size: 1.08em; font-weight: 570; color: var(--text-1); }
 .lv-album-detail .lv-details { padding: 1.35em 0 0; border: 0; background: none; }
 .lv-album-detail .lv-details h3 { margin: 0 .6em .6em; font-size: 1.2em; }
+.lv-album-detail .lv-track-number {
+    background: none; color: var(--lv-secondary); font-variant-numeric: tabular-nums;
+}
+.lv-album-detail .lv-row:is(:hover, :focus-within) .lv-track-number { color: transparent; }
 @container library (max-width: 620px) {
     .lv-album-browser { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(122px, 34%) minmax(220px, 1fr); min-height: 360px; }
     .lv-album-menu h3 { padding-block: .45em; }

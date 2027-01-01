@@ -362,6 +362,25 @@ test('a sync adding an earlier artist preserves the initial Browse artist return
     assert.equal(find('.lv-member[aria-pressed=true]').dataset.id, 'AR:5');
 });
 
+test('Library offers shuffle for a playable album only with album playback support', async t => {
+    const { AppState, find, publish, content, renderLibraryPage } = setup(t);
+    const plays = [];
+    AppState.premium = true;
+    publish({ albums: [{ id: 'AL:8', trackCount: 6, partial: true }, { id: 'AL:9', trackCount: 1 }] });
+    find('#library-tab-albums').click();
+    const shuffle = () => find('[aria-label="Shuffle album"]');
+    assert.equal(shuffle(), null);
+    content.playAlbum = async selection => { plays.push({ ...selection }); return { success: true }; };
+    find('#page-content').replaceChildren();
+    renderLibraryPage();
+    find('#library-tab-albums').click();
+    shuffle().click();
+    await tick();
+    assert.deepEqual(plays, [{ albumId: 'AL:8', startIndex: 0, shuffle: true }]);
+    find('.lv-albums [data-id="AL:9"]').click();
+    assert.equal(shuffle(), null);
+});
+
 test('album browsing keeps the right tracks and both scroll positions until the album changes', t => {
     const { window, AppState, find, publish, content, renderPage } = setup(t);
     AppState.premium = true;

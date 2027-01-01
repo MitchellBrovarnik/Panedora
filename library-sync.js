@@ -1,7 +1,7 @@
 // One instance per signed-in desktop session. Only the main process can
 // choose an account, contact Pandora, or commit imported records to disk.
 const { LibraryStore, compareVersions } = require('./library-store');
-const { readLibrary, lookupFeedback, changeCollection } = require('./library-reader');
+const { readLibrary, readAlbumOrder, lookupFeedback, changeCollection } = require('./library-reader');
 
 const errors = {
     'rate limited': 'Pandora asked us to wait. Try syncing later.',
@@ -34,6 +34,7 @@ class LibrarySync {
         this.onCollectionFailure = onCollectionFailure;
         this.read = read;
         this.store = store;
+        this.albumRequests = new Map();
         this.status = { running: false, loading: true };
     }
 
@@ -123,6 +124,27 @@ class LibrarySync {
             errors[reason] || 'Sync incomplete. Try syncing again in Settings.';
         this.status = { running: false, error };
         this.send(true);
+    }
+
+    async loadAlbumOrder(id) {
+        const current = () => !this.closed && this.premium && this.api.isAuthenticated() &&
+            this.api.hasPremiumAccess() && this.store.needsAlbumOrder(id);
+        if (!current() || this.albumRequests.has(id) || this.albumCooldown > Date.now()) return;
+        const controller = new AbortController();
+        this.albumRequests.set(id, controller);
+        try {
+            const ids = await readAlbumOrder(this.api, id, {
+                listenerId: this.listenerId, signal: controller.signal, isCurrent: current
+            });
+            // Recheck against the latest album after any intervening sync
+            // or collection edit. Never replace the current list of songs.
+            if (current() && this.store.cacheAlbumOrder(id, ids)) this.send(true);
+        } catch (error) {
+            // Optional metadata. Leave the collected songs usable offline.
+            if (error.message === 'rate limited') this.albumCooldown = Date.now() + 90000;
+        } finally {
+            this.albumRequests.delete(id);
+        }
     }
 
     async setCollected(id, collected) {
@@ -238,6 +260,7 @@ class LibrarySync {
 
     close() {
         this.closed = true;
+        for (const request of this.albumRequests.values()) request.abort();
         this.removal?.abort();
         this.collectionEdit?.abort();
         this.cancel();

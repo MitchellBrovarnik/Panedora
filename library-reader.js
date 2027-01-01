@@ -3,7 +3,7 @@
 const { setTimeout: wait } = require('node:timers/promises');
 const { recordingId } = require('./smart-shuffle');
 const { catalogArtwork } = require('./pandora-catalog');
-const { stationKey, artwork, compareVersions } = require('./library-store');
+const { stationKey, artwork, compareVersions, albumTrackIds } = require('./library-store');
 
 const categories = { artists: 'AR', albums: 'AL', playlists: 'PL', songs: 'TR' };
 const scalar = value => (typeof value === 'string' && !!value.trim()) || Number.isSafeInteger(value);
@@ -60,8 +60,10 @@ function collected(type, item, { annotations }) {
     const trackCount = count(meta.totalTracks ?? item.totalTracks ?? meta.trackCount ?? item.trackCount ??
         (Array.isArray(meta.tracks) ? meta.tracks.length : undefined));
     const savedCount = count(item.collectedTrackCount ?? meta.collectedTrackCount);
+    const trackIds = type === 'AL' && albumTrackIds(meta.tracks ?? item.tracks, trackCount);
     return {
         id, name: text(item.name, meta.name), image: imageFor(item, meta, album),
+        ...(trackIds && { trackIds }),
         ...(type === 'AL' && trackCount && savedCount !== null && savedCount <= trackCount
             ? { partial: savedCount < trackCount } : {}),
         artist: text(item.artistName, meta.artistName, artist?.name),
@@ -266,6 +268,18 @@ function requestsFor(api, { signal, isCurrent = () => true, progress = () => {},
         }
     }
     return { read, check, checkListener, pause };
+}
+
+// The album metadata used for playback has release order even when the
+// collection listing omits it. No playback source, audio or rights prompt.
+async function readAlbumOrder(api, id, { listenerId, ...options }) {
+    const reader = requestsFor(api, { ...options, deadlineMs: 15000 });
+    reader.checkListener({ listenerId });
+    const reply = await reader.read('Reading album order', '/v4/catalog/annotateObjects',
+        { pandoraIds: [id], annotateAlbumTracks: false });
+    const album = (reply.annotations || reply)[id];
+    if (!album || (album.pandoraId != null && album.pandoraId !== id)) return;
+    return albumTrackIds(album.tracks, count(album.totalTracks ?? album.trackCount));
 }
 
 // The first Songs listing can lag behind a successful write. Give Pandora
@@ -502,4 +516,4 @@ async function readLibrary(api, { premium, listenerId, musicOnly = false,
     }
 }
 
-module.exports = { readLibrary, lookupFeedback, changeCollection };
+module.exports = { readLibrary, readAlbumOrder, lookupFeedback, changeCollection };

@@ -243,10 +243,12 @@ window.DesktopLibrary = (() => {
         }
     }
 
-    async function play(item, type) {
+    async function play(item, type, shuffle = false) {
         const current = session;
         try {
-            const result = await returnAfterSelection(window.api.content.playItem({ id: item.id, type }));
+            const request = shuffle ? window.api.content.playAlbum({ albumId: item.id, startIndex: 0, shuffle: true }) :
+                window.api.content.playItem({ id: item.id, type });
+            const result = await returnAfterSelection(request);
             if (current === session && result?.error) showErrorToast(result.error);
         } catch {
             if (current === session) showErrorToast('Could not start playback.');
@@ -318,6 +320,8 @@ window.DesktopLibrary = (() => {
         tab = 'stations';
         view = window.PanedoraLibrary.mount(root, {
             selectTab, playMix, collectionButton,
+            loadAlbumOrder: id => window.api.library?.loadAlbumOrder?.(session, id)?.catch(() => {}),
+            shuffleAlbum: window.api.content.playAlbum && (album => play(album, 'album', true)),
             removeRating: rating => window.api.library.removeRating(session, rating),
             clearFilter() {
                 AppState.libraryFilter = '';

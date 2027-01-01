@@ -117,6 +117,7 @@ test('Premium reads four saved lists before feedback and only uses annotations f
     assert.equal(collections.artists.length, 42);
     assert.equal(collections.artists[0].image, 'https://content-images.p-cdn.com/images/artist.jpg');
     assert.equal(collections.albums[0].trackCount, 2);
+    assert.deepEqual(collections.albums[0].trackIds, ['TR:3', 'TR:4']);
     assert.equal(collections.albums[0].addedTime, 1712645025631);
     assert.equal(collections.playlists[0].trackCount, 0);
     assert.equal(new URL(collections.playlists[0].image).searchParams.get('l'), 'grid(a,b)');

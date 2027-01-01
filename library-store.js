@@ -55,11 +55,19 @@ function metadata(row, category) {
     return item;
 }
 
+// Only cache complete, ordered recording IDs. A collected subset would
+// incorrectly renumber a partially saved release starting at track one.
+function albumTrackIds(ids, total) {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 2000 || (total != null && total !== ids.length)) return;
+    if (ids.every(id => typeof id === 'string' && types.songs.test(id))) return ids.slice();
+}
+
 // A malformed replacement is not proof that an older entry was removed.
 // Validate the whole list before touching either the in-memory or disk copy.
-function validated(rows, category) {
+function validated(rows, category, previous) {
     if (!Array.isArray(rows)) return null;
     const unique = new Map();
+    const orders = category === 'albums' && previous ? new Map(previous.map(row => [row.id, row.trackIds])) : null;
     for (const row of rows) {
         const item = metadata(row, category || 'songs');
         if (!item) return null;
@@ -67,7 +75,14 @@ function validated(rows, category) {
             if (typeof row.albumId === 'string' && types.albums.test(row.albumId)) item.albumId = row.albumId;
             if (timestamp(row.addedTime)) item.addedTime = row.addedTime;
             if (Number.isSafeInteger(row.trackCount) && row.trackCount >= 0) item.trackCount = row.trackCount;
-            if (category === 'albums' && typeof row.partial === 'boolean') item.partial = row.partial;
+            if (category === 'albums') {
+                if (typeof row.partial === 'boolean') item.partial = row.partial;
+                // Edits and sync both replace this list. Pandora may omit the
+                // track list even when only the collected song count changed.
+                const ids = albumTrackIds(row.trackIds, item.trackCount) ||
+                    albumTrackIds(orders?.get(item.id), item.trackCount);
+                if (ids) item.trackIds = ids;
+            }
             unique.set(item.id, item);
         } else {
             if (typeof row.positive !== 'boolean') return null;
@@ -134,7 +149,8 @@ class LibraryStore {
         const visible = !this.closed;
         const output = { lastSync: visible ? this.lastSync : null, attempted: visible && this.attempted };
         for (const category of categories) {
-            output[category] = visible && this.premium ? (this.saved[category] || []).map(item => ({ ...item })) : [];
+            output[category] = visible && this.premium ? (this.saved[category] || []).map(item =>
+                item.trackIds ? { ...item, trackIds: item.trackIds.slice() } : { ...item }) : [];
         }
         const liked = new Map(), disliked = new Map();
         if (visible) {
@@ -164,7 +180,7 @@ class LibraryStore {
         if (!this.importing || !this.premium || !categories.includes(category)) return false;
         const order = compareVersions(version, this.versions[category]);
         if (order < 0 || (this.refreshed.has(category) && order === 0)) return true;
-        const rows = validated(items, category);
+        const rows = validated(items, category, this.saved[category]);
         if (!rows) return false;
         const edits = this.collectionEdits.get(category);
         this.versions[category] = version;
@@ -179,6 +195,22 @@ class LibraryStore {
         return this.saved[category]?.some(row => row.id === id) === true;
     }
 
+    needsAlbumOrder(id) {
+        if (this.closed || !this.premium || !this.loaded || this.readFailed || typeof id !== 'string' ||
+            !types.albums.test(id)) return false;
+        return this.saved.albums?.some(album => album.id === id && !album.trackIds) === true;
+    }
+
+    cacheAlbumOrder(id, ids) {
+        if (!this.needsAlbumOrder(id)) return false;
+        const album = this.saved.albums.find(row => row.id === id);
+        const order = albumTrackIds(ids, album.trackCount);
+        if (!order) return false;
+        album.trackIds = order;
+        this.changed(true);
+        return true;
+    }
+
     applyCollectionChange({ lists, target, confirmed, tracks, versions, version }, adding) {
         if (this.closed || !this.loaded || this.readFailed || !this.premium) return false;
         if (!lists[target] && !confirmed) return false;
@@ -188,7 +220,7 @@ class LibraryStore {
             const revision = versions[category] ?? version;
             if (compareVersions(revision, this.versions[category]) < 0) continue;
             if (lists[category]) {
-                const rows = validated(lists[category], category);
+                const rows = validated(lists[category], category, this.saved[category]);
                 if (!rows) return false;
                 this.saved[category] = rows;
                 this.versions[category] = revision;
@@ -204,7 +236,10 @@ class LibraryStore {
             const prior = new Map((this.saved[category] || []).map(row => [row.id, row]));
             const edits = new Map();
             for (const row of rows) {
-                if (category === 'albums') row.partial = false;
+                if (category === 'albums') {
+                    row.partial = false;
+                    row.trackIds ??= albumTrackIds(prior.get(row.id)?.trackIds, row.trackCount);
+                }
                 edits.set(row.id, adding ? { ...prior.get(row.id), ...row } : null);
                 prior.delete(row.id);
             }
@@ -350,4 +385,4 @@ class LibraryStore {
     }
 }
 
-module.exports = { LibraryStore, stationKey, artwork, compareVersions };
+module.exports = { LibraryStore, stationKey, artwork, compareVersions, albumTrackIds };

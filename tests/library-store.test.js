@@ -31,6 +31,41 @@ async function profile(t) {
     return { create, open };
 }
 
+test('album order survives song edits and restart only for that album and account', async t => {
+    const { open } = await profile(t);
+    const store = await open();
+    const album = { id: 'AL:2', name: 'Water', trackCount: 3, partial: true };
+    const order = ['TR:9', song.id, 'TR:4'];
+    store.begin();
+    store.collection('albums', [album]);
+    for (const invalid of [[song.id], ['TR:9', 'AL:3', 'TR:4'], ['TR:9', { trackToken: 'secret' }, 'TR:4']]) {
+        assert.equal(store.cacheAlbumOrder(album.id, invalid), false);
+    }
+    assert.ok(store.cacheAlbumOrder(album.id, [...order]));
+    store.snapshot().albums[0].trackIds.reverse();
+    for (const adding of [true, false]) {
+        store.applyCollectionChange({ lists: { songs: adding ? [song] : [], albums: [album] },
+            target: 'songs', versions: {} }, adding);
+        assert.deepEqual(store.snapshot().albums[0].trackIds, order);
+    }
+    store.finish(true);
+    await store.close();
+    const again = await open();
+    assert.deepEqual(again.snapshot().albums[0].trackIds, order);
+    assert.deepEqual((await open('someone else')).snapshot().albums, []);
+    again.begin();
+    again.collection('albums', [album]);
+    assert.deepEqual(again.snapshot().albums[0].trackIds, order);
+    again.collection('albums', [{ ...album, trackIds: order.toReversed() }]);
+    assert.deepEqual(again.snapshot().albums[0].trackIds, order.toReversed());
+    again.collection('albums', [{ ...album, trackCount: 4, trackIds: [song.id] }]);
+    assert.ok(again.needsAlbumOrder(album.id), 'a changed total invalidates the old order');
+    again.collection('albums', []);
+    assert.equal(again.cacheAlbumOrder(album.id, order), false);
+    again.collection('albums', [album]);
+    assert.ok(again.needsAlbumOrder(album.id), 'removal cleared its cached order');
+});
+
 test('only safe metadata is persisted or returned, including after a new launch', async t => {
     const { open } = await profile(t);
     const store = await open();

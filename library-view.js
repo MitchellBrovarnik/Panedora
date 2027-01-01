@@ -164,6 +164,7 @@
 
         let data, query, stations, rating = 'liked', station = '', layout = 'grid', bothOnly = false;
         let removal;
+        let orderTimer, requestedAlbum;
         let pages;
         const selected = {};
         const sort = { songs: 'recent', playlists: 'recent' };
@@ -396,7 +397,7 @@
             (select || cancel).focus();
         }
 
-        function songList(items, mode = 'compact') {
+        function songList(items, mode = 'compact', positions) {
             const list = element('div', 'lv-songs lv-' + mode);
             if (mode !== 'compact') {
                 const label = mode === 'collected' ? 'Date added' : rating === 'liked' ? 'Liked on' : 'Disliked on';
@@ -404,7 +405,8 @@
                     element('span', 'lv-album', 'Album'), element('span', 'lv-meta', label), element('span', 'lv-time', 'Time')));
             }
             rows(list, items, song => {
-                const cover = art(song);
+                const number = positions?.get(song.id);
+                const cover = positions?.size ? element('span', 'lv-art lv-track-number', number ?? '—') : art(song);
                 const name = title(song);
                 const track = element('span', 'lv-track', cover,
                     element('span', 'lv-name', element('strong', '', name), element('small', '', song.artist || '')));
@@ -414,7 +416,9 @@
                     const overlay = icon('play');
                     overlay.classList.add('lv-overlay');
                     cover.append(overlay);
-                    row.append(button('Play ' + name, () => handlers.playSong(song), 'lv-play', track));
+                    const play = button('Play ' + name, () => handlers.playSong(song), 'lv-play', track);
+                    if (number) play.setAttribute('aria-description', 'Track ' + number);
+                    row.append(play);
                 } else row.append(track);
                 if (mode !== 'compact') {
                     const album = element('span', 'lv-album lv-name', song.album || '—');
@@ -577,13 +581,28 @@
         }
 
         function showAlbum(detail, current) {
+            const positions = new Map();
+            current.trackIds?.forEach((id, index) => {
+                if (!positions.has(id)) positions.set(id, index + 1);
+            });
             // A saved album may have only some tracks collected separately.
             // Never call these the full track list or infer an album by title alone.
-            const songs = (data.library.songs || []).filter(item => item.albumId ? item.albumId === current.id :
-                current.artist && current.name && key(item.artist) === key(current.artist) && key(item.album) === key(current.name));
+            const saved = data.library.songs || [];
+            const songs = saved.filter(item => {
+                if (item.albumId) return item.albumId === current.id;
+                if (positions.size) return positions.has(item.id);
+                return current.artist && current.name && key(item.artist) === key(current.artist) && key(item.album) === key(current.name);
+            });
+            // Sort a copy of the saved rows, never the Songs tab or queue.
+            // Keep unrecognized recordings at the end without inventing a number.
+            const rank = item => positions.get(item.id) ?? Number.MAX_SAFE_INTEGER;
+            if (positions.size) songs.sort((a, b) => rank(a) - rank(b));
             const info = [current.trackCount != null && count(current.trackCount, 'song'),
                 current.partial && 'Partially collected', date(current.addedTime)];
             const actions = element('div', 'lv-actions', action('Play album', 'play', () => handlers.openAlbum(current), true));
+            if (handlers.shuffleAlbum && current.trackCount !== 1) {
+                actions.append(action('Shuffle album', 'shuffle', () => handlers.shuffleAlbum(current)));
+            }
             const collect = handlers.collectionButton?.(current);
             if (collect) actions.append(collect);
             const name = element('h2', '', title(current));
@@ -595,7 +614,20 @@
             const hero = element('div', 'lv-hero', record([current]), heading);
             hero.dataset.id = current.id;
             detail.replaceChildren(hero, element('section', 'lv-details', element('h3', '', 'Collected songs'),
-                songs.length ? songList(songs) : empty('No individual songs collected', 'Play the album to hear all its tracks.')));
+                songs.length ? songList(songs, 'compact', positions) : empty('No individual songs collected', 'Play the album to hear all its tracks.')));
+
+            // Wait for keyboard navigation to settle. Fresh snapshots while
+            // syncing should neither repeat a failed lookup nor load every album.
+            clearTimeout(orderTimer);
+            if (requestedAlbum !== current.id || positions.size) requestedAlbum = null;
+            if (!positions.size && !requestedAlbum && handlers.loadAlbumOrder &&
+                (songs.length || saved.some(song => !song.albumId))) {
+                orderTimer = setTimeout(() => {
+                    if (!panel.contains(hero)) return;
+                    requestedAlbum = current.id;
+                    handlers.loadAlbumOrder(current.id);
+                }, 120);
+            }
         }
 
         function playlists(items) {
@@ -690,6 +722,7 @@
             if (statusLine.textContent !== message) statusLine.textContent = message;
             // Status ticks during a long import must not churn list DOM, focus or artwork.
             const tab = active.dataset.tab;
+            if (tab !== 'albums' || !next.library?.albums?.some(row => row.id === requestedAlbum)) requestedAlbum = null;
             if (tab !== 'liked') closeRemoval();
             const refresh = previous?.tab === tab && previous.premium === premium && previous.query === next.query;
             if (refresh && previous.library === next.library && previous.stations === next.stations &&
@@ -701,7 +734,7 @@
             render(refresh);
         }
 
-        return { update, selectMix, destroy: closeRemoval };
+        return { update, selectMix, destroy() { clearTimeout(orderTimer); closeRemoval(); } };
     }
 
     window.PanedoraLibrary = { mount };
