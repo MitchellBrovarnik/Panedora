@@ -6982,8 +6982,8 @@ window.RadioHome = (() => {
         const eligible = stations.filter(s => s.canShuffleStation !== false && !isShuffleCollectionStation(s));
         let members;
         if (local) {
-            // Home supplies stations in Jump back in order. Idle covers follow
-            // the saved mix instead. Legacy all-station mixes have no saved order.
+            // Fall back to saved membership when there is no round to resume.
+            // Jump back in uses a separate order based on recency.
             const byId = new Map(eligible.map(station => [idOf(station), station]));
             const ids = settings.mode === 'all' ? [...byId.keys()].sort() : new Set((settings.ids ?? []).map(String));
             members = Array.from(ids, id => byId.get(id)).filter(Boolean);
@@ -7001,6 +7001,11 @@ window.RadioHome = (() => {
         if (!local && window.api.platform !== 'demo') return null;
         const upcoming = order?.map(id => members.find(s => idOf(s) === String(id))).filter(Boolean);
         return (upcoming?.length ? upcoming : members).slice(0, limit).map(s => s.image);
+    }
+
+    function savedCoverOrder(home, mix) {
+        if (mix?.mode !== 'custom' || !mix.activePreset) return;
+        return home.mix.presets?.find(preset => preset.name === mix.activePreset)?.stationOrder;
     }
 
     // Change the artwork in place so an open picker, keyboard focus and the
@@ -7082,12 +7087,15 @@ window.RadioHome = (() => {
         home.querySelector('.radio-more').onclick = () => renderPage('nowplaying');
         home.querySelector('.radio-edit').onclick = () => editLocalMix();
         sync();
-        void refreshMix();
     }
 
     async function refreshMix() {
         const home = document.getElementById('radio-home');
         if (!home || !window.api.content.getMix) return;
+        if (!AppState.stations.length) {
+            home.mixRequest = null;
+            return;
+        }
         const request = home.mixRequest = window.api.content.getMix();
         const settings = await request.catch(() => null);
         if (!home.isConnected || home.mixRequest !== request) return;
@@ -7373,7 +7381,7 @@ window.RadioHome = (() => {
         const artist = state.onDemand ? state.artist || '' : '';
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
             : state.onDemandSource === 'album' ? 'Album' : 'On demand';
-        const order = playingMix?.local && !resting ? state.shuffleMix?.stationOrder : undefined;
+        const order = resting ? savedCoverOrder(home, last) : state.shuffleMix?.stationOrder;
         const covers = playingMix ? mixCovers(playingMix, order,
             playingMix.local || playingMix.members.length >= 4 ? 4 : 1)
             : [(state.onDemand ? state.coverArt : current?.image) || 'assets/icon.png'];
@@ -7399,6 +7407,9 @@ window.RadioHome = (() => {
         if (!home) return;
         const state = AppState.playerState;
         const stations = stationsByRecency();
+        // Login can mount Home before the station list arrives. Only then
+        // can the player reconcile the saved order against eligible stations.
+        if (stations.length && !home.mixRequest) void refreshMix();
         const regular = stations.filter(s => !isShuffleCollectionStation(s));
         const current = syncFeature(home, state, stations, regular);
         renderStationModes();
@@ -7436,7 +7447,7 @@ window.RadioHome = (() => {
             }
             home.selectedMix = mix;
         }
-        const order = same ? state.shuffleMix?.stationOrder : undefined;
+        const order = same ? state.shuffleMix?.stationOrder : savedCoverOrder(home, home.mix);
         updateCovers(home.querySelector('.radio-stack'), mixCovers(home.selectedMix, order, 3), order);
     }
 

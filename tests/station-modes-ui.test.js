@@ -2522,6 +2522,39 @@ test('idle New Home features the last heard mix without starting playback or cha
     assert.equal(choose('.radio-live span').textContent, 'Paused');
 });
 
+test('Home restores both covers before Play even when the station collection arrives after login', async t => {
+    const { window, ui, choose, events, stations } = radioHome(t);
+    const ids = stations.map(station => station.id);
+    const last = { name: 'All Stations', ids, stationOrder: [8, 3, 6, 2].map(i => ids[i]) };
+    const other = { name: 'Other', ids, stationOrder: [7, 9, 2, 4].map(i => ids[i]) };
+    let selected = last;
+    ui.state.playerState = {};
+    ui.state.stations = [];
+    window.api.content.getMix = async () => ({
+        mode: 'custom', activePreset: selected.name, ids,
+        presets: ui.state.stations.length ? [last, other] : [{ name: last.name, ids }],
+        lastShuffle: { mode: 'custom', activePreset: last.name, ids }
+    });
+    ui.render('library');
+    ui.render('home');
+    await tick();
+    events.Collection(stations);
+    await tick();
+    const covers = selector => Array.from(choose(selector).querySelectorAll('img'), img => img.src);
+    const images = indices => indices.map(i => stations[i].image);
+    assert.deepEqual(covers('.radio-cover'), images([8, 3, 6, 2]));
+    assert.deepEqual(covers('.radio-stack'), images([8, 3, 6]));
+    assert.equal(choose('.radio-live span').textContent, 'Last mix');
+    ui.update({ isPlaying: true, isShuffle: true, stationId: ids[8], shuffleMix: { ...last, all: false } });
+    assert.deepEqual(covers('.radio-cover'), images([8, 3, 6, 2]), 'Play keeps the same artwork');
+    assert.deepEqual(covers('.radio-stack'), images([8, 3, 6]));
+    ui.state.playerState = {};
+    selected = other;
+    await window.RadioHome.refreshMix();
+    assert.deepEqual(covers('.radio-cover'), images([8, 3, 6, 2]));
+    assert.deepEqual(covers('.radio-stack'), images([7, 9, 2]));
+});
+
 test('idle mix covers use saved membership order when every Jump back in tile changes', async t => {
     const { window, ui, choose, events, stations } = radioHome(t);
     ui.state.playerState = {};

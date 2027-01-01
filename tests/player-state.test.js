@@ -7876,6 +7876,36 @@ test('saved rounds keep unfinished stations across preloads, natural ends, skips
     assert.ok([one, two].includes(again.getCurrentState().stationId), 'spacing survives a round boundary');
 });
 
+test('Home previews the saved turn and distinct upcoming stations without drawing or loading a song', async () => {
+    const ids = ['a', 'b', 'c', 'd', 'e'];
+    for (const { remaining, completed = [], next, weights, snoozes, expected } of [
+        { remaining: ['e', 'd', 'a', 'b', 'c'], expected: ['e', 'd', 'a', 'b'] },
+        { remaining: ['b', 'b', 'c', 'b', 'e', 'd', 'a'], weights: { b: 3 }, expected: ['b', 'c', 'e', 'd'] },
+        { remaining: ['e'], completed: ['a', 'b', 'c', 'd'], next: ['b', 'e', 'c', 'd', 'a'],
+            expected: ['e', 'a', 'd', 'c'] },
+        { remaining: ['e', 'd', 'b', 'c', 'a'], snoozes: { d: 0 }, expected: ['e', 'b', 'c', 'a'] }
+    ]) {
+        const profile = { reads: 0, json: JSON.stringify({
+            mode: 'custom', ids, activePreset: 'Trip', lastShuffle: 'preset:Trip',
+            presets: [{ name: 'Trip', ids, weights, snoozes }, { name: 'Other', ids, rememberProgress: false }],
+            rounds: [{ name: 'Trip', completed, remaining, recent: [], next },
+                { name: 'Other', completed: [], remaining: ids, recent: [] }]
+        }) };
+        const s = await roundPlayer(profile);
+        const original = profile.json;
+        for (let i = 0; i < 2; i++) {
+            const settings = s.invoke('MIX:GET');
+            assert.deepEqual(Array.from(settings.presets[0].stationOrder), expected);
+            assert.equal(settings.presets[1].stationOrder, undefined);
+            assert.equal(settings.rounds, undefined);
+            assert.equal(profile.reads, 0);
+            assert.equal(profile.json, original);
+        }
+        await s.invoke('CONTENT:PLAY_LAST_SHUFFLE');
+        assert.deepEqual(Array.from(s.getCurrentState().shuffleMix.stationOrder), expected);
+    }
+});
+
 test('Save and play keeps the live song and replaces only a snoozed next turn', async () => {
     for (const rememberProgress of [true, false]) {
         const profile = { reads: 0 };

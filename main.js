@@ -3396,6 +3396,9 @@ function savedRound(saved, preset) {
         const available = new Set(eligible);
         playable.deferred = round.remaining.filter(id => !available.has(id)).reverse();
     }
+    // Use the same spacing for Home and playback. An unavailable station
+    // may have returned while away. Keep the unfinished turn first.
+    if (playable && preset.weights) SmartShuffle.spaceTurns(playable.remaining, playable.remaining[0], 1);
     return playable;
 }
 
@@ -3466,6 +3469,12 @@ ipcMain.handle('MIX:GET', event => {
             preset = active ? { ...rest, snoozes: active } : rest;
         }
         let round = savedRound(saved, preset);
+        // Preview only the distinct cover IDs. Reading Home must never
+        // draw a turn, generate another round or start a preload.
+        if (round) {
+            const stationOrder = mixStationOrder({ bag: round.remaining.slice().reverse(), nextBag: round.next });
+            preset = { ...preset, stationOrder };
+        }
         if (!round && playing?.name === preset.name && playing.currentId) {
             round = SmartShuffle.captureRound(playing, new Set(playableMixIds(playing)));
         }
@@ -3687,9 +3696,6 @@ function playLocalShuffle(saved) {
         if (preset?.snoozes) mix.snoozes = activeSnoozes(preset.snoozes, preset.ids);
         const round = savedRound(profile, preset);
         if (round) {
-            // Unavailable turns were saved at the end. If their station
-            // returned while away, space them out behind the unfinished turn.
-            if (mix.weights) SmartShuffle.spaceTurns(round.remaining, round.remaining[0], 1);
             mix.bag = round.remaining.reverse();
             mix.deferred = round.deferred;
             mix.recentIds = round.recent;
