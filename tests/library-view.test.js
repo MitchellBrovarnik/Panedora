@@ -26,7 +26,7 @@ function setup(t, initial = {}) {
     const control = label => one('[aria-label="' + label + '"]');
     const calls = [];
     const handlers = { selectTab: tab => update({ tab, query: '' }) };
-    for (const action of ['playSong', 'queueSong', 'playStation', 'playMix', 'editMix', 'openArtist', 'openAlbum']) {
+    for (const action of ['playSong', 'queueSong', 'playStation', 'playMix', 'editMix', 'openArtist', 'openAlbum', 'openPlaylist']) {
         handlers[action] = value => calls.push([action, value]);
     }
     handlers.queueButton = song => {
@@ -419,17 +419,20 @@ test('delayed numbering preserves focused track and scroll while moving a song',
     assert.equal(one('.lv-album-detail').scrollTop, 180);
 });
 
-test('playlist grid and list use text nodes, support zero tracks and omit unavailable actions', t => {
+test('playlist grid and list open the exact item, including empty playlists, without playing it', t => {
     const playlists = [{ id: 'PL:1', name: '<img onerror=alert(1)>', image: 'file:///secret', trackCount: 0 },
         { id: 'PL:2', name: 'Sleep', trackCount: 1, addedTime: Date.UTC(2025, 2, 4) }];
-    const { one, control, update } = setup(t, { tab: 'playlists', library: { playlists } });
-    assert.equal(one('article h4').textContent, 'Sleep');
-    assert.match(one('article small').textContent, /1 song · .*2025/);
-    assert.equal(one('article button, article img'), null);
+    const { one, control, update, calls } = setup(t, { tab: 'playlists', library: { playlists } });
+    assert.equal(one('.lv-grid .lv-playlist strong').textContent, 'Sleep');
+    assert.match(one('.lv-playlist small').textContent, /1 song · .*2025/);
+    assert.equal(one('.lv-playlist img'), null);
+    control('Browse Sleep').click();
     control('List view').click();
     update({ query: 'onerror' });
-    assert.equal(one('.lv-list h4').textContent, playlists[0].name);
-    assert.equal(one('article small').textContent, '0 songs');
+    assert.equal(one('.lv-list .lv-playlist strong').textContent, playlists[0].name);
+    assert.equal(one('.lv-playlist small').textContent, '0 songs');
+    one('.lv-playlist').click();
+    assert.deepEqual(calls, [['openPlaylist', playlists[1]], ['openPlaylist', playlists[0]]]);
 });
 
 test('sync progress preserves focus, and empty states distinguish loading, incomplete, and synced lists', t => {

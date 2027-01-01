@@ -211,6 +211,12 @@ class LibraryStore {
         return !!this.collectedItem(id);
     }
 
+    playlist(id) {
+        if (this.closed || !this.premium || !this.loaded || this.readFailed ||
+            typeof id !== 'string' || !types.playlists.test(id)) return;
+        return this.saved.playlists?.find(item => item.id === id);
+    }
+
     needsAlbumOrder(id) {
         if (this.closed || !this.premium || !this.loaded || this.readFailed || typeof id !== 'string' ||
             !types.albums.test(id)) return false;

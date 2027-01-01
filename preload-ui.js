@@ -165,6 +165,10 @@ contextBridge.exposeInMainWorld('api', {
         album: id => ipcRenderer.invoke('CONTENT:CATALOG_ALBUM', id),
         playAlbum: ({ albumId, startIndex = 0, shuffle = false, trackId, repeat = false }) =>
             ipcRenderer.invoke('NAV:PLAY_URI', { uri: 'album:' + albumId, startIndex, shuffle, trackId, repeat }),
+        playlist: id => ipcRenderer.invoke('CONTENT:CATALOG_PLAYLIST', id),
+        cancelPlaylist: id => ipcRenderer.invoke('CONTENT:CANCEL_PLAYLIST', id),
+        playPlaylist: ({ playlistId, revision, startIndex = 0, shuffle = false, trackId, repeat = false }) =>
+            ipcRenderer.invoke('NAV:PLAY_URI', { uri: 'playlist:' + playlistId, revision, startIndex, shuffle, trackId, repeat }),
         repeatAlbum: (id, enabled) => ipcRenderer.invoke('CONTENT:REPEAT_ALBUM', id, enabled),
         search: (query) => ipcRenderer.invoke('CONTENT:SEARCH', query),
         removeStation: (id) => ipcRenderer.invoke('CONTENT:REMOVE_STATION', id),

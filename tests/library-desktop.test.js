@@ -779,3 +779,194 @@ test('stale confirmations, failures, unavailable data and account changes do not
     adapter.login({ isLoggedIn: true, historySession: 5 });
     assert.equal(adapter.collectionButton(song), null);
 });
+
+function playlistBrowser(t) {
+    const s = setup(t);
+    const { AppState, publish, content, find, window } = s;
+    AppState.premium = true;
+    const item = { id: 'PL:41:7', name: 'Late <night>', trackCount: 3 };
+    const detail = { ...item, revision: 'pass1', tracks: [
+        { id: 'TR:6', title: 'First', artist: 'Test & Co', playable: true, duration: 70 },
+        { id: null, title: 'Unavailable clip', playable: false },
+        { id: 'TR:6', title: 'First', artist: 'Test & Co', playable: true, duration: 70 }
+    ] };
+    const plays = [];
+    content.playlist = async id => id === item.id ? detail : { error: 'Unavailable' };
+    content.playPlaylist = async selection => { plays.push({ ...selection }); return { success: true }; };
+    window.api.library = { setCollected: async () => ({ success: true }) };
+    publish({ playlists: [item] });
+    find('#library-tab-playlists').click();
+    return { ...s, item, detail, plays, open: () => find('.lv-playlist').click() };
+}
+
+test('Premium playlists browse without playing and share the track browser, queue and bookmarks', async t => {
+    const { window, content, plays, publish, item, find, updatePlayerUI, open } = playlistBrowser(t);
+    const requests = [];
+    content.queue = async (action, input) => { requests.push([action, input.id]); return true; };
+    window.api.library.setCollected = async (session, input) => {
+        requests.push(['collect', session, input.id, input.collected]);
+        return { success: true };
+    };
+    open();
+    assert.equal(find('#album-play').disabled, true);
+    assert.ok(find('.loading-spinner'));
+    await tick();
+    assert.equal(find('#catalog-album h1').textContent, item.name);
+    assert.match(find('#album-back').textContent, /Back to playlists/);
+    assert.equal(find('#album-play').textContent.trim(), 'Play playlist');
+    assert.equal(find('#album-repeat').getAttribute('aria-label'), 'Repeat playlist');
+    assert.equal(find('.radio-actions .lv-collect'), null);
+    const rows = find('#album-tracks').children;
+    assert.equal(rows.length, 3);
+    assert.match(rows[0].textContent, /First · Test & Co/);
+    assert.match(rows[1].textContent, /Unavailable clip/);
+    assert.ok(rows[1].querySelector('.album-track').disabled);
+    assert.equal(rows[1].querySelector('.queue-add, .lv-collect'), null);
+    rows[0].querySelector('.queue-add').click();
+    updatePlayerUI({ queue: [{ id: 'TR:6' }] });
+    assert.equal(rows[2].querySelector('.queue-add').getAttribute('aria-pressed'), 'true');
+    rows[2].querySelector('.lv-collect').click();
+    await tick();
+    publish({ playlists: [item], songs: [{ id: 'TR:6' }] });
+    assert.equal(rows[0].querySelector('.lv-collect').getAttribute('aria-pressed'), 'true');
+    assert.deepEqual(requests, [['add', 'TR:6'], ['collect', 3, 'TR:6', true]]);
+    assert.deepEqual(plays, []);
+    find('#album-play').click();
+    find('#album-shuffle').click();
+    rows[2].querySelector('.album-track').click();
+    assert.deepEqual(plays, [
+        { playlistId: item.id, revision: 'pass1', startIndex: 0, shuffle: false },
+        { playlistId: item.id, revision: 'pass1', startIndex: 0, shuffle: true },
+        { playlistId: item.id, revision: 'pass1', startIndex: 2, shuffle: false, trackId: 'TR:6' }
+    ]);
+});
+
+test('playlist repeat and highlights follow the original slot, revision and queue interruption', async t => {
+    const { content, item, find, updatePlayerUI, plays, open } = playlistBrowser(t);
+    const toggles = [];
+    content.repeatAlbum = async (id, enabled) => { toggles.push([id, enabled]); updatePlayerUI({ albumRepeat: enabled }); return true; };
+    open();
+    await tick();
+    const repeat = find('#album-repeat');
+    repeat.click();
+    find('#album-shuffle').click();
+    await tick();
+    assert.equal(plays[0].repeat, true);
+    assert.equal(repeat.title, 'Turn off playlist repeat');
+    updatePlayerUI({ albumPlayback: true, albumIndex: 2, albumShuffle: true, albumId: item.id,
+        playlistRevision: 'pass1', repeatAlbumId: item.id, albumRepeat: true });
+    assert.equal(find('.album-row.is-current').dataset.index, '2');
+    assert.equal(find('.album-track[aria-current=true]').closest('li').dataset.index, '2');
+    assert.ok(find('#album-shuffle.is-current'));
+    updatePlayerUI({ albumPlayback: false, albumIndex: null, albumId: null });
+    assert.equal(find('.album-row.is-current'), null);
+    repeat.click();
+    await tick();
+    assert.deepEqual(toggles, [[item.id, false]]);
+    assert.equal(repeat.getAttribute('aria-pressed'), 'false');
+    updatePlayerUI({ albumPlayback: true, albumIndex: 0, albumId: item.id });
+    assert.equal(find('.album-row.is-current').dataset.index, '0');
+    updatePlayerUI({ playlistRevision: 'edited', albumRepeat: true });
+    assert.equal(find('.album-row.is-current'), null);
+    assert.equal(repeat.getAttribute('aria-pressed'), 'false');
+    repeat.click();
+    assert.equal(toggles.length, 1, 'an edited list cannot change an older session');
+    assert.equal(plays.length, 1);
+});
+
+test('playlist navigation keeps the list and filter through sync, pending loads and the player', async t => {
+    const { AppState, content, window, publish, detail, item, find, filter, renderPage, open } = playlistBrowser(t);
+    const pending = Promise.withResolvers();
+    content.playlist = () => pending.promise;
+    find('[aria-label="List view"]').click();
+    filter('late');
+    find('#main-scroll').scrollTop = 94;
+    open();
+    renderPage('nowplaying');
+    pending.resolve(detail);
+    await tick();
+    assert.equal(find('#catalog-album'), null);
+    find('#np-back-btn').click();
+    assert.equal(AppState.currentPage, 'library');
+    assert.equal(find('#album-tracks').children.length, 3);
+    find('#album-tracks').scrollTop = 84;
+    renderPage('search');
+    publish({ playlists: [{ id: 'PL:3', name: 'Late' }, item] });
+    renderPage('library');
+    assert.equal(find('#album-tracks').scrollTop, 84);
+    window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    assert.equal(find('#catalog-album'), null);
+    assert.equal(find('#library-filter').value, 'late');
+    assert.equal(find('#main-scroll').scrollTop, 94);
+    assert.equal(find('.lv-list .lv-playlist:focus').dataset.id, item.id);
+    find('.lv-playlist:focus').click();
+    await tick();
+    publish({ playlists: [] });
+    find('#album-back').click();
+    assert.equal(find('#library-tab-playlists:focus').getAttribute('aria-selected'), 'true');
+});
+
+test('playlist lookup drops stale replies and offers retry on errors, including missing rights', async t => {
+    const { window, find, content, detail, open } = playlistBrowser(t);
+    const pending = Promise.withResolvers();
+    content.playlist = () => pending.promise;
+    const cancelled = [];
+    content.cancelPlaylist = id => cancelled.push(id);
+    open();
+    find('#album-back').click();
+    assert.deepEqual(cancelled, [detail.id]);
+    content.playlist = async () => ({ error: 'Offline <retry>' });
+    open();
+    pending.resolve(detail);
+    await tick();
+    assert.match(find('.empty-state').textContent, /Offline <retry>/);
+    assert.equal(find('#album-tracks'), null);
+    content.playlist = async () => ({ ...detail, tracks: detail.tracks.map(track => ({ ...track, playable: false })) });
+    find('#album-retry').click();
+    await tick();
+    assert.equal(find('#album-tracks button:enabled'), null);
+    assert.equal(find('.radio-actions button:enabled'), null);
+    find('#album-back').click();
+    content.playlist = async () => ({ ...detail, tracks: [] });
+    open();
+    await tick();
+    assert.match(find('.empty-state').textContent, /Empty playlist/);
+    assert.equal(find('#album-retry'), null);
+    assert.equal(find('.radio-actions button:enabled'), null);
+    find('#album-back').click();
+    const stale = Promise.withResolvers();
+    content.playlist = () => stale.promise;
+    open();
+    window.DesktopLibrary.login({ isLoggedIn: false });
+    stale.resolve(detail);
+    await tick();
+    assert.equal(find('#album-tracks'), null);
+});
+
+test('long playlists keep absolute positions when expanding and jumping to a late shuffled entry', async t => {
+    const { item, detail, plays, open, updatePlayerUI, find } = playlistBrowser(t);
+    detail.tracks = Array.from({ length: 243 }, (_, index) => ({ ...detail.tracks[0], title: 'Track ' + (index + 1) }));
+    open();
+    await tick();
+    const list = find('#album-tracks');
+    assert.equal(list.querySelectorAll('.album-row').length, 100);
+    find('.playlist-more').click();
+    assert.equal(list.querySelectorAll('.album-row').length, 200);
+    find('[data-index="101"] .album-track').click();
+    assert.equal(plays[0].startIndex, 101);
+    updatePlayerUI({ albumPlayback: true, albumId: item.id, albumIndex: 229, playlistRevision: detail.revision });
+    assert.equal(find('.album-row.is-current').dataset.index, '229');
+    assert.equal(list.querySelectorAll('.album-row').length, 43);
+    assert.equal(find('.playlist-more').textContent, 'Show earlier songs');
+    find('.playlist-more').click();
+    assert.equal(list.querySelectorAll('.album-row').length, 143);
+    find('[data-index="199"] .album-track').click();
+    assert.equal(plays[1].startIndex, 199);
+    assert.equal(find('.album-row.is-current').dataset.index, '229');
+    updatePlayerUI({ albumIndex: 2 });
+    assert.equal(find('.album-row.is-current').dataset.index, '2');
+    find('.playlist-more').click();
+    find('.playlist-more').click();
+    assert.equal(list.querySelectorAll('.album-row').length, 243);
+    assert.equal(find('.playlist-more'), null);
+});

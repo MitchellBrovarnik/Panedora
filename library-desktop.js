@@ -267,6 +267,29 @@ window.DesktopLibrary = (() => {
         return play(album, 'album');
     }
 
+    function openPlaylist(item) {
+        if (!AppState.premium || session == null || AppState.catalogAlbum) return;
+        const current = session;
+        const list = root.parentElement;
+        const scroll = document.getElementById('main-scroll');
+        const top = scroll.scrollTop;
+        const container = document.createElement('div');
+        list.style.display = 'none';
+        list.after(container);
+        void openCatalogTrackList(item, {
+            container,
+            isCurrent: () => current === session && container.parentNode,
+            back() {
+                container.remove();
+                list.style.display = '';
+                scroll.scrollTop = top;
+                // A library sync may have replaced or removed the original button.
+                const card = [...list.querySelectorAll('.lv-playlist')].find(button => button.dataset.id === item.id);
+                (card || list.querySelector('#library-tab-playlists'))?.focus({ preventScroll: true });
+            }
+        });
+    }
+
     function openArtist(artist) {
         // Leave the picker mounted so incoming sync results still update it
         // while the catalog is open. Search has its own query and Back target.
@@ -296,6 +319,7 @@ window.DesktopLibrary = (() => {
     function remember() {
         if (!root?.isConnected) return;
         const saved = { session, view, root, tab, filter: AppState.libraryFilter,
+            playlist: AppState.catalogAlbum, trackTop: document.getElementById('album-tracks')?.scrollTop,
             offsets: ['.lv-artists', '.lv-albums', '.lv-album-detail'].map(selector =>
                 [selector, root.querySelector(selector)?.scrollTop]) };
         const content = document.createDocumentFragment();
@@ -314,6 +338,12 @@ window.DesktopLibrary = (() => {
                 if (pane && offset) pane.scrollTop = offset;
             }
             renderLibraryPage();
+            if (saved.playlist) {
+                AppState.catalogAlbum = saved.playlist;
+                const tracks = document.getElementById('album-tracks');
+                if (tracks) tracks.scrollTop = saved.trackTop || 0;
+                syncAlbumTrack();
+            }
             refreshCollectionButtons();
             if (tab === 'mixes') void refreshMixes();
             return true;
@@ -344,7 +374,7 @@ window.DesktopLibrary = (() => {
             queueButton: song => window.SongQueue.createButton({
                 id: song.id, title: song.name || 'Untitled', artist: song.artist
             }),
-            openArtist, openAlbum
+            openArtist, openAlbum, openPlaylist
         });
     }
 

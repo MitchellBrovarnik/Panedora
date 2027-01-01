@@ -209,7 +209,7 @@
 .lv-member + .lv-member { border-top: 1px solid var(--glass-border); }
 .lv-member > :nth-child(3) { font-variant-numeric: tabular-nums; color: var(--lv-ink); }
 
-/* Saved artists, related collected releases, and read-only playlists. */
+/* Saved artists, related collected releases, and saved playlists. */
 .lv-artist-split { grid-template-columns: minmax(0, 1fr) minmax(0, 3fr); gap: 0; }
 .lv-artists { padding: 10px; overflow-y: auto; max-height: 58vh; }
 .lv-artists h3 { margin: .45em .5em .9em; }
@@ -233,12 +233,16 @@
 .lv-release-card .lv-collect { position: absolute; right: 6px; top: 6px; background: #090914b8; color: white; }
 .lv-release-card .lv-collect:hover:not(:disabled) { background: #090914; }
 .lv-release:hover { color: var(--lv-ink); }
-.lv-grid article > div, .lv-release .lv-name { margin-top: .48em; }
+.lv-grid .lv-name, .lv-release .lv-name { margin-top: .48em; }
 .lv-grid .lv-art { aspect-ratio: 1.32; }
-.lv-playlists h4 { font-size: 1.1em; font-weight: 660; }
-.lv-list article { display: flex; gap: 15px; align-items: center; margin-bottom: 12px; }
-.lv-list article > div { min-width: 0; }
+.lv-playlist { display: block; width: 100%; min-width: 0; text-align: left; border-radius: var(--lv-radius); }
+.lv-playlist strong { font-size: 1.1em; font-weight: 660; letter-spacing: -.025em; }
+.lv-playlist:is(:hover, :focus-visible) strong { color: var(--lv-ink); }
+.lv-playlist:is(:hover, :focus-visible) .lv-art { outline: var(--lv-edge); }
+.lv-list .lv-playlist { display: flex; gap: 15px; align-items: center; margin-bottom: 12px; }
+.lv-list .lv-playlist:hover { background: var(--glass-hover); }
 .lv-list .lv-art { width: 4em; }
+.playlist-more { margin: 8px auto; }
 
 @container library (min-width: 856px) {
     .lv-artist-detail:has(section + section) {

@@ -95,7 +95,8 @@ With Plus or Premium, you can also replay eligible songs and rate them in **Rece
 Panedora imports your library in the background the first time you sign in on this computer. Later launches use the saved copy for your account. To pick up changes made in Pandora, choose **Settings → General → Pandora library → Sync from Pandora**. You can keep listening or cancel the sync.
 
 - **Liked** includes both likes and dislikes. Select **Remove like** or **Remove dislike** beside a song, check the station and confirm. Panedora verifies that rating with Pandora before removing it. Other stations keep their ratings. Selecting a song title on Premium plays it on demand, where station thumbs are unavailable.
-- **Mixes** contains your local Custom Shuffle presets. **Playlists** shows your Pandora playlists.
+- **Mixes** contains your local Custom Shuffle station presets. On Premium, open **Playlists** to browse your saved Pandora playlists. Opening one loads its tracks without interrupting playback. Use Pandora to create or edit playlists.
+- **Play playlist** starts at the first available song. Choose a song to start there and wrap around once, or use **Shuffle** for a random order. Each available position plays once per pass, including repeated songs. **Repeat playlist** loops that order. Turn it off to finish the current pass. The track list keeps its original numbering and highlights the current song.
 - In **Albums**, click a cover or use the up and down arrow keys. Collected songs follow Pandora’s release order and keep their original track numbers, even if you only saved part of the album. Panedora caches the order on this device for your account. If it’s unavailable, you can still browse the saved songs. **Play album** starts the full album.
 - On Premium, use the **bookmark** in Search, Browse artist, Now Playing or Library to collect a song or album on Pandora. A filled bookmark means it's saved. Click it and confirm to remove the item. The **+** button still queues a song, and station ratings stay separate.
 - A partially filled bookmark means Pandora reports that only some songs on the album are collected. Choose **Collect full album** or **Remove collected songs**. Removing an album can also remove its songs from your collection.
@@ -115,7 +116,7 @@ Open an album from Search or an artist page to see its tracks without interrupti
 
 After the first song in the playback order, **Previous track** switches to **Replay** after 10 seconds on eligible tracks. To go back after that, click **Replay**, wait 1.5 seconds, then click **Previous track**. On the first song, **Replay** restarts the song.
 
-Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album, the next album track plays after the queue finishes. Quitting or signing out clears the queue.
+Select **+** beside a song to add it to **Up next**. Open **Song queue** beside Lyrics to reorder or play tracks. When the queue interrupts an album or playlist, playback resumes at the next track after the queue finishes. Quitting or signing out clears the queue.
 
 On-demand playback stops when it finishes by default. In **Settings → Playback → After on-demand playback**, you can return to the previous station or start song radio instead. Pandora determines playback availability.
 

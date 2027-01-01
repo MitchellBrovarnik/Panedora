@@ -71,6 +71,7 @@ function setup(config = { getRememberedShuffle: () => null, rememberShuffle() {}
             initRelease: version => { whatsNew = prepareWhatsNew(version); return whatsNew; },
             seedUpdateChecker: checker => { updateChecker = checker; },
             getLibrary: () => library,
+            seedLibrary: value => { library = value; },
             seedTray: tray => { desktopTray = tray; },
             seedDiscord: presence => { discordPresence = presence; discordPresence.setPlayerState(getCurrentState()); },
             seed: (tracks, station = {}) => { currentStations[0] = { ...currentStations[0], ...station }; currentStation = currentStations[0]; currentPlaylist = tracks; currentTrackIndex = 0; isPaused = false; tracks.forEach(rememberTrack); }
@@ -7860,6 +7861,262 @@ function albumFixture(s, { duplicate = false } = {}) {
     };
     return { play, end, events, transport };
 }
+
+// Deliberately make the album cursor line up with the first two playlist
+// slots. Following it instead of selecting the next song would play an
+// unrelated album track. The same song also occupies two distinct slots.
+function savedPlaylist(s) {
+    const { PandoraCatalog } = require('../pandora-catalog');
+    const id = 'PL:1:2', revision = 'rev1';
+    const tracks = [1, 2, 1, 3, 4].map(n => ({
+        id: 'TR:' + n, title: 'Song ' + n, albumId: 'AL:' + n, playable: n !== 3
+    }));
+    const summary = { id, name: 'Saved playlist', trackCount: tracks.length };
+    const store = { playlist: key => key === id ? summary : null };
+    s.seedLibrary({ premium: true, store, close: async () => {} });
+    const events = [];
+    let item;
+    const transport = {
+        hasPremiumAccess: () => s.api.hasPremiumAccess(),
+        async request(path, body) {
+            if (path === '/v4/catalog/annotateObjects') return { annotations: { 'TR:99': { albumId: 'AL:99' } } };
+            events.push({ path, ...body });
+            if (path === '/v1/playback/source') {
+                item = { type: 'Track', sourceId: body.itemId.replace('TR:', 'AL:'), pandoraId: body.itemId,
+                    trackToken: body.itemId, audioUrl: 'https://fixture.invalid/' + body.itemId,
+                    index: Math.max(0, tracks.findIndex(t => t.id === body.itemId)), interactions: ['SKIP', 'PREVIOUS', 'SEEK'] };
+                return { item };
+            }
+            if (path === '/v1/playback/current') return { item };
+            if (path === '/v1/event/ended' || path === '/v1/action/skip') return { errorString: 'SOURCE_ENDED' };
+            return {};
+        }
+    };
+    s.api.catalog = new PandoraCatalog(transport, () => 'fixture');
+    s.api.catalog.playlist = async () => ({ ...summary, revision, tracks });
+    const read = () => s.handlers.get('CONTENT:CATALOG_PLAYLIST')({ sender: s.window.webContents }, id);
+    const play = (options = {}) => s.select({ uri: 'playlist:' + id, startIndex: 0, shuffle: false,
+        repeat: false, revision, ...options });
+    const end = () => s.command('next', { ...s.position(180), natural: true });
+    return { id, tracks, revision, read, play, end, events, transport, store };
+}
+
+test('saved playlist playback visits each playable slot once and resumes the saved weighted mix after Up next', async () => {
+    for (const shuffle of [false, true]) for (const preload of [false, true]) {
+        const profile = { reads: 0 };
+        const s = await roundPlayer(profile);
+        const list = savedPlaylist(s);
+        s.save({ name: 'Trip', ids: ['a', 'b', 'c', 'd'], weights: { a: 3, b: 2 }, smart: { preload } });
+        const first = await s.play();
+        const [, two, three] = JSON.parse(profile.json).rounds[0].remaining;
+        const prepare = async state => {
+            const ready = await s.invoke('PLAYER:PREPARE_MIX', { ...state, remaining: 120 });
+            if (preload) assert.equal(s.invoke('PLAYER:MIX_BUFFER', ready.id, true), true);
+            else assert.equal(ready, null);
+            return ready;
+        };
+        await prepare(first);
+        assert.equal((await list.read()).tracks.length, 5);
+        assert.equal(s.getCurrentState().trackToken, first.trackToken);
+        assert.deepEqual(list.events, []);
+        if (!shuffle) editQueue(s, 'add', 'TR:1');
+        const result = await list.play(shuffle ? { shuffle } : { startIndex: 2, trackId: 'TR:1' });
+        assert.equal(result.success, true);
+        assert.equal(s.getCurrentState().queue.length, 0);
+        const seen = [], sources = [];
+        for (let i = 0; i < 4; i++) {
+            const state = s.getCurrentState();
+            assert.equal(state.onDemandSource, 'playlist');
+            assert.equal(state.albumId, list.id);
+            assert.equal(state.playlistRevision, list.revision);
+            assert.equal(state.albumShuffle, shuffle);
+            assert.equal(state.trackToken, list.tracks[state.albumIndex].id);
+            seen.push(state.albumIndex);
+            sources.push(list.tracks[state.albumIndex].albumId);
+            if (i === 1) editQueue(s, 'add', 'TR:99');
+            const outgoing = { ...s.position(180), natural: true };
+            await s.command('next', outgoing);
+            await s.command('next', outgoing);
+            if (i === 1) {
+                assert.equal(s.getCurrentState().trackToken, 'TR:99');
+                assert.equal(s.getCurrentState().repeatAlbumId, list.id);
+                sources.push('AL:99');
+                await list.end();
+            }
+        }
+        if (!shuffle) assert.deepEqual(seen, [2, 4, 0, 1]);
+        assert.deepEqual(seen.sort(), [0, 1, 2, 4]);
+        for (const path of ['/v1/playback/source', '/v1/event/ended']) {
+            assert.deepEqual(list.events.filter(e => e.path === path).map(e => e.sourceId), sources);
+        }
+        const returned = s.getCurrentState();
+        assert.equal(returned.stationId, two);
+        s.invoke('PLAYER:HEARD', returned);
+        assert.equal(s.progress('Trip').completed, 1);
+        const ready = await prepare(returned);
+        await list.end();
+        assert.equal(s.getCurrentState().stationId, three);
+        if (preload) assert.equal(s.getCurrentState().trackToken, ready.trackToken);
+        const restarted = await roundPlayer(profile);
+        assert.equal((await restarted.play()).stationId, three);
+    }
+});
+
+test('playlist Repeat survives a queue interruption and turning it off finishes only the current pass', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+    const list = savedPlaylist(s);
+    await list.read();
+    await list.play({ shuffle: true, repeat: true });
+    const slots = [];
+    for (let i = 0; i < 8; i++) {
+        const state = s.getCurrentState();
+        if (i < 4) slots.push(state.albumIndex);
+        else assert.equal(state.albumIndex, slots[i - 4]);
+        if (i === 3) editQueue(s, 'add', 'TR:99');
+        if (i === 4) {
+            assert.equal(state.albumRepeat, true);
+            const repeat = s.handlers.get('CONTENT:REPEAT_ALBUM');
+            const sender = { sender: s.window.webContents };
+            assert.equal(repeat(sender, 'AL:1', false), false);
+            assert.equal(repeat(sender, list.id, false), true);
+        }
+        await list.end();
+        if (i === 3) {
+            assert.equal(s.getCurrentState().trackToken, 'TR:99');
+            await list.end();
+        }
+    }
+    assert.equal(s.getCurrentState().trackEnded, true);
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.equal(list.events.filter(e => e.path === '/v1/event/ended').length, 9);
+});
+
+test('saved playlist controls use the correct source even when the album cursor matches the playlist slot', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+    const list = savedPlaylist(s);
+    await list.read();
+    await list.play();
+    await s.command('next', s.position(5));
+    assert.equal(s.getCurrentState().albumIndex, 1);
+    await s.command('pause', s.position(37));
+    await s.command('play');
+    assert.equal(s.getCurrentState().trackToken, 'TR:2');
+    assert.equal(s.getCurrentState().catalogCanPrevious, true);
+    await s.command('prev', s.position(1));
+    assert.equal(s.getCurrentState().albumIndex, 0);
+    assert.deepEqual(list.events.map(e => [e.path, e.sourceId]), [
+        ['/v1/playback/source', 'AL:1'], ['/v1/action/skip', 'AL:1'], ['/v1/playback/source', 'AL:2'],
+        ['/v1/action/pause', 'AL:2'], ['/v1/playback/current', 'AL:2'], ['/v1/action/pause', 'AL:2'],
+        ['/v1/playback/source', 'AL:1']
+    ]);
+});
+
+test('a denied saved playlist transition stops at the completed song and Play retries only the requested track', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+    const list = savedPlaylist(s);
+    await list.read();
+    await list.play();
+    const request = list.transport.request;
+    list.transport.request = async (path, body) => body.itemId === 'TR:2'
+        ? { errorString: 'NO_ENTITLEMENTS' } : request(path, body);
+    await list.end();
+    assert.equal(s.getCurrentState().isPlaying, false);
+    assert.equal(s.getCurrentState().trackEnded, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:1');
+    list.transport.request = request;
+    await s.command('play');
+    assert.equal(s.getCurrentState().trackToken, 'TR:2');
+    assert.equal(s.getCurrentState().albumIndex, 1);
+    assert.equal(s.getCurrentState().onDemandSource, 'playlist');
+    assert.equal(list.events.filter(e => e.path === '/v1/event/ended').length, 1);
+});
+
+test('a saved playlist cannot replace playback with a stale revision, restricted song or removed list', async () => {
+    const s = catalogPlayer();
+    const list = savedPlaylist(s);
+    s.seed([track()]);
+    await list.read();
+    for (const invalid of [{ revision: 'old' }, { startIndex: 3, trackId: 'TR:3' }, { startIndex: 1, trackId: 'TR:1' }]) {
+        assert.ok(!(await list.play(invalid)).success);
+    }
+    list.store.playlist = () => null;
+    assert.ok(!(await list.play()).success);
+    assert.equal(s.getCurrentState().trackToken, 'track-1');
+    assert.deepEqual(list.events, []);
+});
+
+test('a late saved playlist read cannot replace the visible revision or change the playing order', async () => {
+    const s = catalogPlayer({ getAfterPlayback: () => 'stop' });
+    const list = savedPlaylist(s);
+    const original = await list.read();
+    const gate = Promise.withResolvers();
+    s.api.catalog.playlist = () => gate.promise;
+    const late = list.read();
+    s.api.catalog.playlist = async () => ({ ...original, revision: 'rev2', tracks: original.tracks.toReversed() });
+    const updated = await list.read();
+    gate.resolve(original);
+    assert.equal(await late, null);
+    assert.ok(!(await list.play()).success);
+    assert.equal((await list.play({ revision: updated.revision })).success, true);
+    assert.equal(s.getCurrentState().trackToken, 'TR:4');
+    s.api.catalog.playlist = async () => original;
+    await list.read();
+    await list.end();
+    assert.equal(s.getCurrentState().playlistRevision, updated.revision);
+    assert.equal(s.getCurrentState().trackToken, 'TR:1');
+    assert.equal(s.getCurrentState().albumIndex, 2);
+});
+
+test('leaving a pending playlist stops further reads without clearing a different Library view', async () => {
+    const s = catalogPlayer();
+    const list = savedPlaylist(s);
+    const browse = s.handlers.get('CONTENT:CATALOG_PLAYLIST');
+    const cancel = s.handlers.get('CONTENT:CANCEL_PLAYLIST');
+    const event = { sender: s.window.webContents };
+    const sidebar = await list.read();
+    const gate = Promise.withResolvers();
+    let pending;
+    list.store.playlist = key => ({ id: key, name: 'Test' });
+    s.api.catalog.playlist = async (id, current) => {
+        pending = current;
+        return gate.promise;
+    };
+    const reading = browse(event, 'PL:2');
+    cancel({ sender: {} }, 'PL:2');
+    cancel(event, list.id);
+    assert.equal(pending(), true);
+    cancel(event, 'PL:2');
+    assert.equal(pending(), false);
+    gate.resolve({ ...sidebar, id: 'PL:2' });
+    assert.equal(await reading, null);
+    s.api.catalog.playlist = async id => ({ ...sidebar, id });
+    await browse(event, 'PL:3');
+    assert.ok((await list.play()).success, 'fullscreen browsing preserves the sidebar playlist');
+});
+
+test('saved playlist browsing checks Premium and collection membership and drops replies after sign-out', async t => {
+    const s = catalogPlayer();
+    const list = savedPlaylist(s);
+    const lookup = t.mock.method(s.api.catalog, 'playlist');
+    const browse = s.handlers.get('CONTENT:CATALOG_PLAYLIST');
+    await browse({ sender: {} }, list.id);
+    await browse({ sender: s.window.webContents }, 'PL:4:5');
+    s.api.hasPremiumAccess = () => false;
+    await list.read();
+    assert.equal(lookup.mock.callCount(), 0);
+    s.api.hasPremiumAccess = () => true;
+    const gate = Promise.withResolvers();
+    lookup.mock.mockImplementation(() => gate.promise);
+    const pending = list.read();
+    const current = lookup.mock.calls[0].arguments[1];
+    assert.equal(current(), true);
+    await s.handlers.get('AUTH:LOGOUT')();
+    assert.equal(current(), false);
+    gate.resolve({ id: list.id, tracks: list.tracks, revision: list.revision });
+    assert.equal(await pending, null);
+    assert.ok(!(await list.play()).success);
+    assert.deepEqual(list.events, []);
+});
 
 test('rotated and shuffled albums finish once, then resume the weighted round and its preloader', async () => {
     for (const shuffle of [false, true]) for (const preload of [false, true]) {

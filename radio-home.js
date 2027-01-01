@@ -560,7 +560,7 @@ window.RadioHome = (() => {
             : current?.name || state.stationName || 'Find your station';
         const artist = state.onDemand ? state.artist || '' : '';
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
-            : state.onDemandSource === 'album' ? 'Album' : 'On demand';
+            : state.onDemandSource === 'album' ? 'Album' : state.onDemandSource === 'playlist' ? 'Playlist' : 'On demand';
         const order = resting ? savedCoverOrder(home, last) : state.shuffleMix?.stationOrder;
         const covers = playingMix ? mixCovers(playingMix, order,
             playingMix.local || playingMix.members.length >= 4 ? 4 : 1)

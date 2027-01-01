@@ -21,14 +21,23 @@ async function until(check, description) {
 }
 
 // Keep the real player running without a network stream or audible audio.
-function silence() {
+function silence(request) {
     const pcm = Buffer.alloc(8000 * 2 * 30);
     const wav = Buffer.alloc(44);
     wav.write('RIFF'); wav.writeUInt32LE(pcm.length + 36, 4); wav.write('WAVEfmt ', 8);
     wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
     wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32);
     wav.writeUInt16LE(16, 34); wav.write('data', 36); wav.writeUInt32LE(pcm.length, 40);
-    return new Response(Buffer.concat([wav, pcm]), { headers: { 'Content-Type': 'audio/wav' } });
+    // A seekable silent fixture lets Chromium dispatch a real ended event.
+    const audio = Buffer.concat([wav, pcm]);
+    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get('range') || '');
+    const start = range ? Number(range[1]) : 0;
+    const end = range?.[2] ? Math.min(Number(range[2]), audio.length - 1) : audio.length - 1;
+    return new Response(audio.subarray(start, end + 1), {
+        status: range ? 206 : 200,
+        headers: { 'Content-Type': 'audio/wav', 'Accept-Ranges': 'bytes', 'Content-Length': String(end - start + 1),
+            ...(range ? { 'Content-Range': `bytes ${start}-${end}/${audio.length}` } : {}) }
+    });
 }
 
 app.whenReady().then(async () => {
@@ -45,7 +54,14 @@ app.whenReady().then(async () => {
     };
     const edits = [], added = new Set();
     const artistRequests = [];
-    let albumLookups = 0;
+    let albumLookups = 0, playlistReads = 0;
+    const playlistStarts = [], playlistEnds = [];
+    const songs = {
+        'TR:91': { name: 'First', artistName: 'North', albumId: 'AL:51', duration: 30 },
+        'TR:92': { name: 'Second', artistName: 'South', albumId: 'AL:52', duration: 30 },
+        'TR:93': { name: 'Restricted', artistName: 'West', albumId: 'AL:53', rightsInfo: { hasInteractive: false } },
+        'TR:94': { name: 'Last', artistName: 'East', albumId: 'AL:54', duration: 30 }
+    };
     const credits = [{ pandoraId: 'AR:1', name: 'First & Last' }, { pandoraId: 'AR:2', name: 'Guest' }];
     session.defaultSession.protocol.handle('https', async request => {
         const route = new URL(request.url).pathname;
@@ -70,8 +86,33 @@ app.whenReady().then(async () => {
                         : { artistName: credits[0].name, artistId: credits[0].pandoraId })
                 })) });
             case '/silence.wav':
-                return silence();
+                return silence(request);
+            case '/api/v7/playlists/getTracks':
+                playlistReads++;
+                assert.deepEqual(body.request, { pandoraId: 'PL:10', limit: 100, offset: 0 });
+                return json({ totalTracks: 6, tracks: ['TR:91', 'TR:92', 'TR:91', 'AM:8', 'TR:93', 'TR:94']
+                    .map((trackPandoraId, itemId) => ({ itemId, trackPandoraId })) });
+            case '/api/v1/playback/source': {
+                const song = songs[body.itemId];
+                if (!song || song.albumId !== body.sourceId || song.rightsInfo?.hasInteractive === false) {
+                    return json({ errorString: 'NO_ENTITLEMENTS' });
+                }
+                playlistStarts.push(body.itemId);
+                const token = 'playlist-' + playlistStarts.length;
+                return json({ item: { type: 'Track', sourceId: song.albumId, pandoraId: body.itemId,
+                    songName: song.name, artistName: song.artistName, index: 9, trackToken: token, duration: 30,
+                    audioUrl: 'https://fixture.invalid/silence.wav?' + token, interactions: ['SKIP', 'SEEK', 'PREVIOUS'] } });
+            }
+            case '/api/v1/event/ended':
+                playlistEnds.push(body.sourceId);
+                return json({});
+            case '/api/v1/action/pause':
+            case '/api/v1/event/started':
+            case '/api/v1/event/progress':
+            case '/api/v1/station/playbackPaused':
+                return json({});
             case '/api/v4/catalog/annotateObjects':
+                if (body.pandoraIds.every(id => songs[id])) return json({ annotations: songs });
                 if (body.pandoraIds.includes('AL:20')) {
                     albumLookups++;
                     return json({ annotations: { 'AL:20': { tracks: ['TR:21', 'TR:20'] } } });
@@ -343,6 +384,59 @@ app.whenReady().then(async () => {
     assert.equal(await run("document.querySelector('.lv-album-detail h2').textContent"), 'Test Album');
     assert.deepEqual(artistRequests, ['AR:1', 'AR:2', 'AR:2', 'AR:1']);
     assert.ok(await playing(3));
+    // Drive real media-element endings on a playlist that crosses albums,
+    // includes a duplicate recording, and is interrupted by Up next.
+    assert.equal(playlistReads, 0, 'sync and playlist cards do not fetch playlist contents');
+    await run("window.api.settings.afterPlayback('return')");
+    await run('window.api.content.playShuffle()');
+    await until(() => run("AppState.playerState.shuffleMix?.name === 'Morning'"), 'weighted mix');
+    await tab('playlists');
+    await run("document.querySelector('.lv-playlist').click()");
+    await until(() => run("document.querySelectorAll('#album-tracks .album-row').length === 6"), 'saved playlist');
+    assert.equal(playlistReads, 1);
+    assert.equal(playlistStarts.length, 0);
+    assert.equal(await run("document.querySelectorAll('.album-track:disabled').length"), 2);
+    const slot = index => "document.querySelector('#album-tracks [data-index=\"" + index + "\"]')";
+    const selected = index => run(slot(index) + "?.classList.contains('is-current') && AppState.playerState.albumIndex === " + index);
+    const end = async () => {
+        await until(() => run("!document.querySelector('audio').paused && document.querySelector('audio').currentTime > 0 && Number.isFinite(document.querySelector('audio').duration)"),
+            'seekable silent fixture');
+        await run("document.querySelector('audio').currentTime = document.querySelector('audio').duration - 0.12");
+    };
+    await run(slot(2) + ".querySelector('.album-track').click()");
+    await until(() => selected(2), 'duplicate at its second position');
+    await press('album-repeat');
+    await until(() => run("AppState.playerState.albumRepeat"), 'repeat on');
+    await press('album-repeat');
+    await until(() => run("!AppState.playerState.albumRepeat"), 'repeat off');
+    await run(slot(1) + ".querySelector('.queue-add').click()");
+    await until(() => run(slot(1) + ".querySelector('.queue-add').getAttribute('aria-pressed') === 'true'"), 'queue check');
+    await end();
+    await until(() => run("AppState.playerState.onDemandSource === 'queue'"), 'queued song');
+    assert.equal(await run("document.querySelectorAll('#album-tracks .is-current').length"), 0);
+    for (const index of [5, 0, 1]) {
+        await end();
+        await until(() => selected(index), 'playlist slot ' + index);
+    }
+    await end();
+    await until(() => run("AppState.playerState.shuffleMix?.name === 'Morning'"), 'mix return');
+    assert.deepEqual(playlistStarts, ['TR:91', 'TR:92', 'TR:94', 'TR:91', 'TR:92']);
+    assert.deepEqual(playlistEnds, ['AL:51', 'AL:52', 'AL:54', 'AL:51', 'AL:52']);
+    await press('album-shuffle');
+    const seen = [];
+    for (let n = 0; n < 4; n++) {
+        await until(() => run("AppState.playerState.trackToken === 'playlist-" + (n + 6) + "' && AppState.playerState.albumShuffle"),
+            'shuffled song ' + n);
+        const index = await run('AppState.playerState.albumIndex');
+        assert.ok(await selected(index));
+        seen.push(index);
+        await end();
+    }
+    await until(() => run("AppState.playerState.shuffleMix?.name === 'Morning'"), 'mix return after shuffle');
+    assert.deepEqual(seen.sort(), [0, 1, 2, 5]);
+    assert.equal(playlistReads, 1);
+    await press('album-back');
+    assert.ok(await run("document.activeElement.matches('.lv-playlist')"));
     console.log('Library smoke passed with local fixtures.');
 }).then(() => finish(0), error => { console.error(error); finish(1); });
 

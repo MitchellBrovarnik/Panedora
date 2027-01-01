@@ -688,9 +688,10 @@
             const cards = element('div', 'lv-playlists lv-' + layout);
             rows(cards, items, item => {
                 const info = [item.trackCount != null && count(item.trackCount, 'song'), date(item.addedTime)];
-                const card = element('article', '', art(item), element('div', '',
-                    element('h4', 'lv-name', title(item)), element('small', '', info.filter(Boolean).join(' · '))));
-                card.tabIndex = -1;
+                const card = button('Browse ' + title(item), () => handlers.openPlaylist(item), 'lv-playlist',
+                    art(item), element('span', 'lv-name', element('strong', '', title(item)),
+                        element('small', '', info.filter(Boolean).join(' · '))));
+                card.dataset.id = item.id;
                 card.title = title(item);
                 return card;
             }, 40);

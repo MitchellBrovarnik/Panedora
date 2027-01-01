@@ -68,6 +68,9 @@ let stationReadRevision = 0;
 const pendingStationRemovals = new Set();
 let accountRevision = 0;
 let library = null;
+let playlistLookup = null;
+// Fullscreen can open its own Library while the sidebar view is detached.
+const browsedPlaylists = new Map();
 let pendingLogout = null;
 let signedOut = false;
 let signOutUnsaved = false;
@@ -1176,6 +1179,8 @@ function nextCatalogPosition(selection, position) {
 }
 
 function followsCatalogCursor(selection, position, next, step, track) {
+    // Even adjacent playlist entries can be on completely different albums.
+    if (selection.sources) return false;
     if (next !== position + step) return false;
     const slots = selection.slots;
     if (!slots) return true;
@@ -1206,6 +1211,7 @@ function queueState() {
     const album = repeatableAlbum();
     return {
         repeatAlbumId: album?.albumId ?? null,
+        playlistRevision: album?.playlistRevision ?? null,
         albumRepeat: !!album?.repeat,
         queue: songQueue.slice(),
         catalogCanSkip: canSkipCatalog(track)
@@ -1339,7 +1345,8 @@ async function changeCatalogTrack(action, { id, elapsed, queued, albumOptions } 
         const selected = () => requestRevision === selectionRevision && pauseRevision === initialPause &&
             (!queued || playbackGeneration === initialGeneration);
         try {
-            requestedSelection = { ...await api.catalog.selection(id, selected, albumOptions), album: id.startsWith('AL:') };
+            requestedSelection = { ...await api.catalog.selection(id, selected, albumOptions),
+                album: id.startsWith('AL:') || id.startsWith('PL:') };
         } catch (error) {
             if (selected()) sendToUI('UI:ERROR', { message: error.message || 'Could not find this recording.' });
             return { success: false };
@@ -1536,8 +1543,9 @@ async function changeCatalogTrack(action, { id, elapsed, queued, albumOptions } 
         // The queue is already shorter here. Keep the playing source across
         // pause and refresh, and restore the album label with its next track.
         let source = previous?.source;
-        if (action === 'select') source = queued ? 'queue' : id.startsWith('AL:') ? 'album' : 'song';
-        if (continuePlayback) source = 'album';
+        if (action === 'select' || continuePlayback) {
+            source = queued ? 'queue' : selection.playlistRevision ? 'playlist' : selection.album ? 'album' : 'song';
+        }
         unresolvedEnd = null;
         catalogSelectionSource = null;
         catalogSession = { selection, source, position, elapsed: resumeAt, finished: false, returnStation, returnAlbum };
@@ -2818,6 +2826,8 @@ function isAppRenderer(event) {
 // A window close or sign-out can start the final cache write before app.quit().
 const closingLibraries = new Set();
 function closeLibrary() {
+    playlistLookup = null;
+    browsedPlaylists.clear();
     if (!library) return;
     const closing = library.close();
     library = null;
@@ -3345,13 +3355,22 @@ async function playUri(event, payload) {
     const type = uri.substring(0, firstColon);
     const id = uri.substring(firstColon + 1);
 
-    if (type === 'catalog-track' || type === 'album' ||
+    if (type === 'catalog-track' || type === 'album' || type === 'playlist' ||
         (['song', 'track', 'TR'].includes(type) && api.hasPremiumAccess())) {
         if (!isAppRenderer(event) || !api.hasPremiumAccess()) return { error: 'On-demand playback requires Pandora Premium.' };
         sendToUI('UI:LOADING', { isLoading: false });
-        const albumOptions = type === 'album' && metadata.startIndex !== undefined
+        const albumOptions = (type === 'album' || type === 'playlist') && metadata.startIndex !== undefined
             ? { startIndex: metadata.startIndex, shuffle: metadata.shuffle, trackId: metadata.trackId,
                 repeat: metadata.repeat } : undefined;
+        if (type === 'playlist') {
+            // The renderer chooses a position, never the list of recordings
+            // or their sources. A stale click must not start a different list.
+            const openPlaylist = browsedPlaylists.get(id);
+            if (!albumOptions || !openPlaylist || openPlaylist.revision !== metadata.revision ||
+                !library?.store.playlist(id)) return { error: 'Reopen the playlist and try again.' };
+            albumOptions.playlist = openPlaylist;
+            albumOptions.revision = metadata.revision;
+        }
         return changeCatalogTrack('select', { id, albumOptions });
     }
     const song = ['song', 'TR', 'track'].includes(type);
@@ -3988,6 +4007,34 @@ ipcMain.handle('CONTENT:CATALOG_ALBUM', async (event, id) => {
     } catch (err) {
         return current() ? { error: err.message || 'Could not load this album.' } : null;
     }
+});
+
+ipcMain.handle('CONTENT:CATALOG_PLAYLIST', async (event, id) => {
+    if (playbackBlocked() || !isAppRenderer(event) || !api?.hasPremiumAccess()) {
+        return { error: 'On-demand playback requires Pandora Premium.' };
+    }
+    const summary = library?.store.playlist(id);
+    if (!summary) return { error: 'Select a playlist from your library.' };
+    const account = accountRevision;
+    const lookup = playlistLookup = { id };
+    const current = () => lookup === playlistLookup && account === accountRevision &&
+        !playbackBlocked() && api?.hasPremiumAccess() && !!library?.store.playlist(id);
+    try {
+        const result = await api.catalog.playlist(id, current, summary);
+        if (!current()) return null;
+        browsedPlaylists.delete(id);
+        browsedPlaylists.set(id, result);
+        if (browsedPlaylists.size > 2) browsedPlaylists.delete(browsedPlaylists.keys().next().value);
+        return result;
+    } catch (err) {
+        return current() ? { error: err.message || 'Could not load this playlist.' } : null;
+    } finally {
+        if (playlistLookup === lookup) playlistLookup = null;
+    }
+});
+
+ipcMain.handle('CONTENT:CANCEL_PLAYLIST', (event, id) => {
+    if (isAppRenderer(event) && playlistLookup?.id === id) playlistLookup = null;
 });
 
 ipcMain.handle('CONTENT:REMOVE_STATION', async (event, id) => {

@@ -365,3 +365,28 @@ test('temporary read errors cannot wipe an existing library and malformed JSON i
     assert.equal(await fresh.flush(), true);
     assert.equal((await open()).snapshot().attempted, true);
 });
+
+test('playlist lookup uses only the current listener’s complete saved list', async t => {
+    const { open } = await profile(t);
+    const first = await open();
+    const row = { id: 'PL:1:2', name: 'List', trackCount: 2 };
+    first.begin();
+    first.collection('playlists', [row]);
+    first.finish(true);
+    assert.deepEqual(first.playlist(row.id), row);
+    assert.equal(first.playlist([row.id]), undefined);
+    assert.equal(first.playlist('TR:1'), undefined);
+    await first.close();
+    assert.equal(first.playlist(row.id), undefined);
+    const other = await open('other@example.invalid');
+    assert.equal(other.playlist(row.id), undefined);
+    const plus = await open(account, false);
+    assert.equal(plus.playlist(row.id), undefined);
+    await plus.close();
+    const restored = await open();
+    assert.deepEqual(restored.playlist(row.id), row);
+    restored.begin();
+    restored.collection('playlists', []);
+    restored.finish(true);
+    assert.equal(restored.playlist(row.id), undefined);
+});

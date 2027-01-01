@@ -1354,7 +1354,7 @@ function renderPage(page, origin = null) {
         case 'library':
             // Explicit navigation also returns from the artist catalog.
             // Background collection updates call renderLibraryPage directly.
-            document.querySelector('#library-artist #catalog-back')?.click();
+            document.querySelector('#library-artist #catalog-back, #catalog-album[data-kind=playlist] #album-back')?.click();
             renderLibraryPage();
             break;
         case 'nowplaying':
@@ -1753,25 +1753,30 @@ async function openCatalogArtist(artist, host) {
     }
 }
 
-// Browse without replacing the current source. Keep the search/artist results
-// underneath, and ignore late replies after Back, another album or sign-out.
-async function openCatalogAlbum(item, returnScroll) {
-    if (!AppState.premium || AppState.currentPage !== 'search') return;
+// Albums and saved playlists share the track browser and playback controls.
+// The Library keeps its own list mounted underneath to receive sync updates.
+async function openCatalogTrackList(item, playlist, returnScroll) {
+    if (!AppState.premium || AppState.currentPage !== (playlist ? 'library' : 'search')) return;
+    const kind = playlist ? 'playlist' : 'album';
+    const label = playlist ? 'Playlist' : 'Album';
     const scroll = document.getElementById('main-scroll');
     const scrollTop = returnScroll ?? scroll.scrollTop;
-    const view = { id: item.id, repeat: false };
+    const view = { id: item.id, kind, repeat: false };
     AppState.catalogAlbum = view;
     updateHeaderVisibility();
     scroll.scrollTop = 0;
-    DOM.pageContent.innerHTML = `<div id="catalog-album">
-        <section class="radio-feature">
+    const page = playlist?.container || document.createElement('div');
+    page.id = 'catalog-album';
+    page.dataset.kind = kind;
+    if (!playlist) DOM.pageContent.replaceChildren(page);
+    page.innerHTML = `<section class="radio-feature">
             <div class="radio-line">
                 <button class="radio-link" id="album-back">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                         stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M20 12H4M11 5l-7 7 7 7"/></svg>
-                    Back to ${AppState.catalogArtist ? 'artist' : 'search'}
-                </button><span class="radio-live">Album</span>
+                    Back to ${playlist ? 'playlists' : AppState.catalogArtist ? 'artist' : 'search'}
+                </button><span class="radio-live">${label}</span>
             </div>
             <div class="album-body">
                 <div class="radio-art" aria-hidden="true">
@@ -1785,14 +1790,14 @@ async function openCatalogAlbum(item, returnScroll) {
                 <div class="radio-actions">
                     <button id="album-play" class="radio-action" disabled>
                         <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                            <path d="M7 4v16l12-8z"/></svg>Play album
+                            <path d="M7 4v16l12-8z"/></svg>Play ${kind}
                     </button>
                     <button id="album-shuffle" class="radio-action" disabled>
                         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M3 6h2c6 0 8 12 14 12h2m-3-3 3 3-3 3M3 18h2c6 0 8-12 14-12h2m-3-3 3 3-3 3"/></svg>Shuffle
                     </button>
-                    <button id="album-repeat" class="radio-action" disabled aria-label="Repeat album" aria-pressed="false" title="Repeat album">
+                    <button id="album-repeat" class="radio-action" disabled aria-label="Repeat ${kind}" aria-pressed="false" title="Repeat ${kind}">
                         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="m16 2 3 3-3 3M19 5H8a5 5 0 0 0-5 5v2m5 10-3-3 3-3m-3 3h11a5 5 0 0 0 5-5v-2"/></svg>
@@ -1800,11 +1805,9 @@ async function openCatalogAlbum(item, returnScroll) {
                 </div>
             </div>
         </section>
-        <section class="radio-browse" aria-label="Album tracks">${createLoadingSpinner('Loading tracks…')}</section>
-    </div>`;
-    const page = document.getElementById('catalog-album');
+        <section class="radio-browse" aria-label="${label} tracks">${createLoadingSpinner('Loading tracks…')}</section>`;
     // Keep the album bookmark available even if Pandora is slow to list tracks.
-    const collect = window.DesktopLibrary?.collectionButton?.(item);
+    const collect = !playlist && window.DesktopLibrary?.collectionButton?.(item);
     if (collect) page.querySelector('.radio-actions').append(collect);
     const cover = page.querySelector('.radio-cover');
     cover.append(window.RadioHome.image(item.image));
@@ -1812,6 +1815,10 @@ async function openCatalogAlbum(item, returnScroll) {
     back.onclick = () => {
         AppState.catalogAlbum = null;
         updateHeaderVisibility();
+        if (playlist) {
+            if (!view.revision) void window.api.content.cancelPlaylist?.(item.id);
+            return playlist.back();
+        }
         renderSearchPage();
         scroll.scrollTop = scrollTop;
         Array.from(document.querySelectorAll('#search-albums .card')).find(card =>
@@ -1819,16 +1826,23 @@ async function openCatalogAlbum(item, returnScroll) {
     };
     back.focus({ preventScroll: true });
     let album;
-    try { album = await window.api.content.album(item.id); }
+    try { album = await (playlist ? window.api.content.playlist(item.id) : window.api.content.album(item.id)); }
     catch { /* Offer a retry below. */ }
-    if (AppState.catalogAlbum !== view) return;
+    // A Library tab may be detached while the player is open. Finish that
+    // tab's own view without touching controls on the replacement page.
+    if (playlist ? !playlist.isCurrent() : AppState.catalogAlbum !== view) return;
     const panel = page.querySelector('.radio-browse');
-    if (album?.id !== item.id || !album.tracks?.length) {
-        panel.innerHTML = createEmptyState('Album unavailable', album?.error || 'Could not load the track list.') +
-            '<button class="radio-action" id="album-retry">Try again</button>';
-        panel.querySelector('button').onclick = () => openCatalogAlbum(item, scrollTop);
+    if (playlist && album?.id === item.id && album.tracks?.length === 0) {
+        panel.innerHTML = createEmptyState('Empty playlist', 'This playlist has no songs yet.');
         return;
     }
+    if (album?.id !== item.id || !album.tracks?.length) {
+        panel.innerHTML = createEmptyState(label + ' unavailable', album?.error || 'Could not load the track list.') +
+            '<button class="radio-action" id="album-retry">Try again</button>';
+        panel.querySelector('button').onclick = () => openCatalogTrackList(item, playlist, scrollTop);
+        return;
+    }
+    if (playlist) view.revision = album.revision;
     if (album.image && album.image !== item.image) cover.replaceChildren(window.RadioHome.image(album.image));
     const artist = album.artist || item.artist || '';
     const title = page.querySelector('h1');
@@ -1840,9 +1854,13 @@ async function openCatalogAlbum(item, returnScroll) {
 function renderAlbumTracks(view, page, album, artist) {
     const panel = page.querySelector('.radio-browse');
     const { tracks } = album;
-    const meta = [album.year, tracks.length + (tracks.length === 1 ? ' song' : ' songs')];
-    if (tracks.every(track => track.duration > 0)) {
-        const seconds = Math.floor(tracks.reduce((sum, track) => sum + track.duration, 0));
+    const playable = tracks.filter(track => track.playable);
+    const playableSummary = view.kind === 'playlist' && playable.length < tracks.length;
+    const meta = [album.year, playableSummary ? `${playable.length} of ${tracks.length} available`
+        : tracks.length + (tracks.length === 1 ? ' song' : ' songs')];
+    const durationTracks = playableSummary ? playable : tracks;
+    if (durationTracks.length && durationTracks.every(track => track.duration > 0)) {
+        const seconds = Math.floor(durationTracks.reduce((sum, track) => sum + track.duration, 0));
         meta.push(`${Math.floor(seconds / 60)} min ${seconds % 60} sec`);
     }
     page.querySelector('.album-meta').textContent = meta.filter(Boolean).join('  ·  ');
@@ -1851,24 +1869,29 @@ function renderAlbumTracks(view, page, album, artist) {
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                 <circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 3"/></svg>
         </div>
-        <ol id="album-tracks">${tracks.map((track, index) => albumTrackRow(track, index, artist)).join('')}</ol>`;
+        <ol id="album-tracks"></ol>`;
 
-    const available = tracks.filter(track => track.playable).length;
+    const available = playable.length;
     const start = page.querySelector('#album-play');
     const shuffle = page.querySelector('#album-shuffle');
     const repeat = page.querySelector('#album-repeat');
     async function play(startIndex, shuffle, trackId) {
         if (AppState.catalogAlbum !== view) return;
-        const selection = { albumId: album.id, startIndex, shuffle };
+        const playlist = view.kind === 'playlist';
+        const selection = playlist ? { playlistId: view.id, revision: view.revision, startIndex, shuffle } :
+            { albumId: view.id, startIndex, shuffle };
         if (trackId) selection.trackId = trackId;
         if (view.repeat) selection.repeat = true;
         view.selection = selection;
         repeat.disabled = true;
         let result;
-        try { result = await returnAfterSelection(window.api.content.playAlbum(selection)); }
-        catch { result = { error: 'Could not play this album. Please try again.' }; }
-        if (AppState.catalogAlbum !== view || view.selection !== selection) return;
+        try {
+            result = await returnAfterSelection(playlist ? window.api.content.playPlaylist(selection) :
+                window.api.content.playAlbum(selection));
+        } catch { result = { error: `Could not play this ${view.kind}. Please try again.` }; }
+        if (view.selection !== selection) return;
         view.selection = null;
+        if (AppState.catalogAlbum !== view) return;
         syncAlbumTrack();
         if (result?.error) showErrorToast(result.error);
     }
@@ -1878,7 +1901,7 @@ function renderAlbumTracks(view, page, album, artist) {
     shuffle.onclick = () => play(0, true);
     repeat.onclick = async () => {
         if (AppState.catalogAlbum !== view) return;
-        if (AppState.playerState.repeatAlbumId !== view.id) {
+        if (!view.hasSession) {
             view.repeat = !view.repeat;
             syncAlbumTrack();
             return;
@@ -1888,20 +1911,60 @@ function renderAlbumTracks(view, page, album, artist) {
         let ok;
         try { ok = await window.api.content.repeatAlbum(view.id, !view.repeat); }
         catch { ok = false; }
-        if (AppState.catalogAlbum !== view) return;
         view.changingRepeat = false;
+        if (AppState.catalogAlbum !== view) return;
         syncAlbumTrack();
-        if (!ok && !view.selection && view.hasSession) showErrorToast('Could not change album repeat. Please try again.');
+        if (!ok && !view.selection && view.hasSession) showErrorToast(`Could not change ${view.kind} repeat. Please try again.`);
     };
-    panel.querySelectorAll('.album-row').forEach((row, index) => {
-        const track = tracks[index];
-        if (!track.playable) return;
-        row.querySelector('.album-track').onclick = () => play(index, false, track.id);
-        window.SongQueue?.addButton(row, track);
-        const collect = window.DesktopLibrary?.collectionButton?.(track);
-        if (collect) row.append(collect);
-    });
-    syncAlbumTrack();
+
+    // A playlist can have thousands of entries. Keep the original slot
+    // numbers when adding more rows or jumping deep into a shuffled list.
+    const list = panel.querySelector('#album-tracks');
+    const size = view.kind === 'playlist' ? 100 : tracks.length;
+    function more(offset, before) {
+        const entry = document.createElement('li');
+        const button = document.createElement('button');
+        button.className = 'radio-link playlist-more';
+        button.textContent = before ? 'Show earlier songs' : 'Show more songs';
+        button.onclick = () => {
+            const batch = trackRows(offset, before, !before);
+            const target = batch.querySelector('.album-row');
+            entry.replaceWith(batch);
+            target.tabIndex = -1;
+            target.focus();
+        };
+        entry.append(button);
+        return entry;
+    }
+    function trackRows(offset, earlier = true, later = true) {
+        const fragment = document.createElement('template');
+        const batch = tracks.slice(offset, offset + size);
+        fragment.innerHTML = batch.map((track, i) => albumTrackRow(track, offset + i, artist)).join('');
+        const rows = fragment.content;
+        rows.querySelectorAll('.album-row').forEach((row, i) => {
+            const track = batch[i];
+            if (!track.playable) return;
+            row.querySelector('.album-track').onclick = () => play(offset + i, false, track.id);
+            window.SongQueue?.addButton(row, track);
+            const collect = window.DesktopLibrary?.collectionButton?.(track);
+            if (collect) row.append(collect);
+        });
+        if (earlier && offset) rows.prepend(more(offset - size, true));
+        if (later && offset + size < tracks.length) rows.append(more(offset + size, false));
+        return rows;
+    }
+    list.append(trackRows(0));
+    if (tracks.length > size) {
+        view.revealTrack = index => {
+            if (!Number.isInteger(index) || index < 0 || index >= tracks.length) return null;
+            const selector = `.album-row[data-index="${index}"]`;
+            const row = list.querySelector(selector);
+            if (row) return row;
+            list.replaceChildren(trackRows(Math.floor(index / size) * size));
+            return list.querySelector(selector);
+        };
+    }
+    if (AppState.catalogAlbum === view) syncAlbumTrack();
 }
 
 function albumTrackRow(track, index, artist) {
@@ -1927,16 +1990,19 @@ function syncAlbumTrack() {
     const { albumPlayback, albumId, albumIndex, albumShuffle, trackEnded, repeatAlbumId, albumRepeat } = AppState.playerState;
     // Before playback Repeat is a choice for the next start. Once playing,
     // the session owns it, even when a queued song interrupts the album.
-    if (repeatAlbumId === view.id) view.repeat = !!albumRepeat;
+    // Playlist edits can move a recording between positions while an older
+    // pass is still playing. Only highlight or repeat the displayed order.
+    const sameOrder = view.kind !== 'playlist' || view.revision === AppState.playerState.playlistRevision;
+    if (sameOrder && repeatAlbumId === view.id) view.repeat = !!albumRepeat;
     else if (view.hasSession) view.repeat = false;
-    view.hasSession = repeatAlbumId === view.id;
+    view.hasSession = sameOrder && repeatAlbumId === view.id;
     const repeat = document.getElementById('album-repeat');
     repeat.disabled = document.getElementById('album-play').disabled || !!(view.selection || view.changingRepeat ||
         (view.hasSession && AppState.playerState.stationLoading));
     repeat.setAttribute('aria-pressed', String(view.repeat));
-    repeat.title = view.repeat ? 'Turn off album repeat' : 'Repeat album';
-    const active = albumPlayback && albumId === view.id && !trackEnded;
-    const current = active ? list.children[albumIndex] : null;
+    repeat.title = view.repeat ? `Turn off ${view.kind} repeat` : `Repeat ${view.kind}`;
+    const active = sameOrder && albumPlayback && albumId === view.id && !trackEnded;
+    const current = active ? (view.revealTrack ? view.revealTrack(albumIndex) : list.children[albumIndex]) : null;
     const previous = list.querySelector('.is-current');
     document.getElementById('album-shuffle').classList.toggle('is-current', !!(active && albumShuffle));
     if (previous === current) return;
@@ -2043,7 +2109,7 @@ function renderCatalogResults(view, host) {
     }
     bindRows('#search-songs .track-row', songs, (song, button) => play({ ...song,
         type: button ? 'song-radio' : onDemand ? 'catalog-track' : 'song' }));
-    bindRows('#search-albums .card', albums, album => openCatalogAlbum(album));
+    bindRows('#search-albums .card', albums, album => openCatalogTrackList(album));
     bindRows('#search-artists .card', artists, artist => onDemand ? openCatalogArtist(artist) : play(artist));
     bindRows('#search-stations .card', stations, station => play({ ...station, type: 'station',
         id: station.stationId || station.stationFactoryPandoraId || station.pandoraId || station.id }));
@@ -4145,7 +4211,7 @@ function renderSettingsPage({ preview = false } = {}) {
                 <div id="tray-options"></div>
             </div>` : ''}`,
         playback: api.settings?.getNormalizeVolume && `
-            <div id="after-playback-row" class="setting-row" data-setting="premium autoplay auto play song album queue" hidden>
+            <div id="after-playback-row" class="setting-row" data-setting="premium autoplay auto play song album playlist queue" hidden>
                 <div>
                     <label class="setting-label" for="after-playback">${AFTER_PLAYBACK_LABEL}</label>
                     <p class="setting-help" id="after-playback-description">Choose what plays next. Song radio can add a station to your collection.</p>
@@ -7721,7 +7787,7 @@ window.RadioHome = (() => {
             : current?.name || state.stationName || 'Find your station';
         const artist = state.onDemand ? state.artist || '' : '';
         const origin = !state.onDemand || !state.track ? '' : state.onDemandSource === 'queue' ? 'From queue'
-            : state.onDemandSource === 'album' ? 'Album' : 'On demand';
+            : state.onDemandSource === 'album' ? 'Album' : state.onDemandSource === 'playlist' ? 'Playlist' : 'On demand';
         const order = resting ? savedCoverOrder(home, last) : state.shuffleMix?.stationOrder;
         const covers = playingMix ? mixCovers(playingMix, order,
             playingMix.local || playingMix.members.length >= 4 ? 4 : 1)
